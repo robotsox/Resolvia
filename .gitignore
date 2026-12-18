@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+data/
+node_modules/
+*.key
+*.pem
+*.log
+.DS_Store
+certs/
+*.pfx
+*.p12
+*.crt

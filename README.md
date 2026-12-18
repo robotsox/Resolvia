@@ -1,0 +1,113 @@
+# FluxDNS
+
+DNS-Forwarder und Filter mit deutscher Adminoberfläche im Stil von [TailAdmin](https://demo.tailadmin.com/). FluxDNS fragt konfigurierbare Resolver ab. Autoritative Zonen, eigene Rekursion ab den Root-Servern und eine lokale DNSSEC-Validierung gehören nicht zu dieser Version.
+
+## Lokal starten
+
+Aktuelles, gepatchtes Node.js 24 oder neuer und npm verwenden.
+
+```sh
+npm ci --ignore-scripts
+npm run setup
+npm start
+```
+
+[Dashboard öffnen](http://127.0.0.1:3000). Das Setup erzeugt einmalig ein zufälliges Passwort und einen DoH-Schlüssel in `.env`. Es überschreibt keine bestehende Datei. In **DNS testen** eine A- oder AAAA-Abfrage starten. Als erster Upstream ist Cloudflare über HTTPS voreingestellt. Unter **Upstream-Server** lässt er sich ersetzen.
+
+Für den Grundbetrieb ohne QUIC genügt Node.js. Die Installation mit npm ergänzt [@currentspace/http3](https://github.com/currentspace/http3) mit quiche als nativem Modul oder WebAssembly. Für `npm test` werden dieses Paket, OpenSSL mit `-addext` und lokal verfügbare TCP- und UDP-Ports benötigt. Die Tests verwenden kurzlebige Testzertifikate und lokale Gegenstellen.
+
+## Betrieb und Protokolle
+
+| Dienst | Einstellung | Üblicher Port | Zugriff |
+| --- | --- | --- | --- |
+| Dashboard und DoH, HTTP/1.1 oder HTTP/2 | `WEB_TLS=1` oder vorgeschaltetes HTTPS | 443/TCP | Admin-Sitzung bzw. DoH-Schlüssel |
+| DoH über HTTP/3 | `HTTP3=1` aktiviert zusätzlich HTTPS über TCP | 443/UDP | DoH-Schlüssel |
+| DNS über TLS | `DOT_PORT` | 853/TCP | Clientnetze |
+| DNS über QUIC | `DOQ_PORT` | 853/UDP | Clientnetze |
+| DNS über UDP und TCP | `DNS_PORT` | 53/UDP und 53/TCP | Clientnetze |
+
+Ohne Konfiguration startet nur HTTP auf 127.0.0.1:3000. Alle Optionen stehen in [.env.example](.env.example). Prozessvariablen haben Vorrang. Pro Datenverzeichnis genau einen Serverprozess starten. Für HTTPS, DoT, DoQ und HTTP/3 direkt in Node.js werden `TLS_CERT` (PEM mit Zertifikatskette) und `TLS_KEY` benötigt. Nach einem Zertifikatswechsel neu starten. `PUBLIC_ORIGIN` muss der externen Adresse inklusive eines abweichenden Ports entsprechen. Die Ausgabe für HTTP/3 kündigt den externen Port über Alt-Svc an.
+
+**Geräte verbinden** erzeugt individuelle DoH-Adressen. Der Pfad lautet `/dns-query/<Schlüssel>`. Alternativ unterstützt `/dns-query` den Header `Authorization: Bearer <Schlüssel>`. GET verwendet den Parameter `dns` mit ungepolstertem Base64url, POST den Typ `application/dns-message`. Die Token in Pfaden können in Zugriffsprotokollen auftauchen. Wo möglich den Header verwenden, Pfade in Proxy-Logs ausblenden und Schlüssel bei Verdacht auf Weitergabe widerrufen. Ein Wechsel von `DOH_TOKEN` entwertet alle bisherigen Geräteadressen.
+
+**Netzwerkzugriff** ist für DNS, DoT und DoQ anfangs auf Loopback beschränkt. `DNS_HOST` legt die lokale Bindeadresse fest. `DNS_CLIENTS` enthält eine durch Kommas getrennte Liste zugelassener IP-Adressen oder CIDRs. Auch an der Firewall auf die gewünschten Netze beschränken. Bei einem Proxy oder NAT die tatsächlich sichtbare Quelladresse kontrollieren, bevor Ports ins Internet freigegeben werden. Für die Auflösung von Upstream-Hostnamen muss der Systemresolver unabhängig von FluxDNS funktionieren.
+
+### Hetzner konsoleH
+
+[Node.js in konsoleH](https://docs.hetzner.com/de/managed/administration-on-konsoleh/nodejs/) steht laut Hetzner ab Webhosting L/XL bereit. Die Aktivierung ersetzt die bisherige Webanwendung der ausgewählten Domain. Eine eigene Subdomain verwenden. Die [Webhosting-Firewall](https://docs.hetzner.com/de/managed/administration-on-konsoleh/managed-firewall/) erlaubt keine eigenen eingehenden Freigaben für Port 53 oder 853. HTTP/3 am öffentlichen Anschluss bestimmt der Hoster.
+
+1. Projekt ohne lokale Geheimnisse, Daten und node_modules außerhalb von public_html in einen eigenen Ordner laden. Frische Zugangsdaten dort mit `npm run setup` erzeugen oder über konsoleH setzen.
+2. Unter Node.js den Projektordner als Arbeitsverzeichnis und `server.mjs` als Skript wählen. Node.js 24 auswählen. Für Standard-DoH ist keine Paketinstallation nötig.
+3. `KONSOLEH=1` und beispielsweise `PUBLIC_ORIGIN=https://dns.tl-systems.eu` setzen. HTTPS für die komplette Domain erzwingen. Keine eigenen TLS- oder DNS-Listener einschalten. Ohnehin vom Hoster gesetztes PORT übernehmen, sonst verwendet die App den dokumentierten listen-Aufruf ohne Port.
+4. App aktivieren und Login, DNS-Test sowie eine echte Abfrage über die externe DoH-Adresse prüfen. Den Speicher entsprechend den Listengrößen dimensionieren. Für ausgehende Abfragen ist DoH auf TCP 443 die erste Wahl.
+
+### Gateway für ein Heimnetz
+
+Auf einem separaten Rechner im LAN das Projekt mit eigener `.env` und `npm run gateway` starten. Ein Beispiel für einen Rechner mit der lokalen Adresse 192.168.10.2 folgt.
+
+```dotenv
+DOH_URL=https://dns.tl-systems.eu/dns-query
+DOH_TOKEN=<Schlüssel des Webservers oder individueller Geräteschlüssel>
+DNS_HOST=192.168.10.2
+DNS_CLIENTS=192.168.10.0/24
+DNS_PORT=5353
+```
+
+Für Standardclients Port 53 per Firewall an 5353 weiterleiten oder die nötigen Binderechte gezielt vergeben. Für DoT und DoQ auf demselben Gateway zusätzlich `DOT_PORT=8853`, `DOQ_PORT=8853` und Zertifikatspfade setzen. Der Webserver sieht das Gateway als einen Client. Die Geräte können alternativ direkt eigene DoH-Adressen verwenden.
+
+## Docker
+
+Nach `npm run setup` startet `docker compose up -d --build` die lokale Oberfläche auf 127.0.0.1:3000. Die Konfiguration und Listen liegen im Volume fluxdata. Der Container läuft als Benutzer node und schreibt ausschließlich in das Datenvolume. Ohne lokale Node-Installation lässt sich die Datei auf Linux oder macOS auch so erzeugen.
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/app" -w /app node:24-alpine node scripts/setup.mjs
+docker compose up -d --build
+```
+
+Für einen eigenen Server mit freien Ports und Docker Compose ab 2.24.4 liegen zwei optionale Konfigurationen vor. Die Zertifikatsdateien müssen unter `certs/fullchain.pem` und `certs/privkey.pem` für die Container-UID 1000 lesbar sein. Keine Symlinks auf Dateien außerhalb des Mounts verwenden. Für einen einzelnen DNS-Server `PUBLIC_ORIGIN` und `DNS_CLIENTS` in .env setzen, die Firewall vorab konfigurieren und dann starten.
+
+```sh
+docker compose -f compose.yaml -f compose.tls.yaml up -d --build
+```
+
+Die TLS-Variante veröffentlicht 53, 853 und 443 auf TCP und UDP. Die Cluster-Variante unten veröffentlicht ausschließlich TCP und UDP 443. Auf dem Webspace selbst ist kein Docker erforderlich.
+
+## Cluster mit einer gemeinsamen Domain
+
+Beispiel für zwei Knoten und einen vorgeschalteten Verteiler. Alle Namen sind Beispiele. Für jede Adresse müssen DNS-Einträge und gültige TLS-Zertifikate bestehen. Die beiden Knotennamen müssen direkt zum jeweiligen Server führen, damit keine Schleife entsteht.
+
+```text
+dns.tl-systems.eu  →  edge.mjs  →  dns-1.tl-systems.eu  (Hauptserver)
+                               →  dns-2.tl-systems.eu  (Replikat)
+```
+
+1. Je Knoten eine eigene Installation und ein eigenes Datenverzeichnis anlegen. Mit `openssl rand -hex 32` einen unabhängigen gemeinsamen CLUSTER_TOKEN erzeugen. Beide Server erhalten für diese gemeinsame Adresse auch denselben DOH_TOKEN. Admin-Passwörter separat setzen. Ein Replikat mit Kopie des gemeinsamen Schlüssels muss genauso vertrauenswürdig sein wie der Hauptserver.
+2. Auf beiden Knoten `PUBLIC_ORIGIN=https://dns.tl-systems.eu` setzen. Für jeden Knoten den passenden öffentlichen HTTPS-Zugang bereitstellen, etwa über konsoleH oder einen eigenen TLS-Proxy. Auf dem Hauptserver `NODE_NAME=dns-1` setzen und CLUSTER_PRIMARY weglassen. Auf dem Replikat `NODE_NAME=dns-2` und `CLUSTER_PRIMARY=https://dns-1.tl-systems.eu` setzen. Bei einer privaten IP des Hauptservers auf dem Replikat zusätzlich `CLUSTER_PRIVATE=1` setzen. Zuerst den Hauptserver starten.
+3. Auf dem Verteiler eine separate .env mit den folgenden beiden Werten anlegen. Die öffentliche Domain zeigt nur auf den Verteiler. Er benötigt weder das Admin-Passwort noch den Clusterschlüssel.
+
+```dotenv
+PUBLIC_ORIGIN=https://dns.tl-systems.eu
+EDGE_NODES=https://dns-1.tl-systems.eu,https://dns-2.tl-systems.eu
+```
+
+Für den Verteiler mit HTTP/3 und eigenen Zertifikaten den folgenden Befehl verwenden.
+
+```sh
+docker compose -f compose.yaml -f compose.edge.yaml up -d --build
+```
+
+Alternativ `npm run edge` mit den HTTPS-Einstellungen aus dem Abschnitt Betrieb oder auf konsoleH mit `KONSOLEH=1` und Startskript `edge.mjs` ausführen. Für DNS, DoT und DoQ kann neben dem Verteiler das beschriebene Gateway auf demselben Rechner laufen. Es leitet an die gemeinsame DoH-Adresse weiter.
+
+Der Verteiler verteilt DoH im Rundlauf und versucht bei Verbindungsfehlern, HTTP 429, Serverfehlern und SERVFAIL den nächsten Knoten. Die Verwaltung geht immer an den ersten Knoten. Das Dashboard zeigt dessen lokale Statistiken. Bei einem Ausfall des Hauptservers können die Replikate weiter auflösen, Änderungen müssen bis zur Wiederherstellung warten. Es gibt keine automatische Wahl eines neuen Hauptservers. Der einzelne Verteiler bleibt ein möglicher Ausfallpunkt.
+
+Replikate prüfen über HTTPS alle 30 Sekunden den Konfigurationsstand. Bei Änderungen übernehmen sie Upstreams, Filter, Listeninhalte, Gerätenamen und IDs, Regeln und den Protokollierungsschalter. Der erste Start benötigt einen erfolgreichen Abgleich. Danach steht die letzte gültige Kopie in data/replica.json zur Verfügung. Beim Widerruf eines Schlüssels den Abgleich auf allen Knoten prüfen. Offline-Replikate können veraltete Regeln haben. Zugangsgeheimnisse, Zertifikate, Listener, Cache und Statistiken bleiben lokal.
+
+## Filter und Auswertungen
+
+- Bis zu vier Upstreams in Prioritätsreihenfolge. Unterstützte Adressen sind https://, h3://, tls://, quic://, udp:// und tcp://. Bei abgeschnittener UDP-Antwort folgt ein TCP-Versuch. Für private Upstreams ausdrücklich `ALLOW_PRIVATE_UPSTREAMS=1` setzen. Nur vertrauenswürdige Personen als Administrator zulassen.
+- HTTPS-Blocklisten auf Port 443 ohne Weiterleitungen, maximal 16 Quellen mit je 12 MiB und 500.000 Einträgen zusammen. Unterstützt werden Domains, Hosts-Dateien und einfache Regeln wie `||ads.example.org^`. Komplexe Adblock-Syntax wird übersprungen. Aktualisierung täglich mit stündlicher Fälligkeitsprüfung. Bei einem Downloadfehler bleibt der letzte Stand erhalten.
+- Sperren gelten für Subdomains und CNAME-Ziele. Ausnahmen haben Vorrang. Die Sperrantwort lautet NXDOMAIN. Positive Antworten werden bis zur kürzesten TTL und höchstens eine Stunde zwischengespeichert.
+- Das Dashboard zeigt Abfragen pro Minute für die letzte Stunde und 24-Stunden-Ranglisten. DNS übermittelt Domainnamen, keine vollständigen URLs. Die Ranglisten zählen pro Viertelstunde bis zu 1.000 verschiedene Werte je Kategorie. Top Upstreams zählt beantwortete Weiterleitungen nach Host, ohne Cache-Treffer. Tests zählen als Abfragen.
+- Die letzten 250 Abfragen und alle Statistiken liegen im RAM. Nach einem Neustart beginnen sie bei null. Beim Deaktivieren der Protokollierung werden Abfrageliste und Ranglisten gelöscht. Unpersönliche Zähler laufen weiter.
+
+Protokollgrundlagen sind [DoH](https://www.rfc-editor.org/rfc/rfc8484), [DoT](https://www.rfc-editor.org/rfc/rfc7858) und [DoQ](https://www.rfc-editor.org/rfc/rfc9250). Die lokal eingebundene Schrift Outfit steht unter der [SIL Open Font License](public/outfit-LICENSE.txt).

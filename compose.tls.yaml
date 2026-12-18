@@ -1,0 +1,23 @@
+services:
+  fluxdns:
+    environment:
+      HOST_IP: 0.0.0.0
+      PORT: "8443"
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?PUBLIC_ORIGIN auf HTTPS-Adresse setzen}
+      HTTP3: "1"
+      TLS_KEY: /certs/privkey.pem
+      TLS_CERT: /certs/fullchain.pem
+      DNS_HOST: 0.0.0.0
+      DNS_PORT: "5353"
+      DOT_PORT: "8853"
+      DOQ_PORT: "8853"
+      DNS_CLIENTS: ${DNS_CLIENTS:?DNS_CLIENTS auf zugelassene Netze setzen}
+    ports: !override
+      - "443:8443/tcp"
+      - "443:8443/udp"
+      - "853:8853/tcp"
+      - "853:8853/udp"
+      - "53:5353/tcp"
+      - "53:5353/udp"
+    volumes:
+      - ./certs:/certs:ro

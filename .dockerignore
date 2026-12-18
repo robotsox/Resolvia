@@ -1,0 +1,14 @@
+**
+!Dockerfile
+!package.json
+!package-lock.json
+!edge.mjs
+!server.mjs
+!gateway.mjs
+!public/
+!public/**
+!src/
+!src/**
+**/*.pem
+**/*.key
+**/.env*

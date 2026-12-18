@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FluxDNS</title>
+    <link rel="icon" href="/logo.svg" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <main id="login" hidden>
+      <section>
+        <form id="auth">
+          <div class="brand"><img src="/logo.svg" alt="" />FluxDNS</div>
+          <h1>Anmelden</h1>
+          <p>Verwalte deinen DNS-Server.</p>
+          <label
+            >Admin-Passwort<input
+              type="password"
+              name="password"
+              autocomplete="current-password"
+              placeholder="Passwort eingeben"
+              required
+          /></label>
+          <p id="loginError" role="alert"></p>
+          <button class="primary">Anmelden</button>
+        </form>
+      </section>
+      <section class="cover">
+        <div class="pattern"></div>
+        <div class="brand"><img src="/logo.svg" alt="" />FluxDNS</div>
+        <p>DNS-Verwaltung &amp; Netzwerkfilter</p>
+      </section>
+    </main>
+    <div id="shell" hidden>
+      <div id="shade"></div>
+      <aside>
+        <a href="#dashboard" class="brand"><img src="/logo.svg" alt="" />FluxDNS</a>
+        <nav></nav>
+        <div id="node"></div>
+      </aside>
+      <div class="workspace">
+        <header>
+          <button data-click="menu" aria-label="Menü öffnen" data-icon="menu"></button>
+          <label class="search"
+            ><i data-icon="search"></i
+            ><input id="find" placeholder="Abfragen durchsuchen …" aria-label="Abfragen durchsuchen" /><kbd
+              >⌘ K</kbd
+            ></label
+          >
+          <div class="actions">
+            <button data-click="theme" class="circle" aria-label="Farbschema umschalten"></button>
+            <button
+              data-click="refresh"
+              class="circle"
+              aria-label="Aktualisieren"
+              data-icon="refresh"
+            ></button>
+            <button data-click="profile" id="profile">
+              <b>AD</b><span>Admin</span><i data-icon="down"></i>
+            </button>
+            <button id="logout" data-click="logout" hidden><i data-icon="logout"></i>Abmelden</button>
+          </div>
+        </header>
+        <main id="content"></main>
+      </div>
+    </div>
+    <dialog>
+      <div class="row">
+        <h2>DNS-Abfrage testen</h2>
+        <button data-click="close" aria-label="Schließen" data-icon="close"></button>
+      </div>
+      <form id="test">
+        <label>Domain<input name="name" required placeholder="example.org" autocomplete="off" /></label>
+        <label
+          >Typ<select name="type">
+            <option>A</option>
+            <option>AAAA</option>
+          </select></label
+        >
+        <button class="primary">Abfragen</button>
+      </form>
+      <div id="result" aria-live="polite"></div>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>

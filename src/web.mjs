@@ -1,0 +1,183 @@
+import { readFileSync } from 'node:fs'
+import { randomBytes, createHash, createHmac, timingSafeEqual } from 'node:crypto'
+import { media } from './upstream.mjs'
+import { makeQuery } from './wire.mjs'
+
+const assets = new Map()
+for (const [file, type] of Object.entries({
+  'index.html': 'text/html',
+  'app.js': 'text/javascript',
+  'style.css': 'text/css',
+  'outfit.woff2': 'font/woff2',
+  'logo.svg': 'image/svg+xml',
+  'outfit-LICENSE.txt': 'text/plain',
+})) {
+  assets.set(file === 'index.html' ? '/' : '/' + file, [
+    readFileSync(new URL('../public/' + file, import.meta.url)),
+    type,
+  ])
+}
+const hash = (s) => createHash('sha256').update(s).digest()
+const equal = (a, b) => typeof a === 'string' && timingSafeEqual(hash(a), hash(b))
+const bad = (code, message) => Object.assign(Error(message), { code })
+async function read(req, limit) {
+  const chunks = []
+  let length = 0
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    if ((length += chunk.length) > limit) throw bad(413, 'Anfrage zu groß')
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks)
+}
+function limiter(max, ms) {
+  let count = 0,
+    reset = 0
+  return () => {
+    if (Date.now() >= reset) {
+      count = 0
+      reset = Date.now() + ms
+    }
+    return ++count <= max
+  }
+}
+
+export function web({ settings, dns, origin, password, token, services, cluster }) {
+  if (!password || password.length < 16 || !/^[\w-]{32,128}$/.test(token ?? '') || token === password)
+    throw Error(
+      'ADMIN_PASSWORD (min. 16 Zeichen) und DOH_TOKEN (32–128 URL-sichere Zeichen) setzen oder npm run setup ausführen.',
+    )
+  const deviceKey = (id) => id + '.' + createHmac('sha256', token).update(id).digest('base64url')
+  const secure = origin.startsWith('https://')
+  const cookie = (secure ? '__Host-' : '') + 'fluxdns'
+  const sessions = new Map()
+  const canLogin = limiter(15, 60000),
+    canQuery = limiter(300, 1000)
+  return async (req, res) => {
+    const send = (code, data, type = 'application/json') => {
+      if (res.destroyed || res.headersSent) return
+      res.writeHead(code, {
+        'Content-Type': type,
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy':
+          "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+        'Referrer-Policy': 'no-referrer',
+        ...(secure ? { 'Strict-Transport-Security': 'max-age=31536000' } : {}),
+      })
+      res.end(Buffer.isBuffer(data) ? data : JSON.stringify(data))
+    }
+    const error = (code, message) => send(code, { error: message })
+    try {
+      const url = new URL(req.url, origin),
+        path = url.pathname
+      if (assets.has(path) && req.method === 'GET') return send(200, ...assets.get(path))
+      if (path === '/cluster/v1/settings' && cluster.snapshot && req.method === 'GET') {
+        if (!equal(req.headers.authorization, 'Bearer ' + cluster.token)) return error(403, 'Kein Zugriff')
+        return send(200, cluster.snapshot(url.searchParams.get('node'), url.searchParams.get('known')))
+      }
+      if (path === '/dns-query' || path.startsWith('/dns-query/')) {
+        const key =
+          path === '/dns-query' ? req.headers.authorization?.match(/^Bearer (.+)$/i)?.[1] : path.slice(11)
+        let client = 'Standardzugang'
+        if (!equal(key, token)) {
+          const device = settings.value.devices.find((d) => d.id === key?.split('.')[0])
+          if (!device || !equal(key, deviceKey(device.id))) return error(403, 'Kein Zugriff')
+          client = device.name
+        }
+        if (!canQuery()) return error(429, 'Zu viele Anfragen')
+        let packet
+        if (req.method === 'POST') {
+          if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== media)
+            return error(415, media)
+          packet = await read(req, 65535)
+        } else if (req.method === 'GET') {
+          const value = url.searchParams.get('dns')
+          if (!value || !/^[\w-]+$/.test(value) || url.searchParams.getAll('dns').length !== 1)
+            return error(400, 'DNS-Parameter fehlt oder ungültig')
+          packet = Buffer.from(value, 'base64url')
+          if (packet.toString('base64url') !== value) return error(400, 'Ungültiges Base64url')
+        } else {
+          res.setHeader('Allow', 'GET, POST')
+          return error(405, 'GET oder POST verwenden')
+        }
+        const { data } = await dns.answer(packet, req.httpVersionMajor === 3 ? 'DoH3' : 'DoH', client)
+        return send(200, data, media)
+      }
+      if (!path.startsWith('/api/')) return error(404, 'Unbekannte Adresse')
+      const incomingOrigin = req.headers.origin
+      const localAlias = !secure && incomingOrigin === origin.replace('127.0.0.1', 'localhost')
+      if (
+        req.headers['x-fluxdns'] !== '1' ||
+        (incomingOrigin && incomingOrigin !== origin && !localAlias) ||
+        (!secure &&
+          !['localhost', '127.0.0.1', '[::1]'].includes(new URL('http://' + req.headers.host).hostname))
+      )
+        return error(403, 'Origin oder Host prüfen')
+      const sid = req.headers.cookie
+        ?.split(/;\s*/)
+        .find((c) => c.startsWith(cookie + '='))
+        ?.slice(cookie.length + 1)
+      const setCookie = (value) =>
+        res.setHeader(
+          'Set-Cookie',
+          cookie +
+            '=' +
+            value +
+            '; Path=/; HttpOnly; SameSite=Strict; Max-Age=' +
+            (value ? 28800 : 0) +
+            (secure ? '; Secure' : ''),
+        )
+      const post = req.method === 'POST'
+      const json = async () => JSON.parse((await read(req, 131072)).toString())
+      if (path === '/api/login' && post) {
+        if (!canLogin()) return error(429, 'Zu viele Versuche. Bitte eine Minute warten.')
+        if (!equal((await json()).password, password)) return error(401, 'Falsches Passwort')
+        const id = randomBytes(32).toString('hex')
+        if (sessions.size >= 32) sessions.delete(sessions.keys().next().value)
+        sessions.set(id, Date.now() + 28800000)
+        setCookie(id)
+        return send(200, { ok: true })
+      }
+      if (!(sessions.get(sid) > Date.now())) return error(401, 'Bitte anmelden')
+      if (path === '/api/state' && req.method === 'GET')
+        return send(200, {
+          cluster: cluster.state(),
+          config: settings.value,
+          count: settings.count,
+          services,
+          uptime: Math.floor(process.uptime()),
+          ...dns.snapshot(),
+        })
+      if (!post) return error(405, 'POST verwenden')
+      if (path === '/api/logout') {
+        sessions.delete(sid)
+        setCookie('')
+      } else if (path === '/api/endpoint') {
+        const { id } = await json()
+        if (id && !settings.value.devices.some((d) => d.id === id)) return error(404, 'Gerät fehlt')
+        return send(200, { url: origin + '/dns-query/' + (id ? deviceKey(id) : token) })
+      } else if (path === '/api/test') {
+        const { name, type } = await json()
+        const { event, addresses } = await dns.answer(makeQuery(name, type === 'AAAA' ? 28 : 1), 'Test')
+        return send(200, { event, addresses })
+      } else if (path === '/api/settings') {
+        const data = await json()
+        if (data.action === 'sync' && cluster.sync) await cluster.sync()
+        else if (data.action === 'clearLog') dns.clearLog()
+        else if (data.action === 'clearCache') dns.clearCache()
+        else {
+          if (cluster.sync) return error(403, 'Einstellungen am Hauptserver ändern')
+          await settings.update(data)
+          dns.clearCache()
+          if (!settings.value.logging) dns.clearLog()
+        }
+      } else return error(404, 'Unbekannte Adresse')
+      send(200, { ok: true })
+    } catch (e) {
+      error(
+        typeof e.code === 'number' ? e.code : 400,
+        req.url.startsWith('/api/') ? e.message : 'Ungültige Anfrage',
+      )
+    }
+  }
+}

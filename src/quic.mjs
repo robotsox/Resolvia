@@ -1,0 +1,106 @@
+import { frame } from './wire.mjs'
+
+export async function http3(credentials, app) {
+  const { createNodeServerFactory } = await import('@currentspace/http3/node')
+  return createNodeServerFactory({
+    ...credentials,
+    allowHTTP1: true,
+    maxConnections: 512,
+    initialMaxStreamsBidi: 64,
+  })(app)
+}
+
+export async function doq(credentials, port, host, allow, answer) {
+  const { createQuicServer } = await import('@currentspace/http3')
+  const server = createQuicServer({
+    ...credentials,
+    alpn: ['doq'],
+    disableRetry: false,
+    maxConnections: 128,
+    initialMaxStreamsBidi: 64,
+  })
+  server.on('error', (e) => console.error('DoQ', e.message))
+  server.on('session', (session) => {
+    session.on('error', () => session.close(1))
+    if (!allow(session.remoteAddress)) return session.close(5)
+    session.on('stream', (stream) => {
+      stream.on('error', () => {})
+      let length = 0
+      const chunks = []
+      stream.on('data', (chunk) => {
+        if ((length += chunk.length) > 65537) return session.close(2)
+        chunks.push(chunk)
+      })
+      // RFC 9250: one length-prefixed request per bidirectional stream, ID zero.
+      stream.on('end', async () => {
+        try {
+          const buf = Buffer.concat(chunks)
+          if (buf.length < 14 || buf.readUInt16BE() !== buf.length - 2 || buf.readUInt16BE(2) !== 0)
+            return session.close(2)
+          const { data } = await answer(buf.subarray(2), 'DoQ', session.remoteAddress)
+          stream.end(frame(data))
+        } catch {
+          session.close(2)
+        }
+      })
+    })
+  })
+  await server.listen(port, host)
+  return server
+}
+
+export async function quicRequest(url, target, body, options) {
+  const { connectAsync, connectQuicAsync } = await import('@currentspace/http3')
+  const { rootCertificates } = await import('node:tls')
+  const h3 = url.protocol === 'h3:'
+  const servername = url.hostname.replace(/^\[|\]$/g, '')
+  const host = target.family === 6 ? '[' + target.address + ']' : target.address
+  const address = host + ':' + (url.port || (h3 ? 443 : 853))
+  const signal = AbortSignal.timeout(options.timeout)
+  const opts = {
+    servername,
+    signal,
+    ca: options.ca ?? rootCertificates.join('\n'),
+    connectTimeoutMs: options.timeout,
+    maxIdleTimeoutMs: options.timeout,
+  }
+  const session = h3
+    ? await connectAsync(address, opts)
+    : await connectQuicAsync(address, { ...opts, alpn: ['doq'] })
+  session.on('error', () => session.close())
+  try {
+    let headers
+    const stream = h3
+      ? session.request({
+          ':method': 'POST',
+          ':authority': url.host,
+          ':scheme': 'https',
+          ':path': (url.pathname || '/') + url.search,
+          'content-type': options.media,
+          accept: options.media,
+        })
+      : session.openStream()
+    if (h3)
+      stream.on('response', (fields) => {
+        headers = fields
+      })
+    signal.addEventListener('abort', () => stream.destroy(Error('Zeitüberschreitung')), { once: true })
+    stream.end(h3 ? body : frame(body))
+    let size = 0
+    const chunks = []
+    for await (const chunk of stream) {
+      if ((size += chunk.length) > 65537) throw Error('Antwort zu groß')
+      chunks.push(chunk)
+    }
+    const data = Buffer.concat(chunks)
+    if (h3) {
+      if (Number(headers?.[':status']) !== 200 || headers['content-type']?.split(';')[0] !== options.media)
+        throw Error('Ungültige DoH3-Antwort')
+      return { data, age: Number(headers.age) || 0 }
+    }
+    if (data.readUInt16BE() !== data.length - 2) throw Error('Ungültige DoQ-Antwort')
+    return { data: data.subarray(2), age: 0 }
+  } finally {
+    await session.close()
+  }
+}

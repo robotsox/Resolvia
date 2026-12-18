@@ -1,0 +1,16 @@
+services:
+  fluxdns:
+    command: ["node", "edge.mjs"]
+    environment:
+      HOST_IP: 0.0.0.0
+      PORT: "8443"
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?Gemeinsame HTTPS-Adresse setzen}
+      EDGE_NODES: ${EDGE_NODES:?Liste der HTTPS-Server setzen}
+      HTTP3: "1"
+      TLS_KEY: /certs/privkey.pem
+      TLS_CERT: /certs/fullchain.pem
+    ports: !override
+      - "443:8443/tcp"
+      - "443:8443/udp"
+    volumes:
+      - ./certs:/certs:ro

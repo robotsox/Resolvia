@@ -1,0 +1,19 @@
+{
+  "name": "fluxdns",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "start": "node server.mjs",
+    "edge": "node edge.mjs",
+    "gateway": "node gateway.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "optionalDependencies": {
+    "@currentspace/http3": "1.0.1"
+  }
+}

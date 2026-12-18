@@ -1,0 +1,524 @@
+const $ = (s) => document.querySelector(s)
+const esc = (value) =>
+  String(value).replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
+  )
+const paths = {
+  dashboard: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+  log: 'M5 3h14v18H5z M9 8h6 M9 12h6 M9 16h4',
+  filters: 'M12 2l9 4v5c0 5-4 9-9 11-5-2-9-6-9-11V6z M9 12l2 2 4-5',
+  upstreams:
+    'M5 3h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2V5q0-2 2-2z M5 14h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2v-3q0-2 2-2z M7 6.5h1 M7 17.5h1',
+  cluster: 'M9 2h6v6H9z M2 16h6v6H2z M16 16h6v6h-6z M12 8v4 M5 16v-4h14v4',
+  clients: 'M4 3h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V5q0-2 2-2z M12 17v4 M8 21h8',
+  menu: 'M3 6h18 M3 12h12 M3 18h18',
+  search: 'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0 M16 16l5 5',
+  moon: 'M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10z',
+  sun: 'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0 M12 2v2 M12 20v2 M2 12h2 M20 12h2 M5 5l1 1 M18 18l1 1 M18 6l1-1 M5 19l1-1',
+  refresh: 'M20 5v5h-5 M4 19v-5h5 M4 9a8 8 0 0 1 16 1 M20 15a8 8 0 0 1-16-1',
+  down: 'M6 9l6 6 6-6',
+  logout: 'M10 4H4v16h6 M10 12h11 M17 8l4 4-4 4',
+  close: 'M6 6l12 12M6 18 18 6',
+  pulse: 'M2 12h5l3-9 4 18 3-9h5',
+  time: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 7v5l3 2',
+  cache: 'M4 6a8 3.5 0 1 0 16 0 8 3.5 0 1 0-16 0 M4 6v12a8 3.5 0 0 0 16 0V6 M4 12a8 3.5 0 0 0 16 0',
+  plus: 'M4 12h16 M12 4v16',
+  trash: 'M3 6h18 M9 6V3h6v3 M6 6l1 15h10l1-15 M10 10v7 M14 10v7',
+  arrow: 'M4 12h16 M14 6l6 6-6 6',
+  copy: 'M9 9h12v12H9z M15 5V3H3v12h2',
+  ban: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M6 6l12 12',
+}
+const icon = (name) =>
+  `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`
+document.querySelectorAll('[data-icon]').forEach((el) => (el.innerHTML = icon(el.dataset.icon)))
+const pages = {
+  dashboard: 'Dashboard',
+  log: 'Abfrageprotokoll',
+  filters: 'Blocklisten',
+  upstreams: 'Upstream-Server',
+  clients: 'Geräte verbinden',
+  cluster: 'Cluster',
+}
+$('nav').innerHTML = Object.entries(pages)
+  .map(
+    ([id, title], i) =>
+      `${['Übersicht', '', 'Konfiguration', '', '', 'System'][i] ? `<small>${['Übersicht', '', 'Konfiguration', '', '', 'System'][i]}</small>` : ''}<a href="#${id}">${icon(id)}<span>${title}</span></a>`,
+  )
+  .join('')
+const num = (n) => n.toLocaleString('de-AT', { maximumFractionDigits: 1 })
+const date = (t) => new Date(t).toLocaleString('de-AT', { dateStyle: 'short', timeStyle: 'short' })
+const clock = (t) => new Date(t).toLocaleTimeString('de-AT', { hour: '2-digit', minute: '2-digit' })
+const roles = { primary: 'Hauptserver', replica: 'Replikat', single: 'Einzelserver' }
+const kinds = { forward: 'Weitergeleitet', blocked: 'Blockiert', cached: 'Cache', errors: 'Fehler' }
+const badge = (text, color = '') => `<span class="badge ${color}">${esc(text)}</span>`
+const button = (action, label, symbol = '', style = '', id = '') =>
+  `<button data-click="${action}" data-id="${id}" class="${style}">${symbol ? icon(symbol) : ''}${label}</button>`
+const card = (title, body, action = '') =>
+  `<section class="card"><div class="row"><h2>${title}</h2>${action}</div>${body}</section>`
+const empty = (text) => `<div class="empty">${text}</div>`
+let state,
+  page,
+  period = 96,
+  filter = '',
+  query = '',
+  timer,
+  generation = 0
+function notify(message) {
+  clearTimeout(timer)
+  $('#toast').textContent = message
+  $('#toast').hidden = false
+  timer = setTimeout(() => ($('#toast').hidden = true), 4200)
+}
+function theme(value) {
+  document.documentElement.classList.toggle('dark', value === 'dark')
+  $('[data-click="theme"]').innerHTML = icon(value === 'dark' ? 'sun' : 'moon')
+  localStorage.theme = value
+}
+theme(localStorage.theme || 'light')
+function login() {
+  state = null
+  generation++
+  $('#shell').hidden = true
+  $('#content').replaceChildren()
+  $('#login').hidden = false
+  $('dialog').close()
+  $('#auth input').focus()
+}
+async function api(route, body) {
+  const response = await fetch('/api/' + route, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'X-FluxDNS': '1', 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  if (response.status === 401) login()
+  const data = await response.json()
+  if (!response.ok) throw Error(data.error || 'Anfrage fehlgeschlagen')
+  return data
+}
+function chart(points) {
+  const top = Math.max(4, Math.ceil(Math.max(...points.map((p) => p.total)) / 4) * 4)
+  const x = (i) => 44 + (630 * i) / (points.length - 1)
+  const y = (n) => 194 - (n * 172) / top
+  const lines = [0, 1, 2, 3, 4]
+    .map(
+      (i) =>
+        `<text x="0" y="${y((top * i) / 4) + 5}">${num((top * i) / 4)}</text><path d="M44 ${y((top * i) / 4)}H675" stroke="var(--line)" stroke-dasharray="4 4"/>`,
+    )
+    .join('')
+  const labels = Array.from({ length: Math.min(7, points.length) }, (_, i) =>
+    Math.round((i * (points.length - 1)) / Math.min(6, points.length - 1)),
+  )
+    .map((i) => `<text text-anchor="middle" x="${x(i)}" y="221">${clock(points[i].time)}</text>`)
+    .join('')
+  const paths = ['total', 'blocked']
+    .map((key, i) => {
+      const line = points.map((p, j) => (j ? 'L' : 'M') + x(j) + ' ' + y(p[key])).join(' ')
+      const color = i ? '#fb795b' : '#465fff'
+      return `<linearGradient id="area${i}" x2="0" y2="1"><stop stop-color="${color}" stop-opacity=".22"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient><path d="${line}V194H44Z" fill="url(#area${i})"/><path d="${line}" stroke="${color}" stroke-width="2.5" stroke-linejoin="round" fill="none"/>`
+    })
+    .join('')
+  return `<svg class="chart" viewBox="0 0 700 234">${lines}${labels}${paths}${points.map((p, i) => `<rect x="${x(i) - 315 / (points.length - 1)}" width="${630 / (points.length - 1)}" y="12" height="185"><title>${clock(p.time)} · ${num(p.total)} Anfragen · ${num(p.blocked)} blockiert</title></rect>`).join('')}</svg>`
+}
+function analytics() {
+  const max = Math.max(1, ...state.perMinute.map((p) => p.total))
+  const bars = state.perMinute
+    .map(
+      ({ time, total }, i) =>
+        `<rect x="${i * 10 + 1}" width="7" y="${99 - (96 * total) / max}" height="${1 + (96 * total) / max}" rx="1"><title>${clock(time)} · ${num(total)}</title></rect>`,
+    )
+    .join('')
+  const lists = state.leaders
+    .map((rows, i) =>
+      card(
+        ['Top Clients', 'Top Upstreams', 'Top-Domains'][i],
+        rows.length
+          ? rows
+              .map(
+                ([name, count], index) =>
+                  `<div class="rank"><small>${index + 1}</small><span title="${esc(name)}">${esc(name)}</span><b>${num(count)}</b></div>`,
+              )
+              .join('')
+          : empty(state.config.logging ? 'Noch keine Daten' : 'Protokollierung deaktiviert'),
+        '<small>24 Std.</small>',
+      ),
+    )
+    .join('')
+  return (
+    card(
+      'Abfragen pro Minute',
+      `<svg class="bars" viewBox="0 0 600 100" preserveAspectRatio="none">${bars}</svg><div class="axis">${[0, 15, 30, 45, 59].map((i) => '<small>' + clock(state.perMinute[i].time) + '</small>').join('')}</div>`,
+      badge(num(state.perMinute.at(-1).total) + ' aktuell', 'cached'),
+    ) + `<div class="leaders">${lists}</div>`
+  )
+}
+function dashboard() {
+  const series = state.series.slice(-period)
+  const sum = (key) => series.reduce((a, b) => a + b[key], 0)
+  const total = sum('total'),
+    blocked = sum('blocked'),
+    cached = sum('cached'),
+    errors = sum('errors')
+  const values = [total - blocked - cached - errors, blocked, cached, errors]
+  const colors = ['#465fff', '#fb795b', '#12b76a', '#fdb022']
+  let offset = 0
+  const ring = values
+    .map((n, i) => {
+      const fraction = total ? (100 * n) / total : 0
+      const part = `<circle r="42" cx="52" cy="52" pathLength="100" stroke="${colors[i]}" stroke-dasharray="${fraction} 100" stroke-dashoffset="-${offset}"/>`
+      offset += fraction
+      return part
+    })
+    .join('')
+  const metrics = [
+    ['pulse', 'DNS-Anfragen', num(total)],
+    ['ban', 'Blockiert', num(blocked)],
+    ['cache', 'Cache-Treffer', num(cached)],
+    ['time', 'Ø Antwortzeit', total ? num(sum('ms') / total) + ' ms' : '–'],
+  ]
+  return `<div class="metrics">${metrics.map(([symbol, title, value]) => `<section class="card metric"><i>${icon(symbol)}</i><div><p>${title}</p><strong>${value}</strong></div></section>`).join('')}</div>
+    <div class="charts">
+    ${card('Abfrageverlauf', `<div class="legend"><span>Alle Anfragen</span><span>Blockiert</span></div>${chart(series)}`, `<select id="period" aria-label="Zeitraum">${[4, 24, 96].map((n) => `<option value="${n}" ${period === n ? 'selected' : ''}>${n === 4 ? 'Letzte Stunde' : 'Letzte ' + n / 4 + ' Stunden'}</option>`).join('')}</select>`)}
+    ${card(
+      'Antworten',
+      `<div class="ring"><svg viewBox="0 0 104 104" stroke-width="12" fill="none"><circle cx="52" cy="52" r="42" stroke="var(--soft)"/>${ring}</svg><div><strong>${total ? num((blocked / total) * 100) + ' %' : '–'}</strong>Blockquote</div></div>
+    <div class="distribution">${Object.values(kinds)
+      .map((text, i) => `<span>${text} <b>${num(values[i])}</b></span>`)
+      .join('')}</div>`,
+    )}
+    </div>
+    ${analytics()}
+    ${card('Letzte Abfragen', table(state.log.slice(0, 6)), '<a class="button" href="#log">Alle ansehen ' + icon('arrow') + '</a>')}`
+}
+function table(rows) {
+  if (!state.config.logging) return empty('Die Protokollierung ist deaktiviert.')
+  if (!rows.length)
+    return empty(
+      query || filter
+        ? 'Keine passenden Abfragen.'
+        : 'Noch keine Abfragen. Starte einen DNS-Test oder verbinde dein erstes Gerät.',
+    )
+  return `<div class="scroll"><table><thead><tr><th>Domain</th><th>Client</th><th>Typ</th><th>Protokoll</th><th>Status</th><th>Dauer</th><th>Zeit</th></tr></thead><tbody>${rows.map((e) => `<tr><td>${esc(e.domain)}<small>${esc(e.source || e.status)}</small></td><td>${esc(e.client)}</td><td>${e.type}</td><td>${e.protocol}</td><td>${badge(e.status === 'NXDOMAIN' && e.kind !== 'blocked' ? 'NXDOMAIN' : kinds[e.kind], e.kind)}</td><td>${num(e.ms)} ms</td><td>${new Date(e.time).toLocaleTimeString('de-AT')}</td></tr>`).join('')}</tbody></table></div>`
+}
+const records = () =>
+  table(state.log.filter((e) => (!filter || e.kind === filter) && e.domain.includes(query.toLowerCase())))
+function logs() {
+  return (
+    card(
+      'Letzte 250 Abfragen',
+      `<div class="toolbar"><input id="search" placeholder="Domain suchen" value="${esc(query)}"><select id="filter"><option value="">Alle Status</option>${Object.entries(
+        kinds,
+      )
+        .map(([key, label]) => `<option value="${key}" ${filter === key ? 'selected' : ''}>${label}</option>`)
+        .join('')}</select></div><div id="records">${records()}</div>`,
+      button('clearLog', 'Leeren', 'trash'),
+    ) +
+    card(
+      'Protokollierung',
+      '<p>Beim Deaktivieren werden Protokoll und Ranglisten gelöscht. Anonyme Zähler bleiben bis zum Neustart erhalten.</p>',
+      toggle('logging'),
+    )
+  )
+}
+const readonly = () => state.cluster.role === 'replica'
+const toggle = (action) =>
+  button(
+    action,
+    state.config[action] ? 'Aktiv' : 'Inaktiv',
+    '',
+    state.config[action] ? 'switch on' : 'switch',
+  )
+function filters() {
+  const { lists, deny, allow } = state.config
+  return (
+    card(
+      'DNS-Filter',
+      `<p>${num(state.count)} eindeutige Sperreinträge aus aktiven Listen und eigenen Regeln. Ausnahmen haben Vorrang.</p>`,
+      toggle('filtering'),
+    ) +
+    card(
+      'Abonnierte Listen',
+      `${lists.map((l) => `<div class="item"><div><h3>${esc(l.name)} ${badge(l.enabled ? 'Aktiv' : 'Pausiert', l.enabled ? 'forward' : '')}</h3><p>${esc(l.url)}</p><p>${num(l.count)} Domains · ${date(l.updated)}</p>${l.error ? `<p class="danger">${esc(l.error)}</p>` : ''}</div><div class="toolbar">${button('toggle', l.enabled ? 'Pausieren' : 'Aktivieren', '', '', l.id)}${button('refreshList', 'Aktualisieren', 'refresh', '', l.id)}${button('remove', 'Entfernen', 'trash', '', l.id)}</div></div>`).join('') || empty('Noch keine Blockliste abonniert.')}
+  <form id="add"><label>Name<input name="name" maxlength="70" required placeholder="Meine Blockliste"></label><label>HTTPS-Adresse<input type="url" name="url" required placeholder="https://example.org/hosts.txt"></label><button class="primary">${icon('plus')}Hinzufügen</button></form>
+  <p>Domains, Hosts-Dateien und einfache ||domain.tld^ Regeln. Aktualisierung täglich.</p>`,
+    ) +
+    card(
+      'Eigene Regeln',
+      `<p>Eine Domain pro Zeile. Jede Regel gilt auch für Subdomains.</p><form id="rules"><label>Blockieren<textarea name="deny" placeholder="ads.example.org">${esc(deny.join('\n'))}</textarea></label><label>Erlauben<textarea name="allow" placeholder="video.ads.example.org">${esc(allow.join('\n'))}</textarea></label><button class="primary">Regeln speichern</button></form>`,
+    )
+  )
+}
+function upstreams() {
+  const options = [
+    'https://cloudflare-dns.com/dns-query',
+    'https://dns.quad9.net/dns-query',
+    'https://dns.google/dns-query',
+    'tls://one.one.one.one',
+    'tls://dns.quad9.net',
+    'tls://dns.google',
+    'udp://1.1.1.1',
+    'tcp://9.9.9.9',
+  ]
+  return (
+    card(
+      'Upstream-Server auswählen',
+      `<p>Die Reihenfolge bestimmt die Priorität. Bei einem Ausfall wird der nächste Server verwendet. UDP und TCP sind unverschlüsselt.</p>
+    <div class="toolbar"><select id="provider">${options.map((o) => `<option>${o}</option>`).join('')}</select>${button('provider', 'Ergänzen', 'plus')}</div>
+    <form id="upstreams"><label>Bis zu vier Adressen, eine pro Zeile<textarea name="servers" required>${esc(state.config.upstreams.join('\n'))}</textarea></label><button class="primary">Speichern</button></form>
+    <p>Eigene Server mit https://, h3://, quic://, tls://, udp:// oder tcp:// eintragen. Im Webhosting empfiehlt sich HTTPS auf Port 443.</p>`,
+    ) +
+    card(
+      'Lokaler DNS-Cache',
+      `<p>${num(state.cacheSize)} gespeicherte Antworten. Die Gültigkeit richtet sich nach der TTL der Einträge.</p>`,
+      button('clearCache', 'Cache leeren', 'trash'),
+    )
+  )
+}
+function clients() {
+  const { secure, dns, dot, hosted, h3, doq } = state.services
+  return (
+    card(
+      'DNS over HTTPS',
+      `<p>${secure ? 'Kopiere die persönliche Adresse in die DoH-Einstellungen deines Geräts. Halte den darin enthaltenen Zugangsschlüssel geheim.' : 'Lokal läuft HTTP. Aktiviere HTTPS vor der Nutzung auf anderen Geräten.'}</p>
+    <div class="toolbar"><input id="endpoint" aria-label="DoH-Adresse" readonly value="${esc(location.origin)}/dns-query/••••••••">${button('show', 'Anzeigen')}${button('copy', 'Kopieren', 'copy')}</div><p>Für Clients mit Unterstützung für HTTP-Header steht /dns-query mit einem Bearer-Token zur Verfügung.</p>`,
+      badge(h3 ? 'HTTP/3' : secure ? 'HTTPS' : 'Lokal', secure ? 'forward' : ''),
+    ) +
+    card(
+      'Geräteschlüssel',
+      `<p>Verwende pro Gerät eine eigene DoH-Adresse, um es in „Top Clients“ zu erkennen. Der Standardzugang fasst alle Geräte mit demselben Hauptschlüssel zusammen.</p>
+    ${state.config.devices.map((d) => `<div class="item"><h3>${esc(d.name)}</h3><div class="toolbar">${button('copy', 'Adresse kopieren', 'copy', '', d.id)}${readonly() ? '' : button('revoke', 'Widerrufen', 'trash', '', d.id)}</div></div>`).join('')}
+    ${readonly() ? '<p>Geräte werden auf dem Hauptserver verwaltet.</p>' : '<form id="device"><label>Gerätename<input name="name" required maxlength="50" placeholder="Laptop"></label><button class="primary">Gerät hinzufügen</button></form>'}`,
+    ) +
+    card(
+      'Weitere Protokolle',
+      `<div class="item"><h3>DNS over QUIC</h3>${badge(doq ? 'UDP · ' + doq : 'Inaktiv', doq ? 'forward' : '')}</div><div class="item"><h3>DNS over TLS</h3>${badge(dot ? 'TCP · ' + dot : 'Inaktiv', dot ? 'forward' : '')}</div><div class="item"><h3>Klassisches DNS</h3>${badge(dns ? 'UDP & TCP · ' + dns : 'Inaktiv', dns ? 'forward' : '')}</div><p>${hosted ? 'Auf konsoleH übernimmt ein separates Gateway diese Protokolle.' : 'Die Listener lassen sich mit DOQ_PORT, DOT_PORT und DNS_PORT aktivieren. Zugriff nur für freigegebene Clientnetze.'}</p>`,
+    )
+  )
+}
+function cluster() {
+  const c = state.cluster
+  return (
+    card(
+      'Dieser Server',
+      `<div class="item"><h3>${esc(c.name)}</h3>${badge(roles[c.role], 'cached')}</div>
+    <p>Blocklisten, eigene Regeln, Filterstatus, Protokollierung und Upstreams werden zentral verwaltet. Abfragen, Statistiken und Zugangsdaten bleiben lokal.</p>`,
+    ) +
+    (c.role === 'single'
+      ? card(
+          'Cluster einrichten',
+          '<p>Setze auf allen Servern einen eigenen NODE_NAME, PUBLIC_ORIGIN und denselben geheimen CLUSTER_TOKEN. Auf Replikaten gibst du zusätzlich unter CLUSTER_PRIMARY die HTTPS-Adresse des Hauptservers an. Starte die Server danach neu.</p>',
+        )
+      : c.role === 'primary'
+        ? card(
+            'Replikate',
+            c.peers
+              .map(
+                (p) =>
+                  `<div class="item"><div><h3>${esc(p.name)}</h3><p>Letzter Kontakt · ${date(p.seen)}</p></div>${Date.now() - p.seen > 90000 ? badge('Kein Kontakt', 'errors') : p.current ? badge('Synchron', 'forward') : badge('Übertragung', 'cached')}</div>`,
+              )
+              .join('') || empty('Noch keine Replikate verbunden.'),
+          )
+        : card(
+            'Synchronisierung',
+            `<h3>${esc(c.primary)}</h3><p>Letzte erfolgreiche Prüfung · ${c.last ? date(c.last) : 'Noch keine seit dem Start'}</p><p>Automatisch alle 30 Sekunden.</p><p class="danger">${esc(c.error)}</p>`,
+            button('sync', 'Jetzt prüfen', 'refresh'),
+          ))
+  )
+}
+function render() {
+  if (!state) return
+  const hash = location.hash.slice(1)
+  page = Object.hasOwn(pages, hash) ? hash : 'dashboard'
+  document.title = pages[page] + ' · FluxDNS'
+  $('nav')
+    .querySelectorAll('a')
+    .forEach((el) => el.classList.toggle('active', el.hash === '#' + page))
+  const c = state.cluster
+  $('#node').innerHTML =
+    `<div class="led"></div><div><h3>${esc(c.name)}</h3><p>${roles[c.role]} · Online</p></div>`
+  const locked = readonly() && ['filters', 'log', 'upstreams'].includes(page)
+  $('#content').innerHTML =
+    `<div class="row heading"><h1>${pages[page]}</h1>${button('test', 'DNS testen', 'pulse', 'primary')}</div>
+  ${locked ? '<p class="notice">Dieses Replikat übernimmt seine Einstellungen vom Hauptserver.</p>' : ''}
+  ${{ dashboard, log: logs, filters, upstreams, clients, cluster }[page]()}`
+  if (locked)
+    $('#content')
+      .querySelectorAll(
+        'form input,textarea,form button,button[data-click]:not([data-click="test"],[data-click="clearLog"],[data-click="clearCache"])',
+      )
+      .forEach((el) => (el.disabled = true))
+}
+async function load(auto = false) {
+  const seq = ++generation
+  const data = await api('state')
+  if (seq !== generation) return
+  state = data
+  $('#login').hidden = true
+  $('#shell').hidden = false
+  if (auto && page === 'log' && $('#records')) $('#records').innerHTML = records()
+  else if (!auto || ['dashboard', 'cluster'].includes(page)) render()
+}
+async function save(data) {
+  await api('settings', data)
+  await load()
+  notify(data.action === 'sync' ? 'Synchronisierung abgeschlossen' : 'Änderungen übernommen')
+}
+document.addEventListener('submit', async (e) => {
+  e.preventDefault()
+  const form = e.target
+  const data = Object.fromEntries(new FormData(form))
+  const submit = form.querySelector('button')
+  submit.disabled = true
+  try {
+    if (form.id === 'auth') {
+      $('#loginError').textContent = ''
+      await api('login', data)
+      form.reset()
+      await load()
+    } else if (form.id === 'test') {
+      $('#result').textContent = 'Abfrage läuft …'
+      const { event, addresses } = await api('test', data)
+      $('#result').innerHTML =
+        `${badge(kinds[event.kind], event.kind)} ${event.status} · ${num(event.ms)} ms<p>${esc(addresses.join(' · ') || event.source)}</p>`
+      await load(true)
+    } else if (form.id === 'upstreams')
+      await save({
+        action: 'upstreams',
+        upstreams: data.servers
+          .split('\n')
+          .map((s) => s.trim())
+          .filter(Boolean),
+      })
+    else await save({ action: form.id, ...data })
+  } catch (error) {
+    if (form.id === 'auth') $('#loginError').textContent = error.message
+    else if (form.id === 'test') $('#result').textContent = error.message
+    else notify(error.message)
+  } finally {
+    submit.disabled = false
+  }
+})
+document.addEventListener('click', async (e) => {
+  const btn = e.target.closest('button[data-click]')
+  if (btn?.dataset.click !== 'profile') $('#logout').hidden = true
+  if (e.target === $('#shade') || e.target.closest('nav a')) {
+    $('aside').classList.remove('open')
+    $('#shade').classList.remove('open')
+  }
+  if (!btn) return
+  const { click: action, id } = btn.dataset
+  btn.disabled = true
+  try {
+    switch (action) {
+      case 'menu':
+        if (matchMedia('(max-width: 1000px)').matches) {
+          $('aside').classList.toggle('open')
+          $('#shade').classList.toggle('open')
+        } else $('#shell').classList.toggle('compact')
+        break
+      case 'theme':
+        theme(localStorage.theme === 'dark' ? 'light' : 'dark')
+        break
+      case 'profile':
+        $('#logout').hidden = !$('#logout').hidden
+        break
+      case 'logout':
+        await api('logout', {})
+        login()
+        break
+      case 'refresh':
+        await load()
+        notify('Ansicht aktualisiert')
+        break
+      case 'test':
+        $('#result').replaceChildren()
+        $('dialog').showModal()
+        break
+      case 'close':
+        $('dialog').close()
+        break
+      case 'provider': {
+        const input = $('#upstreams textarea')
+        const urls = input.value.trim().split('\n').filter(Boolean)
+        input.value = [...new Set([...urls, $('#provider').value])].join('\n')
+        break
+      }
+      case 'copy':
+        await navigator.clipboard.writeText((await api('endpoint', { id })).url)
+        notify('DoH-Adresse kopiert')
+        break
+      case 'show':
+        if (btn.textContent === 'Anzeigen') {
+          $('#endpoint').value = (await api('endpoint', {})).url
+          btn.textContent = 'Verbergen'
+        } else render()
+        break
+      case 'filtering':
+      case 'logging':
+        await save({ action, enabled: !state.config[action] })
+        break
+      default:
+        if (
+          ['remove', 'clearLog', 'revoke'].includes(action) &&
+          !confirm(
+            {
+              remove: 'Blockliste entfernen?',
+              clearLog: 'Protokoll und Ranglisten leeren?',
+              revoke: 'Geräteschlüssel widerrufen?',
+            }[action],
+          )
+        )
+          break
+        await save({ action: action === 'refreshList' ? 'refresh' : action, id })
+    }
+  } catch (error) {
+    notify(error.message)
+  } finally {
+    btn.disabled = false
+  }
+})
+document.addEventListener('change', (e) => {
+  if (e.target.id === 'period') {
+    period = Number(e.target.value)
+    render()
+  }
+  if (e.target.id === 'filter') {
+    filter = e.target.value
+    $('#records').innerHTML = records()
+  }
+})
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'search') {
+    query = e.target.value
+    $('#records').innerHTML = records()
+  }
+})
+document.addEventListener('keydown', (e) => {
+  if (!state) return
+  if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
+    e.preventDefault()
+    $('#find').focus()
+  }
+  if (e.key === 'Enter' && e.target === $('#find')) {
+    query = e.target.value
+    filter = ''
+    e.target.value = ''
+    e.target.blur()
+    location.hash = 'log'
+    render()
+  }
+})
+window.addEventListener('hashchange', () => {
+  render()
+  scrollTo(0, 0)
+})
+load().catch((e) => {
+  login()
+  if (e.message !== 'Bitte anmelden') notify(e.message)
+})
+setInterval(() => {
+  if (state && !document.hidden)
+    load(true).catch(() => {
+      if (state) $('#node').textContent = 'Verbindung unterbrochen'
+    })
+}, 10000)
