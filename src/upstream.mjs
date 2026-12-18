@@ -79,7 +79,7 @@ export async function httpsData(
     ? { address: pinnedAddress, family: isIP(pinnedAddress) }
     : await destination(url, allowPrivate)
   return new Promise((resolve, reject) => {
-    const headers = body ? { 'content-type': media, accept: media } : { 'user-agent': 'Resolvia/0.1' }
+    const headers = body ? { 'content-type': media, accept: media } : { 'user-agent': 'Resolvia/0.2' }
     if (token) headers.authorization = 'Bearer ' + token
     const req = request(
       url,

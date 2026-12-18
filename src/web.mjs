@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { randomBytes, createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import { media } from './upstream.mjs'
+import { probeSignature } from './failover.mjs'
 import { makeQuery } from './wire.mjs'
 
 const assets = new Map()
@@ -41,7 +42,7 @@ function limiter(max, ms) {
   }
 }
 
-export function web({ settings, dns, origin, password, token, services, cluster }) {
+export function web({ settings, dns, origin, password, token, services, cluster, failover }) {
   if (!password || password.length < 16 || !/^[\w-]{32,128}$/.test(token ?? '') || token === password)
     throw Error(
       'ADMIN_PASSWORD (min. 16 Zeichen) und DOH_TOKEN (32–128 URL-sichere Zeichen) setzen oder npm run setup ausführen.',
@@ -79,7 +80,8 @@ export function web({ settings, dns, origin, password, token, services, cluster 
         const key =
           path === '/dns-query' ? req.headers.authorization?.match(/^Bearer (.+)$/i)?.[1] : path.slice(11)
         let client = 'Standardzugang'
-        if (!equal(key, token)) {
+        const signedProbe = key?.startsWith('probe.')
+        if (!signedProbe && !equal(key, token)) {
           const device = settings.value.devices.find((d) => d.id === key?.split('.')[0])
           if (!device || !equal(key, deviceKey(device.id))) return error(403, 'Kein Zugriff')
           client = device.name
@@ -99,6 +101,16 @@ export function web({ settings, dns, origin, password, token, services, cluster 
         } else {
           res.setHeader('Allow', 'GET, POST')
           return error(405, 'GET oder POST verwenden')
+        }
+        if (signedProbe) {
+          const time = Number(key.split('.')[1])
+          if (
+            !Number.isSafeInteger(time) ||
+            Math.abs(Date.now() - time) > 60000 ||
+            !equal(key, probeSignature(token, packet, time))
+          )
+            return error(403, 'Kein Zugriff')
+          client = 'Failover-Prüfung'
         }
         const { data } = await dns.answer(packet, req.httpVersionMajor === 3 ? 'DoH3' : 'DoH', client)
         return send(200, data, media)
@@ -142,6 +154,7 @@ export function web({ settings, dns, origin, password, token, services, cluster 
       if (path === '/api/state' && req.method === 'GET')
         return send(200, {
           cluster: cluster.state(),
+          failover: failover?.state() ?? null,
           config: settings.value,
           count: settings.count,
           services,
@@ -152,6 +165,23 @@ export function web({ settings, dns, origin, password, token, services, cluster 
       if (path === '/api/logout') {
         sessions.delete(sid)
         setCookie('')
+      } else if (path === '/api/failover') {
+        if (cluster.sync || !failover)
+          return error(403, 'Failover auf dem Beobachter oder Hauptserver konfigurieren.')
+        let input
+        try {
+          input = await json()
+        } catch {
+          return error(400, 'Ungültige Failover-Anfrage.')
+        }
+        try {
+          await failover.update(input)
+        } catch (e) {
+          return error(
+            400,
+            e.code || e instanceof TypeError ? 'Eingaben und Datenspeicher prüfen.' : e.message,
+          )
+        }
       } else if (path === '/api/endpoint') {
         const { id } = await json()
         if (id && !settings.value.devices.some((d) => d.id === id)) return error(404, 'Gerät fehlt')

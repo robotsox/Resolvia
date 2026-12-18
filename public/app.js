@@ -10,6 +10,7 @@ const paths = {
   filters: 'M12 2l9 4v5c0 5-4 9-9 11-5-2-9-6-9-11V6z M9 12l2 2 4-5',
   upstreams:
     'M5 3h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2V5q0-2 2-2z M5 14h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2v-3q0-2 2-2z M7 6.5h1 M7 17.5h1',
+  failover: 'M3 7h15l-4-4 M21 17H6l4 4 M18 7l-4 4 M6 17l4-4',
   cluster: 'M9 2h6v6H9z M2 16h6v6H2z M16 16h6v6h-6z M12 8v4 M5 16v-4h14v4',
   clients: 'M4 3h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V5q0-2 2-2z M12 17v4 M8 21h8',
   menu: 'M3 6h18 M3 12h12 M3 18h18',
@@ -39,6 +40,7 @@ const pages = {
   upstreams: 'Upstream-Server',
   clients: 'Geräte verbinden',
   cluster: 'Cluster',
+  failover: 'DNS-Failover',
 }
 $('nav').innerHTML = Object.entries(pages)
   .map(
@@ -295,6 +297,129 @@ function clients() {
     )
   )
 }
+function failoverStatus() {
+  const f = state.failover
+  if (!f) return ''
+  const c = f.config
+  const mode = { off: 'Pausiert', preview: 'Vorschau', active: 'Automatik' }[f.mode]
+  const healthy = f.nodes.filter((n) => n.active && !n.failed).length
+  const body = f.nodes
+    .map((n) => {
+      const result = !n.checked
+        ? badge('Ausstehend')
+        : n.failed
+          ? n.active === false
+            ? badge('Ausgefallen', 'errors')
+            : badge('Prüfung fehlgeschlagen', 'warning')
+          : n.active
+            ? badge('Erreichbar', 'forward')
+            : badge('In Prüfung', 'cached')
+      const streak = !n.checked
+        ? ''
+        : n.failed
+          ? Math.min(n.failed, c.failures) + ' / ' + c.failures + ' Fehlversuche'
+          : n.active
+            ? ''
+            : n.ok + ' / ' + c.successes + ' Erfolge'
+      const dns =
+        n.published === null
+          ? badge('Unbekannt')
+          : n.published
+            ? badge('Eingetragen', 'forward')
+            : badge('Nicht eingetragen')
+      return `<tr><td data-label="IP-Adresse">${esc(n.address)}<small>${n.type}</small></td>
+    <td data-label="DoH-Status">${result}<small>${esc(streak)}</small></td>
+    <td data-label="Hetzner DNS">${dns}<small>${n.planned ? esc(n.planned) : ''}</small></td>
+    <td data-label="Antwortzeit">${n.checked ? num(n.ms) + ' ms' : '–'}</td>
+    <td data-label="Letzte Prüfung">${n.checked ? new Date(n.checked).toLocaleTimeString('de-AT') : '–'}<small class="danger">${esc(n.issue)}</small></td></tr>`
+    })
+    .join('')
+  return card(
+    'Serverstatus',
+    `
+    ${f.error ? `<p class="notice danger" role="alert">${esc(f.error)}</p>` : ''}
+    ${
+      c
+        ? `<div class="row fail-summary"><span>${badge(mode, f.mode === 'active' ? 'forward' : 'cached')} <b>${esc(c.host)}</b></span><span>${healthy} von ${f.nodes.length} erreichbar</span></div>
+    <div class="scroll"><table><thead><tr><th>IP-Adresse</th><th>DoH-Status</th><th>Hetzner DNS</th><th>Antwortzeit</th><th>Letzte Prüfung</th></tr></thead><tbody>${body}</tbody></table></div>
+    <p>${f.busy ? 'Prüfung läuft …' : f.last ? 'Stand vom ' + date(f.last) : 'Noch keine abgeschlossene Prüfung.'} ${f.next ? 'Nächste Prüfung um ' + new Date(f.next).toLocaleTimeString('de-AT') + ' Uhr.' : ''}</p>
+    ${!healthy && f.last && !f.busy ? '<p>Kein bestätigtes Ziel erreichbar. Die DNS-Einträge bleiben unverändert.</p>' : ''}`
+        : empty(
+            'Noch keine Server eingerichtet. Speichere die Vorschau, um Erreichbarkeit und DNS-Einträge zu prüfen.',
+          )
+    }
+  `,
+    c ? button('checkFailover', f.busy ? 'Prüfung läuft' : 'Jetzt prüfen', 'refresh') : '',
+  )
+}
+
+function addressRow(value = '') {
+  return `<div class="iprow"><input aria-label="Server-IP" name="address" required maxlength="45" placeholder="IPv4- oder IPv6-Adresse" value="${esc(value)}"><button type="button" aria-label="IP-Adresse entfernen" data-click="removeIP">${icon('trash')}</button></div>`
+}
+function failover() {
+  if (!state.failover)
+    return card(
+      'DNS-Failover',
+      '<p>Die Überwachung läuft auf dem Hauptserver oder einem separaten Beobachter. Öffne dessen Adminoberfläche, um die Server zu verwalten.</p>',
+    )
+  const f = state.failover
+  const c = f.config ?? {}
+  const fields = [
+    ['interval', 'Intervall (s)', (c.interval ?? 20000) / 1000, 5, 3600],
+    ['timeout', 'Zeitlimit (s)', (c.timeout ?? 5000) / 1000, 1, 30],
+    ['failures', 'Fehler bis zum Entfernen', c.failures ?? 3, 1, 20],
+    ['successes', 'Erfolge bis zur Aufnahme', c.successes ?? 2, 1, 20],
+    ['ttl', 'TTL für neue Einträge (s)', c.ttl ?? 60, 60, 86400],
+    ['port', 'DoH-Port', c.port ?? 443, 1, 65535],
+  ]
+  return `<div id="failoverStatus" aria-live="polite">${failoverStatus()}</div>
+  <form id="failoverForm" autocomplete="off">
+    ${card(
+      'Hetzner Console',
+      `
+      <div class="fo-grid">
+        <label>DNS-Zone<input name="zone" required value="${esc(c.zone ?? '')}" placeholder="tl-systems.eu"></label>
+        <label>Gemeinsame Domain<input name="host" required value="${esc(c.host ?? '')}" placeholder="dns.tl-systems.eu"></label>
+        <label class="wide">Hetzner API-Token<input name="token" autocomplete="new-password" type="password" maxlength="512" ${f.hasToken ? '' : 'required'} placeholder="${f.hasToken ? 'Gespeichert · leer lassen zum Beibehalten' : 'Token des Hetzner-Projekts eingeben'}"></label>
+      </div>
+      <p>Für die Vorschau reicht Lesezugriff auf die Zone. Die Automatik benötigt Schreibzugriff.</p>`,
+      f.hasToken ? badge('Token hinterlegt', 'forward') : '',
+    )}
+    ${card(
+      'Server im Cluster',
+      `<p>Mindestens zwei öffentliche IP-Adressen. Jede Adresse wird über die gemeinsame Domain per HTTPS geprüft.</p>
+      <div id="addresses">${(c.addresses ?? ['', '']).map(addressRow).join('')}</div>
+      <p>Entfernst du hier eine IP, endet ihre Überwachung. Ihr DNS-Eintrag bleibt bestehen.</p>`,
+      '<button type="button" data-click="addIP">' + icon('plus') + 'IP hinzufügen</button>',
+    )}
+    ${card(
+      'Überwachung',
+      `
+      <div class="fo-grid">
+        <label>Betriebsmodus<select name="mode">
+          <option value="preview">Vorschau · nur prüfen</option>
+          <option value="active" ${f.mode === 'active' ? 'selected' : ''}>Automatik · DNS ändern</option>
+          <option value="off" ${f.config && f.mode === 'off' ? 'selected' : ''}>Pausiert</option>
+        </select></label>
+        <label>Testdomain<input name="probeName" required value="${esc(c.probeName ?? 'example.org')}"></label>
+      </div>
+      <details><summary>Prüfintervalle, Schwellwerte und Zugang</summary>
+        <div class="fo-grid">${fields.map(([name, label, value, min, max]) => `<label>${label}<input type="number" required name="${name}" value="${value}" min="${min}" max="${max}"></label>`).join('')}
+        <label>DoH-Anmeldung<select name="auth"><option value="auto">Signierte Anfrage</option><option value="device" ${f.hasProbeKey ? 'selected' : ''}>Eigener Geräteschlüssel</option></select></label>
+        <label id="probeKey" ${f.hasProbeKey ? '' : 'hidden'}>DoH-Geräteschlüssel<input type="password" autocomplete="new-password" name="probeKey" placeholder="${f.hasProbeKey ? 'Gespeichert · leer lassen zum Beibehalten' : 'Nur den Schlüssel aus der DoH-Adresse'}"></label>
+        </div>
+        <p>Signierte Anfragen benötigen Resolvia ab 0.2.0 mit demselben DoH-Hauptschlüssel auf allen Knoten. Für einen unabhängigen Beobachter kannst du einen Geräteschlüssel verwenden.</p>
+      </details>
+      <p class="notice">Betreibe pro Domain nur einen Beobachter. Wenn alle Prüfungen scheitern, ändert Resolvia keine DNS-Einträge.</p>
+      <div class="row fo-actions">
+        ${f.config || f.loadFailed ? '<button class="danger" data-click="resetFailover" type="button">Konfiguration löschen</button>' : '<span></span>'}
+        <button class="primary" type="submit">Konfiguration speichern</button>
+      </div>
+      <p class="danger" id="failoverError" role="alert"></p>`,
+    )}
+  </form>`
+}
+
 function cluster() {
   const c = state.cluster
   return (
@@ -340,7 +465,7 @@ function render() {
   $('#content').innerHTML =
     `<div class="row heading"><h1>${pages[page]}</h1>${button('test', 'DNS testen', 'pulse', 'primary')}</div>
   ${locked ? '<p class="notice">Dieses Replikat übernimmt seine Einstellungen vom Hauptserver.</p>' : ''}
-  ${{ dashboard, log: logs, filters, upstreams, clients, cluster }[page]()}`
+  ${{ dashboard, log: logs, filters, upstreams, clients, cluster, failover }[page]()}`
   if (locked)
     $('#content')
       .querySelectorAll(
@@ -356,6 +481,8 @@ async function load(auto = false) {
   $('#login').hidden = true
   $('#shell').hidden = false
   if (auto && page === 'log' && $('#records')) $('#records').innerHTML = records()
+  else if (auto && page === 'failover' && $('#failoverStatus'))
+    $('#failoverStatus').innerHTML = failoverStatus()
   else if (!auto || ['dashboard', 'cluster'].includes(page)) render()
 }
 async function save(data) {
@@ -367,7 +494,7 @@ document.addEventListener('submit', async (e) => {
   e.preventDefault()
   const form = e.target
   const data = Object.fromEntries(new FormData(form))
-  const submit = form.querySelector('button')
+  const submit = form.querySelector('button[type="submit"]') ?? form.querySelector('button')
   submit.disabled = true
   try {
     if (form.id === 'auth') {
@@ -381,6 +508,30 @@ document.addEventListener('submit', async (e) => {
       $('#result').innerHTML =
         `${badge(kinds[event.kind], event.kind)} ${event.status} · ${num(event.ms)} ms<p>${esc(addresses.join(' · ') || event.source)}</p>`
       await load(true)
+    } else if (form.id === 'failoverForm') {
+      $('#failoverError').textContent = ''
+      const addresses = new FormData(form)
+        .getAll('address')
+        .map((ip) => ip.trim())
+        .join(',')
+      if (
+        data.mode === 'active' &&
+        !confirm(
+          'Automatische Änderungen der A- und AAAA-Einträge für ' + data.host + ' bei Hetzner einschalten?',
+        )
+      )
+        return
+      await api('failover', {
+        ...data,
+        addresses,
+        automatic: data.auth === 'auto',
+        confirmed: data.mode === 'active',
+        action: 'save',
+      })
+      form.elements.token.value = ''
+      form.elements.probeKey.value = ''
+      await load()
+      notify('Failover-Konfiguration gespeichert')
     } else if (form.id === 'upstreams')
       await save({
         action: 'upstreams',
@@ -393,6 +544,8 @@ document.addEventListener('submit', async (e) => {
   } catch (error) {
     if (form.id === 'auth') $('#loginError').textContent = error.message
     else if (form.id === 'test') $('#result').textContent = error.message
+    else if (form.id === 'failoverForm' && $('#failoverError'))
+      $('#failoverError').textContent = error.message
     else notify(error.message)
   } finally {
     submit.disabled = false
@@ -427,7 +580,7 @@ document.addEventListener('click', async (e) => {
         login()
         break
       case 'refresh':
-        await load()
+        await load(page === 'failover')
         notify('Ansicht aktualisiert')
         break
       case 'test':
@@ -436,6 +589,32 @@ document.addEventListener('click', async (e) => {
         break
       case 'close':
         $('dialog').close()
+        break
+      case 'addIP':
+        if ($('#addresses').children.length >= 64) return notify('Maximal 64 IP-Adressen')
+        $('#addresses').insertAdjacentHTML('beforeend', addressRow())
+        $('#addresses').lastElementChild.querySelector('input').focus()
+        break
+      case 'removeIP':
+        if ($('#addresses').children.length <= 2) return notify('Mindestens zwei IP-Adressen erforderlich')
+        btn.closest('.iprow').remove()
+        break
+      case 'checkFailover':
+        await api('failover', { action: 'check' })
+        await load(true)
+        setTimeout(() => {
+          if (state && page === 'failover') load(true).catch(() => notify('Status nicht verfügbar'))
+        }, 1500)
+        break
+      case 'resetFailover':
+        if (
+          confirm(
+            'Überwachung beenden und die gespeicherte Konfiguration samt Token löschen? Vorhandene DNS-Einträge bleiben bestehen.',
+          )
+        ) {
+          await api('failover', { action: 'reset' })
+          await load()
+        }
         break
       case 'provider': {
         const input = $('#upstreams textarea')
@@ -478,6 +657,7 @@ document.addEventListener('click', async (e) => {
   }
 })
 document.addEventListener('change', (e) => {
+  if (e.target.name === 'auth' && $('#probeKey')) $('#probeKey').hidden = e.target.value === 'auto'
   if (e.target.id === 'period') {
     period = Number(e.target.value)
     render()

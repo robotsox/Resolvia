@@ -3,6 +3,8 @@
 !.env.example
 data/
 failover.env
+failover.enc
+failover.enc.tmp
 node_modules/
 *.key
 *.pem

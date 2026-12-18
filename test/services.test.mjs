@@ -1,3 +1,5 @@
+import { failoverAdmin } from '../src/failover-admin.mjs'
+import { probeSignature } from '../src/failover.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createSecureServer, connect } from 'node:http2'
@@ -92,7 +94,18 @@ test(
     const port = await freePort(),
       origin = 'https://127.0.0.1:' + port
     const master = cluster({ NODE_NAME: 'first', CLUSTER_TOKEN: secret, PUBLIC_ORIGIN: origin }, cfg, dns)
-    const handler = web({ settings: cfg, dns, origin, password, token, services: {}, cluster: master })
+    const failover = failoverAdmin({ dir, dohToken: token })
+    t.after(failover.close)
+    const handler = web({
+      settings: cfg,
+      dns,
+      origin,
+      password,
+      token,
+      services: {},
+      cluster: master,
+      failover,
+    })
     const server = createSecureServer({ cert: ca, key: readFileSync(key), allowHTTP1: true }, handler)
     server.listen(port, '127.0.0.1')
     await once(server, 'listening')
@@ -122,12 +135,36 @@ test(
     assert.deepEqual(get.body, localReply(packet, parseQuery(packet), 3))
     const post = await send(path, packet, { 'content-type': media })
     assert.deepEqual(post.body, get.body)
+    // Include realistic network delay between signing the packet and verifying it.
+    const signature = probeSignature(token, packet, Date.now() - 1500)
+    const signed = async (key, body) =>
+      send('/dns-query', body, { 'content-type': media, authorization: 'Bearer ' + key })
+    assert.equal((await signed(signature, packet)).status, 200)
+    assert.equal((await signed(signature, makeQuery('other.test'))).status, 403)
+    assert.equal((await signed(probeSignature(token, packet, Date.now() - 120000), packet)).status, 403)
     const headers = { 'x-resolvia': '1', origin }
+    assert.equal((await send('/api/failover', '{}', headers)).status, 401)
     assert.equal((await send('/api/state', null, headers)).status, 401)
     const login = await send('/api/login', JSON.stringify({ password }), headers)
     assert.equal(login.status, 200)
     headers.cookie = login.head['set-cookie'][0].split(';')[0]
     assert.equal((await send('/api/state', null, headers)).status, 200)
+    const fakeToken = 'private-token-test-only'
+    const form = {
+      action: 'save',
+      automatic: true,
+      zone: 'example.org',
+      host: 'dns.example.org',
+      addresses: '1.1.1.1,8.8.8.8',
+      mode: 'off',
+      token: fakeToken,
+    }
+    assert.equal((await send('/api/failover', JSON.stringify(form), headers)).status, 200)
+    const snapshot = (await send('/api/state', null, headers)).body
+    assert.equal(JSON.parse(snapshot).failover.hasToken, true)
+    assert(!snapshot.includes(fakeToken))
+    assert(!master.snapshot('test-replica', '').includes(fakeToken))
+    assert.equal((await send('/api/failover', JSON.stringify({ action: 'reset' }), headers)).status, 200)
     assert.equal((await send('/api/state', null, { ...headers, origin: 'https://other.test' })).status, 403)
     assert.equal(
       (await send('/api/settings', JSON.stringify({ action: 'device', name: 'test' }), headers)).status,
@@ -156,7 +193,7 @@ test(
     await child.sync()
     assert(replica.blocked('block.test'))
     await child.sync()
-    assert(master.state().peers[0].current)
+    assert(master.state().peers.some((p) => p.name === 'other' && p.current))
     await send('/api/logout', '{}', headers)
     assert.equal((await send('/api/state', null, headers)).status, 401)
   },

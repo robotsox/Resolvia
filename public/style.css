@@ -942,3 +942,101 @@ dialog .row button {
     width: 100%;
   }
 }
+
+form#failoverForm {
+  align-items: stretch;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap);
+  margin: 0;
+}
+.fo-grid,
+#addresses {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin: 16px 0;
+}
+.fo-grid .wide {
+  grid-column: 1 / -1;
+}
+.iprow {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+.iprow button {
+  padding: 10px;
+  color: var(--gray);
+}
+#failoverForm details {
+  margin: 20px 0;
+}
+#failoverForm summary {
+  font-weight: 500;
+  cursor: pointer;
+  color: var(--accent);
+}
+.fo-actions {
+  margin-top: 20px;
+}
+.fail-summary {
+  margin: 12px 0 16px;
+  color: var(--gray);
+}
+.fail-summary b {
+  margin-left: 8px;
+  color: var(--ink);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.badge.warning {
+  background: #f790091a;
+  color: #b54708;
+}
+.dark .badge.warning {
+  color: #fec84b;
+}
+#failoverStatus .danger {
+  color: #e5484d;
+}
+#failoverStatus td small:not(:empty) {
+  margin-top: 6px;
+}
+@media (max-width: 760px) {
+  .fo-grid,
+  #addresses {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .fo-actions button {
+    width: 100%;
+  }
+}
+
+@media (max-width: 760px) {
+  #failoverStatus thead {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+  #failoverStatus :is(table, tbody, tr, td) {
+    display: block;
+    width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  #failoverStatus tr {
+    padding: 10px 0;
+    border-top: 1px solid var(--line);
+  }
+  #failoverStatus td {
+    border: 0;
+    text-align: right;
+    padding: 6px 0;
+  }
+  #failoverStatus td::before {
+    content: attr(data-label);
+    float: left;
+    color: var(--gray);
+    margin-right: 10px;
+  }
+}

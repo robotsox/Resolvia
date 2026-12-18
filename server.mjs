@@ -3,6 +3,7 @@ import { settings } from './src/settings.mjs'
 import { resolver } from './src/resolver.mjs'
 import { listeners, loadEnv } from './src/listeners.mjs'
 import { cluster as makeCluster } from './src/cluster.mjs'
+import { failoverAdmin } from './src/failover-admin.mjs'
 import { web } from './src/web.mjs'
 
 loadEnv()
@@ -33,7 +34,15 @@ const services = {
   dns: env.DNS_PORT || null,
   dot: env.DOT_PORT || null,
 }
+const failover = cluster.sync
+  ? null
+  : failoverAdmin({
+      dir: env.DATA_DIR || 'data',
+      secret: env.FAILOVER_SECRET,
+      dohToken: env.DOH_TOKEN,
+    })
 const app = web({
+  failover,
   cluster,
   settings: config,
   dns,

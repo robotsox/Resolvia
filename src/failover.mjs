@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto'
 import { isIP } from 'node:net'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { domain, makeQuery, parseQuery, inspectReply } from './wire.mjs'
@@ -46,6 +47,15 @@ export function failoverSettings(env) {
   }
 }
 
+// The shared DoH master key never leaves the node during an automatic probe.
+export function probeSignature(secret, packet, time = Date.now()) {
+  const digest = createHmac('sha256', secret)
+    .update('resolvia-probe-v1:' + time + ':')
+    .update(packet)
+    .digest('base64url')
+  return 'probe.' + time + '.' + digest
+}
+
 // Direct connection per IP, preserving SNI, Host and certificate verification.
 // An EDNS padding option prevents a successful answer from Resolvia's cache.
 export async function probeNode(config, address, token, ca) {
@@ -57,7 +67,7 @@ export async function probeNode(config, address, token, ca) {
   const url = new URL('https://' + config.host + ':' + config.port + '/dns-query')
   const { data } = await httpsData(url, {
     body,
-    token,
+    token: typeof token === 'function' ? token(body) : token,
     ca,
     limit: 65535,
     timeout: config.timeout,
@@ -80,6 +90,11 @@ export function hetzner(config, token, send = fetch, wait = sleep) {
     if (res.status === 404 && !body && route.startsWith(path)) return null
     if (!res.ok) throw Error('Hetzner API HTTP ' + res.status)
     return res.json()
+  }
+  async function verifyZone() {
+    const data = await api('/zones/' + config.zone)
+    if (data.zone?.name !== config.zone || data.zone.mode !== 'primary')
+      throw Error('Zone nicht als Primärzone verfügbar')
   }
   async function read(type) {
     const data = await api(path + type)
@@ -105,7 +120,7 @@ export function hetzner(config, token, send = fetch, wait = sleep) {
     }
     if (action?.status !== 'success') throw Error('Hetzner-Aktion fehlgeschlagen oder noch nicht bestätigt')
   }
-  return { read, change }
+  return { read, change, verifyZone }
 }
 
 export function monitor(config, api, probe, log = console.log) {
@@ -115,16 +130,35 @@ export function monitor(config, api, probe, log = console.log) {
     ok: 0,
     failed: 0,
     active: null,
+    checked: null,
+    ms: null,
+    published: null,
+    issue: '',
+    planned: '',
   }))
   const types = [...new Set(nodes.map((n) => n.type))]
   const metadata = new Map()
   async function check(node) {
     let ok = true
+    const start = performance.now()
+    node.issue = ''
     try {
       await probe(node.address)
-    } catch {
+    } catch (e) {
       ok = false
+      node.issue =
+        e.name === 'AbortError' || e.name === 'TimeoutError'
+          ? 'Zeitüberschreitung'
+          : e.message?.includes('(403)')
+            ? 'DoH-Zugriff verweigert'
+            : e.message === 'Keine gültige DNS-Antwort'
+              ? e.message
+              : e.code?.includes('CERT')
+                ? 'TLS-Zertifikat prüfen'
+                : 'DoH-Anfrage fehlgeschlagen'
     }
+    node.checked = Date.now()
+    node.ms = Math.round(performance.now() - start)
     node.ok = ok ? node.ok + 1 : 0
     node.failed = ok ? 0 : node.failed + 1
     const previous = node.active
@@ -132,22 +166,32 @@ export function monitor(config, api, probe, log = console.log) {
     if (node.failed >= config.failures) node.active = false
     if (previous !== node.active) log(node.address + ' ' + (node.active ? 'verfügbar' : 'ausgefallen'))
   }
+  function membership(type, rr) {
+    for (const n of nodes.filter((n) => n.type === type)) {
+      n.published = rr?.records.some((r) => ip(r.value) === n.address) ?? false
+    }
+  }
   async function tick() {
+    for (const n of nodes) {
+      n.planned = ''
+      n.published = null
+    }
     await Promise.all(nodes.map(check))
     // First add and verify recovered addresses. Never remove the last reachable target
     // if this observer loses connectivity, the token expires or every probe fails.
     const healthy = nodes.filter((n) => n.active && n.ok > 0)
-    if (!healthy.length) {
-      log('Kein bestätigtes Ziel erreichbar, DNS bleibt unverändert.')
-      return
-    }
     const sets = new Map()
     for (const type of types) {
       const current = await api.read(type)
+      membership(type, current)
       const records = new Map((current?.records || []).map((r) => [ip(r.value), r]))
       sets.set(type, { current, records })
       if (current) metadata.set(type, current.ttl)
       for (const [address, r] of records) if (r.comment) metadata.set(address, r.comment)
+    }
+    if (!healthy.length) {
+      log('Kein bestätigtes Ziel erreichbar, DNS bleibt unverändert.')
+      return
     }
     for (const type of types) {
       const { current, records } = sets.get(type)
@@ -155,13 +199,17 @@ export function monitor(config, api, probe, log = console.log) {
         .filter((n) => n.type === type && !records.has(n.address))
         .map((n) => ({ value: n.address, comment: metadata.get(n.address) ?? 'Resolvia' }))
       if (!add.length) continue
+      for (const n of nodes) if (add.some((r) => r.value === n.address)) n.planned = 'Hinzufügen'
       log((config.apply ? '' : 'Vorschau ') + type + ' hinzufügen ' + add.map((r) => r.value).join(', '))
       if (config.apply) {
         if (current?.protection?.change) throw Error(type + ' ist schreibgeschützt')
         await api.change(type, 'add_records', add, current ? undefined : (metadata.get(type) ?? config.ttl))
+        for (const n of nodes) if (n.type === type) n.published = null
         const next = await api.read(type)
+        membership(type, next)
         if (!add.every((r) => next?.records.some((v) => ip(v.value) === r.value)))
           throw Error('Neue IP nicht bestätigt')
+        for (const n of nodes) if (n.type === type) n.planned = ''
       }
     }
     for (const type of types) {
@@ -170,15 +218,19 @@ export function monitor(config, api, probe, log = console.log) {
         .filter((n) => n.type === type && n.active === false && records.has(n.address))
         .map((n) => ({ value: records.get(n.address).value }))
       if (!remove.length) continue
+      for (const n of nodes) if (remove.some((r) => ip(r.value) === n.address)) n.planned = 'Entfernen'
       log((config.apply ? '' : 'Vorschau ') + type + ' entfernen ' + remove.map((r) => r.value).join(', '))
       if (config.apply) {
         if (current.protection?.change) throw Error(type + ' ist schreibgeschützt')
         await api.change(type, 'remove_records', remove)
+        for (const n of nodes) if (n.type === type) n.published = null
         const next = await api.read(type)
+        membership(type, next)
         if (next?.records.some((v) => remove.some((r) => ip(r.value) === ip(v.value))))
           throw Error('Entfernung nicht bestätigt')
+        for (const n of nodes) if (n.type === type) n.planned = ''
       }
     }
   }
-  return { tick }
+  return { tick, status: () => nodes.map((n) => ({ ...n })) }
 }
