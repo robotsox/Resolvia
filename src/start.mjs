@@ -75,6 +75,7 @@ export async function createApplication(env, updates, restart) {
       })
     const cluster = manageCluster({ ...env, PUBLIC_ORIGIN: origin }, config, dns, stored, {
       protocols,
+      version: updates.state().version,
       monitorState: () => failover?.state(),
       canJoin: () => !failover.state().config && !failover.state().loadFailed && !failover.editing,
       onForget: (name) => stats.forget(name),

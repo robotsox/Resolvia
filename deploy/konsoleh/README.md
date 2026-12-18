@@ -1,4 +1,4 @@
-# Resolvia 0.4.5 auf einem Hetzner Managed Server
+# Resolvia 0.4.6 auf einem Hetzner Managed Server
 
 Dieses Paket startet das Adminportal und DNS-over-HTTPS (DoH) als Node.js-Webanwendung. HTTPS übernimmt Hetzner. Für dieses Beispiel bleibt der vServer unter `dns-01.tl-systems.eu` der Hauptserver. Der Managed Server bekommt die separate Adresse `dns-02.tl-systems.eu`. Für einen Einzelserver dieselben Schritte ohne Clusterbeitritt durchführen. Die Beispielnamen an die eigene Installation anpassen.
 
@@ -47,6 +47,12 @@ PORT, DNS_PORT, DOT_PORT, DOQ_PORT, WEB_TLS und HTTP3 nicht selbst setzen. Für 
 1. Die feste Adminadresse `https://dns-02.tl-systems.eu` öffnen und mit dem neuen Passwort anmelden. Unter **Passkeys** den ersten Passkey für diesen Host registrieren. Die folgenden geschützten Änderungen können mit einem Passkey oder dem lokalen Passwort bestätigt werden.
 2. Unter **Upstream-Server** HTTPS verwenden und über **DNS testen** eine A-Abfrage für `example.org` ausführen. Für Anfragen, Updates und Clusterzugriffe muss ausgehendes HTTPS möglich sein.
 3. Ohne Schlüssel sollte `curl -i https://dns-02.tl-systems.eu/dns-query` im Standardmodus HTTP 403 liefern. Unter **Geräte verbinden** eine persönliche DoH-Adresse einrichten. Öffentlichen DoH-Zugriff nur bei Bedarf aktivieren. Hinter Proxys können Clients das Anfragelimit einer gemeinsamen Quelladresse teilen.
+
+### Wenn der interne Test klappt und der Client ausfällt
+
+Unter **DNS testen** ab 0.4.6 die Browserprüfung einschalten. Bei öffentlichem DoH sollten GET und POST für eine erlaubte Domain HTTP 200 mit NOERROR liefern. HTTP 404 kann auf einen anderen Zielserver oder eine fehlende Weiterleitung hinweisen. Bei HTTP 403 den Zugriffsmodus und die Zuordnung der Domain im Hosting prüfen. Die DNS-Serveradresse im Client und vorhandene feste IPs mit den aktuellen A- und AAAA-Einträgen vergleichen. Für DNSecure HTTPS und die vollständige URL mit `/dns-query` verwenden. Das direkte Öffnen der URL ohne DNS-Abfrage ist kein Funktionstest.
+
+Die feste Knotenadresse und die gemeinsame Clusteradresse auf derselben IP getrennt testen. Beide benötigen eine passende HTTPS-Zuordnung zum Dienst. Bei Fehlern vor der Node.js-Anwendung die Hosting-Konfiguration prüfen. Keine zweite Anwendung mit demselben Datenverzeichnis starten.
 
 ## 5. Optional dem Cluster beitreten
 

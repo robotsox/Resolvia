@@ -2,7 +2,13 @@ import { createHash } from 'node:crypto'
 import { httpsData, endpoint } from './upstream.mjs'
 import { snapshotLimit as limit } from './blocklists.mjs'
 
+const protocolNames = ['DoH', 'DoH3', 'UDP', 'TCP', 'DoT', 'DoQ']
+const failures = ['validation', 'protocols', 'install', 'activation', 'download']
+const validVersion = (value) => typeof value === 'string' && /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(value)
+
 export function cluster(env, settings, dns, download = httpsData, options = {}) {
+  const now = options.now ?? Date.now
+  const version = validVersion(options.version) ? options.version : null
   const token = env.CLUSTER_TOKEN
   const name = env.NODE_NAME || 'dns-1'
   const role = env.CLUSTER_PRIMARY ? 'replica' : token ? 'primary' : 'single'
@@ -15,31 +21,74 @@ export function cluster(env, settings, dns, download = httpsData, options = {}) 
   const peers = new Map()
   if (role === 'primary') {
     let revision, json, hash, modes, sharedKey
-    function snapshot(node, known) {
+    const matches = (policy, key) => revision === settings.revision && modes === policy && sharedKey === key
+    function snapshot(node, known, params = new URLSearchParams()) {
       if (!valid(node || '') || node === name) throw Error('NODE_NAME muss eindeutig sein')
       const policy = options.protocols?.share()
       const shared = options.shared?.()
       const key = JSON.stringify(shared)
-      if (revision !== settings.revision || modes !== policy || sharedKey !== key) {
-        json = Buffer.from(
-          JSON.stringify({ ...settings.exportData(), access: options.access?.(), protocols: policy, shared }),
+      if (!matches(policy, key)) {
+        const payload = Buffer.from(
+          JSON.stringify({
+            ...settings.exportData(),
+            access: options.access?.(),
+            protocols: policy,
+            shared,
+            receipt: 1,
+          }),
         )
-        if (Buffer.byteLength(json) > limit) throw Error('Cluster-Konfiguration zu groß')
+        if (payload.length > limit) throw Error('Cluster-Konfiguration zu groß')
+        json = payload
         hash = createHash('sha256').update(json).digest('hex')
         sharedKey = key
         modes = policy
         revision = settings.revision
       }
       if (!peers.has(node) && peers.size >= 100) peers.delete(peers.keys().next().value)
-      peers.set(node, { name: node, seen: Date.now(), current: known === hash })
-      return known === hash ? Buffer.from('null') : json
+      const seen = now()
+      const reported = params.get('version')
+      const result = params.get('result')
+      const failure = failures.includes(result) ? result : null
+      const unavailable = protocolNames.filter((k) => params.get('missing')?.split(',').includes(k))
+      const confirmed = known === hash && !failure
+      const previous = peers.get(node)
+      peers.set(node, {
+        name: node,
+        seen,
+        version: validVersion(reported) ? reported : null,
+        applied: confirmed ? hash : null,
+        confirmedAt: confirmed ? seen : (previous?.confirmedAt ?? 0),
+        failure,
+        unavailable: confirmed ? unavailable : [],
+      })
+      // A receipt only acknowledges the applied snapshot. A newer one waits for the next poll.
+      return known === hash || params.get('ack') === '1' ? Buffer.from('null') : json
     }
-    return {
-      token,
-      snapshot,
-      forget: (node) => peers.delete(node),
-      state: () => ({ name, role, peers: [...peers.values()] }),
+    function state() {
+      const currentConfig = matches(options.protocols?.share(), JSON.stringify(options.shared?.()))
+      return {
+        name,
+        role,
+        version,
+        peers: [...peers.values()].map(({ applied, ...peer }) => {
+          const online = now() - peer.seen <= 90000
+          const current = online && currentConfig && !!hash && applied === hash
+          const status = !online
+            ? 'offline'
+            : peer.failure
+              ? 'error'
+              : !peer.version
+                ? 'legacy'
+                : !current
+                  ? 'pending'
+                  : peer.unavailable.length
+                    ? 'partial'
+                    : 'synced'
+          return { ...peer, current, status }
+        }),
+      }
     }
+    return { token, snapshot, forget: (node) => peers.delete(node), state }
   }
   const url = endpoint(env.CLUSTER_PRIMARY, false, env.CLUSTER_PRIVATE === '1')
   if (
@@ -52,12 +101,42 @@ export function cluster(env, settings, dns, download = httpsData, options = {}) 
   let last = 0,
     error = '',
     busy = false,
-    hash = ''
+    hash = '',
+    failure = ''
+  function requestURL(ack = false) {
+    const target = new URL('/cluster/v1/settings', url)
+    target.searchParams.set('node', name)
+    target.searchParams.set('known', hash)
+    if (version) target.searchParams.set('version', version)
+    if (ack) target.searchParams.set('ack', '1')
+    if (failure) target.searchParams.set('result', failure)
+    const state = options.protocols?.state()
+    if (state?.inherited) {
+      const missing = protocolNames.filter((k) => state.inherited[k] !== state.modes[k])
+      if (missing.length) target.searchParams.set('missing', missing.join(','))
+    }
+    return target
+  }
+  async function acknowledge() {
+    if ((!failure && options.protocols?.started === false) || (options.current && !options.current())) return
+    try {
+      await download(requestURL(true), {
+        token,
+        timeout: 4000,
+        limit: 4096,
+        allowPrivate: env.CLUSTER_PRIVATE === '1',
+      })
+    } catch {
+      // A lost receipt will be sent again with the next regular settings request.
+    }
+  }
   async function sync() {
     if (busy) return
     busy = true
+    let stage = 'download',
+      receipt = false
     try {
-      const target = new URL('/cluster/v1/settings?node=' + name + '&known=' + hash, url)
+      const target = requestURL()
       const { data } = await download(target, {
         token,
         timeout: 90000,
@@ -65,7 +144,9 @@ export function cluster(env, settings, dns, download = httpsData, options = {}) 
         allowPrivate: env.CLUSTER_PRIVATE === '1',
       })
       if (options.current && !options.current()) return
+      stage = 'validation'
       const snapshot = JSON.parse(data)
+      receipt = version && snapshot?.receipt === 1
       if (snapshot?.dissolved && options.dissolved) {
         await options.dissolved(snapshot.dissolved)
         return
@@ -79,19 +160,27 @@ export function cluster(env, settings, dns, download = httpsData, options = {}) 
         options.validate?.(snapshot)
         const install = () => {
           if (options.current && !options.current()) throw Error('Cluster getrennt.')
+          stage = 'install'
           settings.install(snapshot, options.beforeApply)
+          stage = 'activation'
         }
+        stage = 'protocols'
         if (options.protocols) await options.protocols.inherit(snapshot.protocols, install)
         else install()
         options.beforeApply = undefined
-        hash = createHash('sha256').update(data).digest('hex')
         dns.clearCache()
         if (!settings.value.logging) dns.clearLog()
         else dns.checkpoint?.()
+        hash = createHash('sha256').update(data).digest('hex')
       } else if (!hash) throw Error('Konfiguration fehlt')
-      last = Date.now()
+      last = now()
       error = ''
+      const recovered = !!failure
+      failure = ''
+      if (receipt || (recovered && version && !snapshot)) await acknowledge()
     } catch (e) {
+      failure = stage
+      if (receipt) await acknowledge()
       error = 'Synchronisierung fehlgeschlagen. Verbindung, Token und Hauptserver prüfen.'
       throw Error(error, { cause: e })
     } finally {
@@ -111,5 +200,9 @@ export function cluster(env, settings, dns, download = httpsData, options = {}) 
     })
     return JSON.parse(data)
   }
-  return { sync, stats, state: () => ({ name, role, primary: url.origin, last, error, busy }) }
+  return {
+    sync,
+    stats,
+    state: () => ({ name, role, version, primary: url.origin, last, error, failure, busy }),
+  }
 }

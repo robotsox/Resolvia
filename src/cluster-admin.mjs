@@ -37,6 +37,7 @@ export function manageCluster(
   persistence,
   {
     protocols,
+    version,
     monitorState,
     download = httpsData,
     now = Date.now,
@@ -96,7 +97,7 @@ export function manageCluster(
     }
   }
   function build(record, beforeApply) {
-    if (!record) return cluster(env, settings, dns, download, { protocols, shared })
+    if (!record) return cluster(env, settings, dns, download, { protocols, shared, version, now })
     if (!secure) throw Error('Cluster benötigt HTTPS.')
     return cluster(
       { ...env, NODE_NAME: record.name, CLUSTER_PRIMARY: record.primary, CLUSTER_TOKEN: record.token },
@@ -105,6 +106,8 @@ export function manageCluster(
       download,
       {
         protocols,
+        version,
+        now,
         shared,
         access,
         validate,
@@ -148,7 +151,14 @@ export function manageCluster(
     if (saved?.members) {
       const seen = result.peers
       result.peers = saved.members.map(
-        ({ name }) => seen.find((p) => p.name === name) ?? { name, seen: 0, current: false },
+        ({ name }) =>
+          seen.find((p) => p.name === name) ?? {
+            name,
+            seen: 0,
+            current: false,
+            status: 'waiting',
+            version: null,
+          },
       )
       result.invites = Array.from(invites, ([name, { until }]) => ({ name, until }))
     }

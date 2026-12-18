@@ -154,7 +154,7 @@ export function web({
           const proof = secure && cluster.retiredReceipt?.(node, req.headers.authorization || '')
           return proof ? send(200, { dissolved: proof }) : error(403, 'Kein Zugriff')
         }
-        return send(200, cluster.snapshot(node, url.searchParams.get('known')))
+        return send(200, cluster.snapshot(node, url.searchParams.get('known'), url.searchParams))
       }
       if (path === '/dns-query' || path.startsWith('/dns-query/')) {
         const membership = cluster.identity
@@ -433,8 +433,9 @@ export function web({
         })
       } else if (path === '/api/test') {
         const { name, type } = await json()
-        const { event, addresses } = await dns.answer(makeQuery(name, type === 'AAAA' ? 28 : 1), 'Test')
-        return send(200, { event, addresses })
+        const query = makeQuery(name, type === 'AAAA' ? 28 : 1)
+        const { event, addresses } = await dns.answer(query, 'Test')
+        return send(200, { event, addresses, query: query.toString('base64url') })
       } else if (path === '/api/settings') {
         const data = await json()
         if (data.action === 'sync' && cluster.sync) await cluster.sync()

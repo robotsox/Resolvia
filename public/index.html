@@ -83,6 +83,13 @@
           </select></label
         >
         <button class="primary">Abfragen</button>
+        <label class="client-test"
+          ><input id="clientTest" type="checkbox" name="client" />
+          <span
+            >Auch im Browser über DoH testen
+            <small>GET und POST ohne Schlüssel an <span id="clientTarget"></span></small
+          ></span>
+        </label>
       </form>
       <div id="result" aria-live="polite"></div>
     </dialog>

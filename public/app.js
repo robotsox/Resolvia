@@ -547,7 +547,21 @@ function table(rows) {
         ? 'Keine passenden Abfragen.'
         : 'Noch keine Abfragen. Starte einen DNS-Test oder verbinde dein erstes Gerät.',
     )
-  return `<div class="scroll"><table><thead><tr><th>Domain</th><th>Client</th><th>Typ</th><th>Protokoll</th><th>Status</th><th>Dauer</th><th>Zeit</th></tr></thead><tbody>${rows.map((e) => `<tr><td>${esc(e.domain)}<small>${esc(e.source || e.status)}</small></td><td>${esc(e.client)}${e.publicName ? ' ' + publicMarker : ''}</td><td>${e.type}</td><td>${e.protocol}</td><td>${badge(e.status === 'NXDOMAIN' && e.kind !== 'blocked' ? 'NXDOMAIN' : kinds[e.kind], e.kind)}</td><td>${num(e.ms)} ms</td><td>${new Date(e.time).toLocaleString('de-AT')}</td></tr>`).join('')}</tbody></table></div>`
+  return `<div class="queries"><table aria-label="DNS-Abfragen">
+    <thead><tr><th scope="col">Domain</th><th scope="col">Client</th><th scope="col">Typ</th><th scope="col">Status</th><th scope="col">Zeit</th></tr></thead>
+    <tbody>${rows.map(queryRow).join('')}</tbody></table></div>`
+}
+const queryTime = new Intl.DateTimeFormat('de-AT', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+const queryDate = new Intl.DateTimeFormat('de-AT', { day: '2-digit', month: '2-digit', year: 'numeric' })
+function queryRow(e) {
+  const status = e.status === 'NXDOMAIN' && e.kind !== 'blocked' ? 'NXDOMAIN' : kinds[e.kind]
+  return `<tr>
+    <td class="query-domain"><bdi>${esc(e.domain)}</bdi><small>${esc(e.source || e.status)}</small></td>
+    <td class="query-client">${icon('clients')}<bdi>${esc(e.client)}</bdi>${e.publicName ? publicMarker : ''}</td>
+    <td class="query-type">${esc(e.type)}<small>${esc(e.protocol)}</small></td>
+    <td class="query-status">${badge(status, e.kind)}<small>${num(e.ms)} ms</small></td>
+    <td class="query-time">${queryTime.format(e.time)}<small>${queryDate.format(e.time)}</small></td>
+  </tr>`
 }
 let logCursors = [0],
   logSeq = 0,
@@ -980,22 +994,52 @@ function managementForm(action, fields, label, disabled = false) {
     ${fields}${confirmation()}<button type="submit" class="primary" ${disabled ? 'disabled' : ''}>${label}</button>
     <p class="danger" role="alert"></p></form>`
 }
+const syncErrors = {
+  validation: 'Der empfangene Stand ist ungültig.',
+  protocols: 'Protokolle konnten nicht aktiviert werden. Ports und TLS prüfen.',
+  install: 'Einstellungen konnten nicht übernommen werden. Konfiguration und Speicher prüfen.',
+  activation: 'Aktivierung fehlgeschlagen. Dienst und Datenspeicher prüfen.',
+  download: 'Abruf fehlgeschlagen. Verbindung zum Hauptserver prüfen.',
+}
+function peerRow(p, revoke) {
+  const [label, color] = {
+    waiting: ['Wartet auf Kontakt', ''],
+    offline: ['Kein Kontakt', 'errors'],
+    legacy: ['Unbestätigt', 'warning'],
+    error: ['Fehler', 'errors'],
+    pending: ['Ausstehend', 'cached'],
+    partial: ['Teilweise aktiv', 'warning'],
+    synced: ['Synchron', 'forward'],
+  }[p.status] ?? ['Unbekannt', '']
+  const detail = {
+    synced: 'Alle gemeinsamen Einstellungen bestätigt.',
+    pending: 'Bestätigung des aktuellen Stands steht aus.',
+    offline: 'Seit mehr als 90 Sekunden keine Rückmeldung.',
+    partial: 'Konfiguration übernommen. Lokal nicht verfügbar: ' + (p.unavailable ?? []).join(', '),
+    legacy: 'Für die Versions- und Statusmeldung das Replikat auf mindestens 0.4.6 aktualisieren.',
+    error: syncErrors[p.failure],
+  }[p.status]
+  const time = (t) => new Date(t).toLocaleString('de-AT', { dateStyle: 'short', timeStyle: 'medium' })
+  const drift = p.version && p.version !== state.updates?.version
+  return `<div class="item peer"><div><h3>${esc(p.name)} ${badge(p.version ? 'v' + p.version : 'Version unbekannt', drift ? 'warning' : 'cached')}</h3>
+ ${detail ? `<p>${esc(detail)}</p>` : ''}
+ ${drift ? '<p>Andere Version als der Hauptserver.</p>' : ''}
+ ${p.seen ? `<small>Letzter Kontakt · ${time(p.seen)}</small>` : ''}
+ ${p.confirmedAt ? `<small>Stand bestätigt · ${time(p.confirmedAt)}</small>` : ''}
+ </div><div class="toolbar">${badge(label, color)}${revoke(p.name)}</div></div>`
+}
 function clusterStatus() {
   const c = state.cluster
   if (c.role === 'replica')
     return card(
       'Synchronisierung',
-      `<h3>${esc(c.primary)}</h3><p>Letzte erfolgreiche Prüfung · ${c.last ? date(c.last) : 'Noch keine seit dem Start'}</p><p>Automatisch alle 30 Sekunden.</p><p class="danger">${esc(c.error)}</p>`,
+      `<h3>${esc(c.primary)}</h3><p>Letzte erfolgreiche Prüfung · ${c.last ? date(c.last) : 'Noch keine seit dem Start'}</p><p>Automatisch alle 30 Sekunden.</p><p class="danger">${esc(syncErrors[c.failure] ?? c.error)}</p>`,
       button('sync', 'Jetzt prüfen', 'refresh'),
     )
   if (c.role !== 'primary') return ''
   const revoke = (name) => (c.managed ? button('removePeer', 'Widerrufen', 'trash', 'danger', esc(name)) : '')
-  const peers = c.peers
-    .map(
-      (p) =>
-        `<div class="item"><div><h3>${esc(p.name)}</h3><p>${p.seen ? 'Letzter Kontakt · ' + date(p.seen) : 'Wartet auf Kontakt'}</p></div><div class="toolbar">${Date.now() - p.seen > 90000 ? badge('Kein Kontakt', 'errors') : p.current ? badge('Synchron', 'forward') : badge('Übertragung', 'cached')}${revoke(p.name)}</div></div>`,
-    )
-    .join('')
+  const peers = c.peers.map((p) => peerRow(p, revoke)).join('')
+  const synced = c.peers.filter((p) => p.status === 'synced').length
   const pending = (c.invites ?? [])
     .map(
       (i) =>
@@ -1005,7 +1049,10 @@ function clusterStatus() {
   return card(
     'Replikate',
     peers + pending || empty('Noch keine Replikate verbunden.'),
-    badge(c.peers.length + ' registriert', 'cached'),
+    badge(
+      synced + ' von ' + c.peers.length + ' synchron',
+      synced && synced === c.peers.length ? 'forward' : 'cached',
+    ),
   )
 }
 function clusterRemoval(c) {
@@ -1038,7 +1085,7 @@ function cluster() {
   const c = state.cluster
   const head = card(
     'Dieser Server',
-    `<div class="item"><div><h3>${esc(c.name)}</h3><p>${esc(c.origin ?? location.origin)}</p></div>${badge(roles[c.role], 'cached')}</div>
+    `<div class="item"><div><h3>${esc(c.name)} ${badge('v' + state.updates.version, 'cached')}</h3><p>${esc(c.origin ?? location.origin)}</p></div>${badge(roles[c.role], 'cached')}</div>
     <p>Der Hauptserver verteilt Blocklisten, Regeln, Geräte, Zugriffsmodi, Upstreams, Cache-Größe, Aufbewahrung und Failover-Einstellungen. Öffentliche Freigaben gelten auf allen dafür eingerichteten Knoten. Admin-Passwörter, Passkeys, Ports und Clientnetze bleiben lokal. Nur der Hauptserver verwendet seinen Hetzner-Token.</p>
     ${c.cleanupFailed ? '<p class="notice danger">Lokale Einstellungen sind aktiv. Die veraltete Datei replica.json konnte nicht entfernt werden. Bitte Dateirechte prüfen.</p>' : ''}
     <p id="clusterNotice" class="notice" role="status" hidden></p>
@@ -1292,6 +1339,54 @@ async function save(data) {
   await load()
   notify(data.action === 'sync' ? 'Synchronisierung abgeschlossen' : 'Änderungen übernommen')
 }
+async function clientTest(query, method) {
+  const media = 'application/dns-message'
+  const packet = Uint8Array.from(atob(query.replaceAll('-', '+').replaceAll('_', '/')), (c) =>
+    c.charCodeAt(0),
+  )
+  const post = method === 'POST'
+  const headers = { Accept: media }
+  if (post) headers['Content-Type'] = media
+  try {
+    const reply = await fetch('/dns-query' + (post ? '' : '?dns=' + query), {
+      method,
+      headers,
+      body: post ? packet : undefined,
+      credentials: 'omit',
+      cache: 'no-store',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(8000),
+    })
+    if (reply.type === 'opaqueredirect') return 'Weiterleitung · Proxy prüfen'
+    if (!reply.ok)
+      return (
+        'HTTP ' +
+        reply.status +
+        ({
+          403: ' · Zugriff oder Schlüssel prüfen',
+          404: ' · Adresse, Proxy oder DoH-Schalter prüfen',
+          429: ' · Anfragelimit erreicht',
+        }[reply.status] ?? '')
+      )
+    if (reply.headers.get('content-type')?.split(';')[0] !== media) return 'Keine DNS-Antwort · Proxy prüfen'
+    const bytes = new Uint8Array(await reply.arrayBuffer())
+    if (
+      bytes.length < packet.length ||
+      bytes.length > 65535 ||
+      !(bytes[2] & 128) ||
+      bytes[4] !== 0 ||
+      bytes[5] !== 1 ||
+      packet.some((v, i) => (i < 2 || i >= 12) && bytes[i] !== v)
+    )
+      return 'Ungültige DNS-Antwort'
+    const code = bytes[3] & 15
+    const status =
+      ['NOERROR', 'FORMERR', 'SERVFAIL', 'NXDOMAIN', 'NOTIMP', 'REFUSED'][code] ?? 'RCODE ' + code
+    return 'HTTP 200 · ' + status + ' · Antworten ' + (bytes[6] * 256 + bytes[7])
+  } catch {
+    return 'Verbindung fehlgeschlagen · DNS, TLS oder Netzwerk prüfen'
+  }
+}
 document.addEventListener('submit', async (e) => {
   e.preventDefault()
   const form = e.target
@@ -1389,9 +1484,18 @@ document.addEventListener('submit', async (e) => {
       await load()
     } else if (form.id === 'test') {
       $('#result').textContent = 'Abfrage läuft …'
-      const { event, addresses } = await api('test', data)
+      const { event, addresses, query } = await api('test', data)
       $('#result').innerHTML =
-        `${badge(kinds[event.kind], event.kind)} ${event.status} · ${num(event.ms)} ms<p>${esc(addresses.join(' · ') || event.source)}</p>`
+        `<p>Intern · ${badge(kinds[event.kind], event.kind)} ${esc(event.status)} · ${num(event.ms)} ms</p><p>${esc(addresses.join(' · ') || event.source)}</p>`
+      if (data.client) {
+        const target = document.createElement('p')
+        $('#result').append(target)
+        target.textContent = 'DoH-Anfragen laufen …'
+        const results = await Promise.all(
+          ['GET', 'POST'].map(async (m) => m + ' · ' + (await clientTest(query, m))),
+        )
+        target.innerHTML = results.map(esc).join('<br>')
+      }
       await load(true)
     } else if (form.id === 'failoverForm') {
       $('#failoverError').textContent = ''
@@ -1549,6 +1653,8 @@ document.addEventListener('click', async (e) => {
         break
       case 'test':
         $('#result').replaceChildren()
+        $('#clientTarget').textContent = location.origin + '/dns-query'
+        $('#clientTest').checked = state.protocols.modes.DoH === 'public'
         $('dialog').showModal()
         break
       case 'close':

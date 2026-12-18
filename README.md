@@ -28,6 +28,16 @@ Beim Öffnen der Anmeldung startet Resolvia [WebAuthn-Autofill](https://web.dev/
 
 Die Serverprüfung nutzt [SimpleWebAuthn](https://simplewebauthn.dev/docs/packages/server). Das Modul inklusive Lizenzhinweisen ist für signierte Updates eingebunden. Für einen reproduzierbaren Neubau im Projektordner `npm ci --ignore-scripts --prefix scripts/webauthn` und `node scripts/webauthn/build.mjs` ausführen.
 
+## Clusterstatus und DNS-Test ab 0.4.6
+
+Unter **Cluster** zeigt der Hauptserver die laufende Version pro Knoten an. Die Version stammt aus dem laufenden Dienst einschließlich signierter Webupdates. Die Replikate melden ihren Stand über den bereits geschützten Pfad `GET /cluster/v1/settings`. Es ist keine weitere Proxy-Freigabe erforderlich.
+
+- **Synchron** bedeutet, dass das Replikat nach erfolgreicher Übernahme die Prüfsumme der aktuellen gemeinsamen Konfiguration bestätigt hat. Bei einer Änderung wartet der Hauptserver sofort auf eine neue Bestätigung. Der reguläre Abgleich erfolgt alle 30 Sekunden.
+- **Teilweise aktiv** weist auf lokal fehlende Protokolle hin. Ein konsoleH-Knoten kann beispielsweise DoH bedienen, während die Listener für DoT oder DoQ fehlen.
+- **Fehler** zeigt die betroffene Phase. Nach mehr als 90 Sekunden ohne Kontakt gilt der Stand als unbestätigt. Bei älteren Replikaten fehlt die Versionsmeldung. Für vollständige Angaben alle Knoten aktualisieren. Der Hauptserver hält die Kontaktzeiten im Arbeitsspeicher.
+- **DNS testen** prüft zunächst den internen Resolver. Die Option **Auch im Browser über DoH testen** ruft zusätzlich den Pfad `/dns-query` der geöffneten Adresse per GET und POST ohne Schlüssel ab. Die Prüfung verwendet die eingegebene Domain und erscheint bei aktiver Protokollierung als Abfrage. Bei privatem DoH ist HTTP 403 ohne Schlüssel zu erwarten. Der Test prüft die Verbindung dieses Browsers. Andere Apps können eigene Serveradressen verwenden.
+- **Abfrageprotokoll** und **Letzte Abfragen** zeigen zusammengehörige Werte untereinander. Auf schmalen Bildschirmen wird jede Abfrage als mehrzeiliger Eintrag dargestellt. Lange Namen und IPv6-Adressen werden umgebrochen.
+
 ## GitHub-Updates ab 0.4.4
 
 0.2.0 enthält noch keinen Web-Updater. Für das erste Upgrade die Anwendung stoppen, .env und DATA_DIR sichern, die neuen Programmdateien einschließlich server.mjs und package-lock.json einspielen, `npm ci --ignore-scripts` und `npm start` ausführen. Die bisherige .env behalten. Bei Docker das Image im Compose-Projekt wechseln und `docker compose pull` sowie `docker compose up -d --wait` ausführen. Beispiele stehen unter [vServer](deploy/vserver/README.md) und [Pangolin](deploy/vserver/PANGOLIN.md).
@@ -180,7 +190,7 @@ Die gemeinsame Domain zeigt direkt auf die IPv4- und IPv6-Adressen aller erreich
 
 ### Einrichtung in der Adminoberfläche ab Version 0.2.0
 
-1. Auf dem Beobachter einen normalen Resolvia-Dienst starten, etwa mit `robotsox/resolvia:0.4.5`, eigenem Datenverzeichnis und eigener Verwaltungsadresse. Den Menüpunkt **DNS-Failover** über HTTPS oder lokal öffnen. Auch der Hauptserver kann die Überwachung übernehmen. Fällt er selbst aus, pausiert dann die Überwachung. Replikate führen keine Überwachung aus.
+1. Auf dem Beobachter einen normalen Resolvia-Dienst starten, etwa mit `robotsox/resolvia:0.4.6`, eigenem Datenverzeichnis und eigener Verwaltungsadresse. Den Menüpunkt **DNS-Failover** über HTTPS oder lokal öffnen. Auch der Hauptserver kann die Überwachung übernehmen. Fällt er selbst aus, pausiert dann die Überwachung. Replikate führen keine Überwachung aus.
 2. DNS-Zone (z. B. `tl-systems.eu`), gemeinsame Domain (`dns.tl-systems.eu`), Hetzner-API-Token und 2 bis 64 öffentliche IP-Adressen eintragen. IPv4 und IPv6 werden einzeln geprüft.
 3. Unter **Prüfintervalle, Schwellwerte und Zugang** auf einem unabhängigen Beobachter **Eigener Geräteschlüssel** wählen. Auf dem Hauptserver ein Gerät anlegen und nur den Teil seiner DoH-Adresse nach `/dns-query/` eintragen. In einem über die Oberfläche erstellten Cluster ab 0.3.0 funktionieren signierte Prüfungen vom Hauptserver ohne manuelles Kopieren von Schlüsseln. Bei früheren Clustern setzt **Signierte Anfrage** auf Beobachter und Zielknoten denselben DOH_TOKEN, Resolvia ab 0.2.0 und synchronisierte Uhren voraus.
 4. **Vorschau** speichern. Nach mehreren Prüfungen Erreichbarkeit, Antwortzeiten, DNS-Einträge und geplante Änderungen kontrollieren. **Automatik** erst danach auswählen, speichern und bestätigen. **Jetzt prüfen** verwendet den gespeicherten Modus, kann also in der Automatik DNS ändern. **Pausiert** stoppt die Zeitsteuerung und erlaubt manuelle Prüfungen ohne Änderungen. Das Entfernen aus der Liste und das Löschen der Konfiguration lassen DNS-Einträge bestehen.

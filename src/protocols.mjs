@@ -91,6 +91,9 @@ export function protocolManager(env, answer) {
       networks: env.DNS_CLIENTS || '127.0.0.1/32,::1/128',
       busy,
     }),
+    get started() {
+      return started
+    },
     mode: (key) => current[key],
     admit,
     async start() {

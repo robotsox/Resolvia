@@ -144,3 +144,95 @@ test('Cluster verteilt Regeln, Geräte und Listendaten und behält letzten Stand
   assert.throws(() => child.install({ version: 0 }))
   assert(replica().blocked('ads.test'))
 })
+
+test('Versionsmeldung und Bestätigung erst nach erfolgreicher Übernahme, auch bei verlorener Quittung', async (t) => {
+  const main = settings(folder(t))
+  const other = settings(folder(t), false, undefined, true)
+  const env = { CLUSTER_TOKEN: 'x'.repeat(43), NODE_NAME: 'one', PUBLIC_ORIGIN: 'https://one.example.org' }
+  let clock = 100000,
+    reject = false,
+    drop = false,
+    changeDuringAck = false
+  const master = cluster(env, main, resolver(main), undefined, { version: '0.4.6', now: () => clock })
+  const peer = cluster(
+    {
+      ...env,
+      NODE_NAME: 'two',
+      CLUSTER_PRIMARY: env.PUBLIC_ORIGIN,
+      PUBLIC_ORIGIN: 'https://two.example.org',
+    },
+    other,
+    resolver(other),
+    async (url, options) => {
+      const params = url.searchParams
+      assert.equal(options.token, env.CLUSTER_TOKEN)
+      if (params.has('ack')) {
+        if (drop) throw Error('offline')
+        if (changeDuringAck) {
+          changeDuringAck = false
+          await main.update({ action: 'cacheLimit', cacheLimit: 1337 })
+        }
+      }
+      return { data: master.snapshot(params.get('node'), params.get('known'), params) }
+    },
+    {
+      version: '0.4.7',
+      validate() {
+        if (reject) throw Error('sensitive details')
+      },
+    },
+  )
+  const status = () => master.state().peers[0]
+  await peer.sync()
+  assert.equal(status().version, '0.4.7')
+  assert.equal(status().status, 'synced')
+  assert.equal(status().confirmedAt, clock)
+  clock += 1000
+  await main.update({ action: 'rules', allow: '', deny: 'block.example.org' })
+  assert.equal(status().status, 'pending')
+  reject = true
+  await assert.rejects(peer.sync())
+  assert.equal(status().status, 'error')
+  assert.equal(status().failure, 'validation')
+  assert(!JSON.stringify(status()).includes('sensitive details'))
+  assert(!other.blocked('block.example.org'))
+  reject = false
+  drop = true
+  await peer.sync()
+  assert(other.blocked('block.example.org'))
+  assert.notEqual(status().status, 'synced')
+  drop = false
+  await peer.sync()
+  assert.equal(status().status, 'synced')
+  await main.update({ action: 'cacheLimit', cacheLimit: 99 })
+  changeDuringAck = true
+  await peer.sync()
+  assert.equal(status().status, 'pending')
+  await peer.sync()
+  assert.equal(status().status, 'synced')
+  assert.equal(other.value.cacheLimit, 1337)
+  clock += 90001
+  assert.equal(status().status, 'offline')
+  assert(!status().current)
+  await peer.sync()
+  assert.equal(status().status, 'synced')
+})
+
+test('Alte Versionsstände und lokal fehlende Listener werden getrennt angezeigt', async (t) => {
+  const main = settings(folder(t))
+  const env = { CLUSTER_TOKEN: 'x'.repeat(43), NODE_NAME: 'one', PUBLIC_ORIGIN: 'https://one.example.org' }
+  const master = cluster(env, main, resolver(main))
+  const data = master.snapshot('legacy', '')
+  const { createHash } = await import('node:crypto')
+  const hash = createHash('sha256').update(data).digest('hex')
+  master.snapshot('legacy', hash)
+  assert.equal(master.state().peers[0].status, 'legacy')
+  const params = new URLSearchParams({ version: '0.4.6', missing: 'DoQ,DoT,<invalid>' })
+  master.snapshot('two', hash, params)
+  const partial = master.state().peers[1]
+  assert.equal(partial.status, 'partial')
+  assert.deepEqual(partial.unavailable, ['DoT', 'DoQ'])
+  master.snapshot('invalid', hash, new URLSearchParams({ version: '<script>', result: '<bad>' }))
+  assert.equal(master.state().peers.at(-1).version, null)
+  assert(!JSON.stringify(master.state()).includes('<'))
+})
