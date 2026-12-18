@@ -130,6 +130,7 @@ test('Öffentliches DoH mit beliebigen Unterpfaden, private Zugänge und Admin b
       password,
       token,
       protocols,
+      updates: { state: () => ({ version: '1.2.3' }) },
       passkeys: passkeys(dir, origin),
     }),
   )
@@ -137,6 +138,12 @@ test('Öffentliches DoH mit beliebigen Unterpfaden, private Zugänge und Admin b
   await once(server, 'listening')
   t.after(() => server.close())
   const base = 'http://127.0.0.1:' + server.address().port
+  const home = await fetch(base)
+  assert.equal(home.headers.get('cache-control'), 'no-store')
+  const html = await home.text()
+  for (const name of ['app.js', 'style.css', 'logo.svg']) assert(html.includes('/' + name + '?v=1.2.3'))
+  assert((await (await fetch(base + '/style.css?v=1.2.3')).text()).includes('/outfit.woff2?v=1.2.3'))
+  assert.equal((await fetch(base + '/api/state')).headers.get('x-resolvia-version'), '1.2.3')
   const packet = makeQuery('block.test')
   const get = (path = '/dns-query') => fetch(base + path + '?dns=' + packet.toString('base64url'))
   const post = (path, input, cookie = '') =>

@@ -158,3 +158,41 @@ test('GitHub-Update lädt signiertes Paket im Hintergrund, prüft erneut und ins
     assert(!bad.state().available)
   }
 })
+
+test('konsoleH behält den Handler bei zwei signierten Updates und einem fehlerhaften Paket', async (t) => {
+  const { hostedApp } = await import('../src/hosted.mjs')
+  const { publicKey: key, privateKey } = generateKeyPairSync('ed25519')
+  const dir = folder(t)
+  const create = () => updater({ dir, key, docker: false, hosted: true })
+  let loader = create()
+  const env = { stops: 0 }
+  const base = async () => ({ app: () => {}, stop: () => env.stops++ })
+  const service = await hostedApp(env, loader, base, () => (loader = create()))
+  for (const version of ['1.2.3', '1.2.4', '1.2.5']) {
+    const source =
+      version === '1.2.5'
+        ? 'throw Error("broken")'
+        : 'export function createApplication(env,loader){return {app:(req,res)=>res.version=loader.state().version,stop:()=>env.stops++}}'
+    const files = { 'src/start.mjs': Buffer.from(source).toString('base64'), 'public/index.html': 'YQ==' }
+    const data = Buffer.from(JSON.stringify({ version, product: 'Resolvia', runtime: runtimeHash(), files }))
+    const bytes = Buffer.concat([sign(null, data, privateKey), data])
+    const hash = sha(bytes)
+    const meta = JSON.stringify({
+      version,
+      sha256: hash,
+      signature: sign(null, Buffer.from(JSON.stringify(['Resolvia', version, hash])), privateKey).toString(
+        'base64',
+      ),
+    })
+    const api = githubUpdates(loader, async (name) => (name === 'latest.json' ? meta : bytes), key)
+    await api.check()
+    assert.equal((await api.action({ action: 'install', hash })).restart, true)
+    await service.restart()
+    const res = {}
+    await service.handle({}, res)
+    assert.equal(res.version, version === '1.2.5' ? '1.2.4' : version)
+  }
+  assert(loader.state().failed)
+  assert.equal(env.stops, 3)
+  await service.stop()
+})

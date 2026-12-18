@@ -36,6 +36,8 @@ export function manageCluster(
   dns,
   persistence,
   {
+    protocols,
+    monitorState,
     download = httpsData,
     now = Date.now,
     canJoin = () => true,
@@ -83,8 +85,18 @@ export function manageCluster(
     )
       throw Error('Ungültige Gerätezugänge.')
   }
+  function shared() {
+    const status = monitorState?.()
+    const dohOrigin = saved?.dohOrigin || env.DOH_ORIGIN
+    return {
+      dohOrigin: dohOrigin ? new URL(dohOrigin).origin : undefined,
+      failover: status?.config
+        ? { config: status.config, mode: status.mode, hasProbeKey: status.hasProbeKey }
+        : null,
+    }
+  }
   function build(record, beforeApply) {
-    if (!record) return cluster(env, settings, dns, download)
+    if (!record) return cluster(env, settings, dns, download, { protocols, shared })
     if (!secure) throw Error('Cluster benötigt HTTPS.')
     return cluster(
       { ...env, NODE_NAME: record.name, CLUSTER_PRIMARY: record.primary, CLUSTER_TOKEN: record.token },
@@ -92,6 +104,8 @@ export function manageCluster(
       dns,
       download,
       {
+        protocols,
+        shared,
         access,
         validate,
         beforeApply,
@@ -104,7 +118,7 @@ export function manageCluster(
             !timingSafeEqual(Buffer.from(receipt(record.name, digest(record.token))), Buffer.from(proof))
           )
             throw Error('Ungültige Auflösungsbestätigung.')
-          detach()
+          return detach()
         },
       },
     )
@@ -161,7 +175,16 @@ export function manageCluster(
     const proof = receipt(name, digest(bearer.slice(7)))
     return notices.has(proof) ? proof : null
   }
-  function detach() {
+  async function detach() {
+    busy = true
+    try {
+      if (saved.primary && protocols) await protocols.inherit(null, finishDetach)
+      else finishDetach()
+    } finally {
+      busy = false
+    }
+  }
+  function finishDetach() {
     const standalone = build(null)
     const replica = !!saved.primary
     if (replica) cleanupFailed = !settings.restoreLocal(() => store.remove())
@@ -217,7 +240,7 @@ export function manageCluster(
       )
         throw Error('Knotenname und Bestätigung prüfen. Bei einem Rollenwechsel die Seite neu laden.')
       const previous = saved
-      detach()
+      await detach()
       if (action === 'dissolve') return { ok: true }
       // The local exit must work even when the primary is unreachable.
       let notified = false
@@ -322,7 +345,7 @@ export function manageCluster(
       return active.snapshot
     },
     get dohOrigin() {
-      return saved?.dohOrigin || env.DOH_ORIGIN || origin
+      return settings.shared?.dohOrigin || saved?.dohOrigin || env.DOH_ORIGIN || origin
     },
     get managedReplica() {
       return !!saved?.primary

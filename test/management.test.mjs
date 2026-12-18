@@ -343,3 +343,65 @@ test('Offline-Austritt funktioniert ohne Hauptserver und weist auf den ausstehen
   await main.service.admin({ action: 'revoke', name: 'two' })
   assert(!main.service.authorize('two', bearer))
 })
+
+test('Replikat übernimmt auch reine Zugriffs- und Failover-Änderungen und stellt lokale Modi wieder her', async (t) => {
+  const { protocolManager } = await import('../src/protocols.mjs')
+  const a = {
+    DATA_DIR: folder(t),
+    PUBLIC_ORIGIN: 'https://main.example.org',
+    DOH_TOKEN: 'x'.repeat(43),
+    HTTP3: '1',
+  }
+  const b = { DATA_DIR: folder(t), PUBLIC_ORIGIN: 'https://peer.example.org', DOH_TOKEN: 'y'.repeat(43) }
+  const primary = protocolManager(a),
+    replica = protocolManager(b)
+  await replica.update({ modes: { ...replica.share(), DoH: 'off' } })
+  let monitor = null
+  const main = node(a, { protocols: primary, monitorState: () => monitor })
+  const m = main.service
+  await m.admin({ action: 'create', name: 'one', dohOrigin: 'https://dns.example.org' })
+  const { code } = await m.admin({ action: 'invite', name: 'two' })
+  const peer = node(b, {
+    protocols: replica,
+    download: async (url, { token }) => {
+      if (url.pathname.endsWith('join')) return { data: Buffer.from(JSON.stringify(m.redeem('two', token))) }
+      if (url.pathname.endsWith('leave')) return { data: Buffer.from('{"left":true}') }
+      return { data: m.snapshot('two', url.searchParams.get('known')) }
+    },
+  })
+  await peer.service.admin({ action: 'join', name: 'two', primary: a.PUBLIC_ORIGIN, confirmed: true, code })
+  assert.equal(replica.mode('DoH'), 'private')
+  await primary.update({ modes: { ...primary.share(), DoH: 'public', DoH3: 'public' }, confirmed: true })
+  await peer.service.sync()
+  assert.equal(replica.mode('DoH'), 'public')
+  assert.equal(replica.mode('DoH3'), 'off')
+  assert.equal(replica.state().inherited.DoH3, 'public')
+  await assert.rejects(replica.update({ modes: replica.share() }))
+  const saved = node(b)
+  assert.deepEqual(saved.cfg.inheritedModes, primary.share())
+  assert.equal(protocolManager(b).mode('DoH'), 'off')
+  monitor = {
+    config: { host: 'dns.example.org', addresses: ['1.1.1.1', '9.9.9.9'] },
+    mode: 'off',
+    token: 'not-exported',
+  }
+  await peer.service.sync()
+  assert.equal(peer.cfg.shared.failover.config.host, 'dns.example.org')
+  assert(!readFileSync(join(b.DATA_DIR, 'replica.json')).includes('not-exported'))
+  await assert.rejects(replica.inherit({ DoH: 'bogus' }))
+  await assert.rejects(
+    replica.inherit(null, () => {
+      throw Error('rejected')
+    }),
+  )
+  assert.equal(replica.mode('DoH'), 'public')
+  await peer.service.admin({
+    action: 'leave',
+    name: 'two',
+    confirmed: true,
+    instance: peer.service.state().instance,
+  })
+  assert.equal(replica.mode('DoH'), 'off')
+  assert.equal(peer.cfg.shared, null)
+  assert.equal(replica.state().inherited, null)
+})

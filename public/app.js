@@ -14,6 +14,7 @@ const paths = {
   passkeys: 'M15 12a6 6 0 1 0-5-5L2 15v6h6v-3h3v-3l3-3z M17 6h.01',
   updates: 'M12 3v12 M6 9l6 6 6-6 M4 15v5h16v-5',
   cluster: 'M9 2h6v6H9z M2 16h6v6H2z M16 16h6v6h-6z M12 8v4 M5 16v-4h14v4',
+  retention: 'M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18M12 7v5l3 2',
   clients: 'M4 3h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V5q0-2 2-2z M12 17v4 M8 21h8',
   menu: 'M3 6h18 M3 12h12 M3 18h18',
   search: 'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0 M16 16l5 5',
@@ -38,6 +39,7 @@ document.querySelectorAll('[data-icon]').forEach((el) => (el.innerHTML = icon(el
 const pages = {
   dashboard: 'Dashboard',
   log: 'Abfrageprotokoll',
+  retention: 'Aufbewahrung',
   filters: 'Blocklisten',
   upstreams: 'Upstream-Server',
   clients: 'Geräte verbinden',
@@ -50,7 +52,7 @@ const pages = {
 $('nav').innerHTML = Object.entries(pages)
   .map(
     ([id, title], i) =>
-      `${['Übersicht', '', 'Konfiguration', '', '', '', 'System'][i] ? `<small>${['Übersicht', '', 'Konfiguration', '', '', '', 'System'][i]}</small>` : ''}<a href="#${id}">${icon(id)}<span>${title}</span></a>`,
+      `${['Übersicht', '', '', 'Konfiguration', '', '', '', 'System'][i] ? `<small>${['Übersicht', '', '', 'Konfiguration', '', '', '', 'System'][i]}</small>` : ''}<a href="#${id}">${icon(id)}<span>${title}</span></a>`,
   )
   .join('')
 const num = (n) => n.toLocaleString('de-AT', { maximumFractionDigits: 1 })
@@ -125,12 +127,23 @@ function login() {
   $('#auth input').focus()
   void offerPasskeys()
 }
+const uiVersion = new URL(import.meta.url).searchParams.get('v')
 async function api(route, body) {
   const response = await fetch('/api/' + route, {
+    cache: 'no-store',
     method: body ? 'POST' : 'GET',
     headers: { 'X-Resolvia': '1', 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   })
+  const version = response.headers.get('X-Resolvia-Version')
+  if (version && uiVersion !== version && /^\d+\.\d+\.\d+$/.test(version)) {
+    const url = new URL(location.href)
+    if (url.searchParams.get('v') !== version) {
+      url.searchParams.set('v', version)
+      location.replace(url)
+      throw Error('Neue Version wird geladen …')
+    }
+  }
   if (response.status === 401) login()
   const data = await response.json()
   if (!response.ok) throw Error(data.error || 'Anfrage fehlgeschlagen')
@@ -331,7 +344,7 @@ function performanceCharts(series, state) {
 }
 
 function protocolSettings() {
-  const { available, modes, networks } = state.protocols
+  const { available, modes, networks, inherited } = state.protocols
   const { dns, dot, doq, dohOrigin } = state.services
   const info = {
     DoH: ['DoH · HTTPS', 'HTTP/1.1 und HTTP/2 · auch hinter Pangolin'],
@@ -344,7 +357,7 @@ function protocolSettings() {
   const rows = Object.entries(info)
     .map(
       ([id, [title, detail]]) =>
-        `<label class="mode"><span><b>${title}</b><small>${esc(detail)}</small></span><select name="${id}" aria-label="${title}" ${available[id] ? '' : 'disabled'}>${Object.entries(
+        `<label class="mode"><span><b>${title}</b><small>${esc(detail)}${inherited && !available[id] && inherited[id] !== 'off' ? ' · Auf diesem Host nicht verfügbar' : ''}</small></span><select name="${id}" aria-label="${title}" ${available[id] && !inherited ? '' : 'disabled'}>${Object.entries(
           {
             off: 'Aus',
             private: id.startsWith('DoH') ? 'Mit Schlüssel' : 'Clientnetze',
@@ -361,11 +374,11 @@ function protocolSettings() {
   const url = esc(dohOrigin ?? location.origin) + '/dns-query'
   return card(
     'Protokolle und Zugriff',
-    `<p>Änderungen gelten sofort für diesen Host. Öffentlicher Zugriff erlaubt DNS-Anfragen ohne Schlüssel aus allen erreichbaren Netzen. Schalte UDP nur zusammen mit TCP öffentlich.</p>
+    `<p>${inherited ? 'Der Hauptserver verwaltet die Zugriffsmodi. Angezeigt sind die lokal verfügbaren Einstellungen.' : state.cluster.role === 'primary' ? 'Änderungen gelten auch für alle Replikate mit dem jeweiligen Anschluss.' : 'Änderungen gelten sofort für diesen Host.'} Öffentlicher Zugriff erlaubt DNS-Anfragen ohne Schlüssel aus allen erreichbaren Netzen. Schalte UDP nur zusammen mit TCP öffentlich.</p>
     ${[modes.DoH, modes.DoH3].includes('public') ? `<div class="toolbar"><input id="publicUrl" aria-label="Öffentliche DoH-Adresse" readonly value="${url}">${button('publicCopy', 'Kopieren', 'copy')}</div><p>Hänge einen Gerätenamen an die Adresse an. Mit /dns-query/iphone erscheint „iphone“ unter „Top Clients“. Öffentliche Namen sind frei wählbar und werden im Cluster zusammengezählt. Verwende keine persönlichen Daten oder Geheimnisse.</p>` : ''}
     <form class="manage" id="protocolForm"><div class="modes">${rows}</div>
     <p>Clientnetze · ${esc(networks)}<br>Öffentlich gelten 60 Anfragen pro Sekunde je Gegenstelle und 300 je Host. Hinter Pangolin teilen sich Geräte das Proxy-Limit. Der Proxy steuert externes HTTP/3.</p>
-    ${confirmation()}<button type="submit" class="primary">Zugriff speichern</button><p class="danger" role="alert"></p></form>`,
+    ${inherited ? '' : confirmation() + '<button type="submit" class="primary">Zugriff speichern</button><p class="danger" role="alert"></p>'}</form>`,
     badge(state.cluster.name, 'cached'),
   )
 }
@@ -564,7 +577,7 @@ function dailyTable(days) {
   return card(
     'Tagesübersicht',
     `<div class="scroll days"><table><thead><tr><th>Datum (UTC)</th><th>Anfragen</th><th>Blockiert</th><th>Cache</th><th>Fehler</th><th>Ø Antwortzeit</th></tr></thead><tbody>${days.map((d) => `<tr><td>${new Date(d.time).toLocaleDateString('de-AT', { timeZone: 'UTC' })}</td><td>${num(d.total)}</td><td>${num(d.blocked)}</td><td>${num(d.cached)}</td><td>${num(d.errors)}</td><td>${d.total ? num(d.ms / d.total) + ' ms' : '–'}</td></tr>`).join('')}</tbody></table></div>`,
-    '<a class="button" href="#log">Aufbewahrung</a>',
+    '<a class="button" href="#retention">Aufbewahrung</a>',
   )
 }
 const durations = {
@@ -618,6 +631,35 @@ const toggle = (action) =>
     '',
     state.config[action] ? 'switch on' : 'switch',
   )
+function intervalField(hours = 24) {
+  return `<label>Intervall (Stunden)<input type="number" name="refreshHours" min="0" max="720" step="1" value="${esc(hours)}" required></label>`
+}
+function listSchedule(l) {
+  if (!l.enabled) return 'Automatik pausiert'
+  if (l.refreshHours === 0) return 'Nur manuell'
+  const next = l.retryAt || l.updated + (l.refreshHours ?? 24) * 3600000
+  return (
+    (l.retryAt ? 'Erneuter Versuch' : 'Nächster Abruf') +
+    (next <= Date.now() ? ' fällig' : ' · ' + date(next))
+  )
+}
+function subscription(l) {
+  const toolbar = readonly()
+    ? ''
+    : `<div class="toolbar">
+    ${button('toggle', l.enabled ? 'Pausieren' : 'Aktivieren', '', '', l.id)}
+    ${button('refreshList', 'Aktualisieren', 'refresh', '', l.id)}
+    ${button('remove', 'Entfernen', 'trash', '', l.id)}
+  </div>`
+  return `<div class="item"><div>
+    <h3>${esc(l.name)} ${badge(l.enabled ? 'Aktiv' : 'Pausiert', l.enabled ? 'forward' : '')}</h3>
+    <p>${esc(l.url)}</p>
+    <p>${num(l.count)} ${l.count === 1 ? 'Domain' : 'Domains'} · Stand ${date(l.updated)}</p>
+    <p>${listSchedule(l)}</p>
+    <form class="interval" data-id="${esc(l.id)}">${intervalField(l.refreshHours)}${readonly() ? '' : '<button>Speichern</button>'}</form>
+    ${l.error ? `<p class="danger">${esc(l.error)}</p>` : ''}
+  </div>${toolbar}</div>`
+}
 function filters() {
   const { lists, deny, allow } = state.config
   const { sources, mib, entries, storedMiB } = state.listLimits
@@ -630,11 +672,11 @@ function filters() {
     ) +
     card(
       'Abonnierte Listen',
-      `${lists.map((l) => `<div class="item"><div><h3>${esc(l.name)} ${badge(l.enabled ? 'Aktiv' : 'Pausiert', l.enabled ? 'forward' : '')}</h3><p>${esc(l.url)}</p><p>${num(l.count)} Domains · ${date(l.updated)}</p>${l.error ? `<p class="danger">${esc(l.error)}</p>` : ''}</div><div class="toolbar">${button('toggle', l.enabled ? 'Pausieren' : 'Aktivieren', '', '', l.id)}${button('refreshList', 'Aktualisieren', 'refresh', '', l.id)}${button('remove', 'Entfernen', 'trash', '', l.id)}</div></div>`).join('') || empty('Noch keine Blockliste abonniert.')}
-  <form id="add"><label>Name<input name="name" maxlength="70" required placeholder="Meine Blockliste"></label><label>HTTPS-Adresse<input type="url" name="url" required placeholder="https://example.org/hosts.txt"></label><button class="primary">${icon('plus')}Hinzufügen</button></form>
+      `${lists.map(subscription).join('') || empty('Noch keine Blockliste abonniert.')}
+  ${readonly() ? '' : `<form id="add"><label>Name<input name="name" maxlength="70" required placeholder="Meine Blockliste"></label><label>HTTPS-Adresse<input type="url" name="url" required placeholder="https://example.org/hosts.txt"></label>${intervalField()}<button class="primary">${icon('plus')}Hinzufügen</button></form>`}
   <p id="listFeedback" role="status" aria-live="polite"></p>
   <p>${num(used)} von ${num(entries)} Einträgen · ${lists.length} von ${sources} Listen · bis ${mib} MiB pro Download und ${storedMiB} MiB gespeichert.</p>
-  <p>Domains, Hosts-Dateien und einfache ||domain.tld^ Regeln. Aktualisierung täglich. Pausierte Listen zählen zum Limit.</p>`,
+  <p>Domains, Hosts-Dateien und einfache ||domain.tld^ Regeln. Automatischer Abruf alle 1 bis 720 Stunden. 0 bedeutet nur manuell. Standard sind 24 Stunden. Pausierte Listen zählen zum Limit.</p>`,
     ) +
     card(
       'Eigene Regeln',
@@ -747,7 +789,8 @@ function deviceKeys() {
   if (readonly() && state.cluster.managed)
     return card(
       'Geräte verbinden',
-      '<p>DoH-Adressen erhältst du auf dem Hauptserver. Dieser Knoten prüft Gerätezugänge anhand synchronisierter Prüfwerte.</p>',
+      `<p>Persönliche DoH-Adressen und Schlüssel verwaltest du auf dem Hauptserver.</p>
+      ${state.config.devices.map((d) => `<div class="item"><h3>${esc(d.name)}</h3>${badge('Synchronisiert', 'forward')}</div>`).join('') || empty('Noch keine Geräte eingerichtet.')}`,
     )
   const { secure } = state.services
   const { DoH, DoH3 } = state.protocols.modes
@@ -845,6 +888,14 @@ function failover() {
     ['ttl', 'TTL für neue Einträge (s)', c.ttl ?? 60, 60, 86400],
     ['port', 'DoH-Port', c.port ?? 443, 1, 65535],
   ]
+  if (readonly())
+    return card(
+      'DNS-Failover · Hauptserver',
+      `<p>Nur der Hauptserver prüft die Ziele und ändert die DNS-Einträge. Den aktuellen Status findest du dort.</p>
+    <div class="item"><h3>${esc(c.host)}</h3>${badge({ off: 'Pausiert', preview: 'Vorschau', active: 'Automatik' }[f.mode] ?? '–')}</div>
+    <p>Zone · ${esc(c.zone)}<br>Server · ${esc(c.addresses.join(', '))}<br>Testdomain · ${esc(c.probeName)}<br>DoH-Anmeldung · ${f.hasProbeKey ? 'Geräteschlüssel' : 'Signierte Anfrage'}</p>
+    ${fields.map(([, label, value]) => `<div class="item"><b>${label}</b><span>${esc(value)}</span></div>`).join('')}`,
+    )
   return `<div id="failoverStatus" aria-live="polite">${failoverStatus()}</div>
   <form id="failoverForm" autocomplete="off">
     ${card(
@@ -988,7 +1039,7 @@ function cluster() {
   const head = card(
     'Dieser Server',
     `<div class="item"><div><h3>${esc(c.name)}</h3><p>${esc(c.origin ?? location.origin)}</p></div>${badge(roles[c.role], 'cached')}</div>
-    <p>Der Hauptserver verteilt Blocklisten, Regeln, Geräte und Upstreams. Admin-Passwörter, Protokolle und die Hetzner-Konfiguration bleiben lokal.</p>
+    <p>Der Hauptserver verteilt Blocklisten, Regeln, Geräte, Zugriffsmodi, Upstreams, Cache-Größe, Aufbewahrung und Failover-Einstellungen. Öffentliche Freigaben gelten auf allen dafür eingerichteten Knoten. Admin-Passwörter, Passkeys, Ports und Clientnetze bleiben lokal. Nur der Hauptserver verwendet seinen Hetzner-Token.</p>
     ${c.cleanupFailed ? '<p class="notice danger">Lokale Einstellungen sind aktiv. Die veraltete Datei replica.json konnte nicht entfernt werden. Bitte Dateirechte prüfen.</p>' : ''}
     <p id="clusterNotice" class="notice" role="status" hidden></p>
     ${c.legacy ? '<p class="notice">Dieser Cluster wird über Umgebungsvariablen verwaltet. Um den Server zu trennen, entferne CLUSTER_PRIMARY und CLUSTER_TOKEN aus der Umgebung und starte den Dienst neu.</p>' : ''}`,
@@ -1044,7 +1095,7 @@ function updates() {
       card(
         'Update vorbereitet',
         u.hosted
-          ? 'Starte die Anwendung in konsoleH neu.'
+          ? 'Resolvia startet automatisch neu. Bitte anschließend erneut anmelden.'
           : 'Der Dienst startet neu. Bitte anschließend erneut anmelden.',
       )
     )
@@ -1077,7 +1128,7 @@ docker compose up -d --wait resolvia</pre>`,
           esc(info.hash) +
           '</p><p class="notice">' +
           (u.hosted
-            ? 'Nach der Installation in konsoleH neu starten.'
+            ? 'Resolvia startet nach der Installation automatisch im laufenden Node.js-Prozess neu. Die Sitzung endet.'
             : 'Der Neustart unterbricht DNS kurzzeitig und beendet diese Sitzung.') +
           '</p>' +
           managementForm(
@@ -1101,7 +1152,14 @@ async function submitManagement(form, data) {
     const result = await securedApi('updates', { action, ...data })
     if (!result.restart) return load()
     $('#releasePreview').textContent = 'Neustart läuft …'
-    setTimeout(() => location.reload(), 3500)
+    const ready = async () => {
+      try {
+        const res = await fetch('/', { cache: 'no-store', signal: AbortSignal.timeout(5000) })
+        if (res.ok) return location.reload()
+      } catch {}
+      setTimeout(ready, 1500)
+    }
+    setTimeout(ready, 3500)
     return
   }
   if (['leave', 'dissolve'].includes(action) && data.name !== state.cluster.name)
@@ -1146,14 +1204,14 @@ function render() {
     .forEach((el) => el.classList.toggle('active', el.hash === '#' + page))
   const c = state.cluster
   $('#node').innerHTML =
-    `<div class="led"></div><div><h3>${esc(c.name)}</h3><p>${roles[c.role]} · Online</p></div>`
-  const locked = readonly() && ['filters', 'log', 'upstreams'].includes(page)
+    `<div class="led"></div><div><h3>${esc(c.name)}</h3><p>${roles[c.role]} · ${esc(state.updates?.version ?? 'Online')}</p></div>`
+  const locked = readonly() && ['filters', 'log', 'retention', 'upstreams'].includes(page)
   $('#content').innerHTML =
     `<div class="row heading"><h1>${pages[page]}</h1>${button('test', 'DNS testen', 'pulse', 'primary')}</div>
   <div id="updateNotice" class="toolbar notice" role="status" hidden></div>
   ${state.storageError ? '<p class="notice">Statistiken konnten nicht geladen oder gespeichert werden. Bitte das Datenvolume prüfen.</p>' : ''}
   ${locked ? '<p class="notice">Dieses Replikat übernimmt seine Einstellungen vom Hauptserver.</p>' : ''}
-  ${{ dashboard, log: logs, filters, upstreams, clients, cache, cluster, failover, updates, passkeys }[page]()}`
+  ${{ dashboard, log: logs, retention, filters, upstreams, clients, cache, cluster, failover, updates, passkeys }[page]()}`
   updateNotice()
   if (page === 'log') void records(true)
   if (page === 'cache') void showCache()
@@ -1181,6 +1239,14 @@ async function load(auto = false) {
     auto = false
     if (state.cluster.role === 'replica' && data.cluster.role === 'single')
       notify('Cluster getrennt. Lokale Einstellungen sind aktiv.')
+  }
+  if (
+    auto &&
+    data.cluster.role === 'replica' &&
+    ['clients', 'filters', 'upstreams', 'failover', 'cache', 'log', 'retention'].includes(page)
+  ) {
+    const shared = (s) => JSON.stringify([s.config, s.protocols, s.failover, s.services.dohOrigin])
+    if (shared(state) !== shared(data)) auto = false
   }
   const updateChanged = JSON.stringify(state?.updates) !== JSON.stringify(data.updates)
   const logChanged =
@@ -1233,7 +1299,11 @@ document.addEventListener('submit', async (e) => {
   const submit = form.querySelector('button[type="submit"]') ?? form.querySelector('button')
   submit.disabled = true
   try {
-    if (form.id === 'retention') {
+    if (form.classList.contains('interval')) {
+      await save({ action: 'listInterval', id: form.dataset.id, refreshHours: Number(data.refreshHours) })
+    } else if (form.id === 'add') {
+      await save({ action: 'add', ...data, refreshHours: Number(data.refreshHours) })
+    } else if (form.id === 'retention') {
       const hours = Object.fromEntries(Object.keys(durations).map((key) => [key, Number(data[key])]))
       if (
         Object.keys(hours).some((key) => hours[key] < state.config[key]) &&
@@ -1272,6 +1342,7 @@ document.addEventListener('submit', async (e) => {
         opened.length &&
         !confirm(
           opened.join(', ') +
+            (state.cluster.role === 'primary' ? ' im gesamten Cluster' : '') +
             ' ohne Schlüssel und Netzbeschränkung freigeben? Öffentliche DNS-Server können für Angriffe missbraucht werden.',
         )
       )

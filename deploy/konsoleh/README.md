@@ -1,4 +1,4 @@
-# Resolvia 0.4.4 auf einem Hetzner Managed Server
+# Resolvia 0.4.5 auf einem Hetzner Managed Server
 
 Dieses Paket startet das Adminportal und DNS-over-HTTPS (DoH) als Node.js-Webanwendung. HTTPS übernimmt Hetzner. Für dieses Beispiel bleibt der vServer unter `dns-01.tl-systems.eu` der Hauptserver. Der Managed Server bekommt die separate Adresse `dns-02.tl-systems.eu`. Für einen Einzelserver dieselben Schritte ohne Clusterbeitritt durchführen. Die Beispielnamen an die eigene Installation anpassen.
 
@@ -60,7 +60,7 @@ Unter **Cluster → Cluster verlassen** kann sich der Knoten mit dem bisherigen 
 
 Der konsoleH-Modus stellt HTTP für den vorgeschalteten Webserver bereit. Klassisches DNS auf TCP/UDP 53, DoT auf TCP 853 und DoQ auf UDP 853 auf dem vServer belassen. Eingehende Firewalländerungen für Managed Server erfordern laut [Hetzner](https://docs.hetzner.com/de/managed/administration-on-konsoleh/managed-firewall/) eine autorisierte Supportanfrage. Eine Portfreigabe alleine startet keinen Listener. Externes HTTP/3 hängt vom HTTPS-Frontend ab. Für die optionalen QUIC-Upstreams sind zusätzlich das native npm-Modul und passende ausgehende UDP-Freigaben nötig.
 
-Vor Updates `.env`, `data/` und `.resolvia-updates/` sichern, soweit vorhanden. Das signierte Webupdate unter **Updates** prüfen und bestätigen. Anschließend die Anwendung in konsoleH neu starten.
+Vor Updates `.env`, `data/` und `.resolvia-updates/` sichern, soweit vorhanden. Das signierte Webupdate unter **Updates** prüfen und bestätigen. Beim Wechsel von 0.4.4 auf 0.4.5 noch einmal in konsoleH neu starten. Sobald 0.4.5 läuft, aktiviert Resolvia bestätigte Webupdates automatisch im selben Node.js-Prozess. Während des Neustarts kann der Dienst kurz nicht erreichbar sein. Anschließend wieder anmelden. Änderungen an der Basisinstallation und den Umgebungsvariablen benötigen weiterhin einen Neustart in konsoleH.
 
 
 ## Statistikdaten ab 0.4.3
@@ -70,6 +70,11 @@ Das Datenverzeichnis mit dem Unterordner `statistics` und dem darin enthaltenen 
 
 ## Einzelabfragen ab 0.4.4
 
-Unter **Abfrageprotokoll** die Frist der Einzelabfragen und die Anzeigegröße einstellen. Die kürzeste Frist für Abfragen, Clients und Domains gilt für die Einträge. Standard sind 24 Stunden und 250 Zeilen pro Seite. Das lokale Datenverzeichnis mit dem SQLite-Protokoll und allen Schlüsseln beim Update beibehalten. Das Abfragevolumen bestimmt den Platzbedarf. Für den GitHub-Versionscheck ausgehendes HTTPS zu `raw.githubusercontent.com` erlauben.
+Unter **Aufbewahrung** die Frist der Einzelabfragen und die Anzeigegröße einstellen. Die kürzeste Frist für Abfragen, Clients und Domains gilt für die Einträge. Standard sind 24 Stunden und 250 Zeilen pro Seite. Das lokale Datenverzeichnis mit dem SQLite-Protokoll und allen Schlüsseln beim Update beibehalten. Das Abfragevolumen bestimmt den Platzbedarf. Für den GitHub-Versionscheck ausgehendes HTTPS zu `raw.githubusercontent.com` erlauben.
 
-Die Anwendung lädt neue signierte Pakete im Hintergrund. Unter **Updates** mit Passkey oder Admin-Passwort installieren, dann in konsoleH neu starten.
+Die Anwendung lädt neue signierte Pakete im Hintergrund. Unter **Updates** mit Passkey oder Admin-Passwort installieren.
+
+
+## Cluster ab 0.4.5
+
+Vor dem Upgrade die öffentlichen Freigaben auf dem Hauptserver prüfen. Erst die Replikate, dann den Hauptserver aktualisieren. Die Zugriffsmodi gelten nach dem Abgleich für alle Knoten mit passenden Anschlüssen. Unter **Aufbewahrung** die Fristen und die Seitengröße einstellen. Unter **Blocklisten** pro Liste 1 bis 720 Stunden wählen, standardmäßig 24 Stunden. 0 deaktiviert die Automatik. Replikate erhalten die Einstellungen und Listen vom Hauptserver. Sie zeigen dessen Failover-Konfiguration an. Nur der Hauptserver verwendet seinen Hetzner-Token.

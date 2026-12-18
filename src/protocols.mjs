@@ -7,7 +7,7 @@ const raw = ['UDP', 'TCP', 'DoT', 'DoQ']
 const keys = ['DoH', 'DoH3', ...raw]
 const modes = ['off', 'private', 'public']
 
-// Keep this independent of cluster snapshots: opening a socket is a local decision.
+// Local ports, client networks and pre-join modes stay on this machine.
 export function protocolManager(env, answer) {
   const file = join(env.DATA_DIR || 'data', 'protocols.json')
   const available = {
@@ -19,7 +19,10 @@ export function protocolManager(env, answer) {
     DoQ: !!env.DOQ_PORT,
   }
   const stored = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}
-  let current = Object.fromEntries(keys.map((k) => [k, !available[k] ? 'off' : (stored[k] ?? 'private')]))
+  let local = Object.fromEntries(keys.map((k) => [k, !available[k] ? 'off' : (stored[k] ?? 'private')]))
+  let current = local,
+    inherited = null,
+    started = false
   if (!keys.every((k) => modes.includes(current[k]))) throw Error('Ungültige Protokoll-Konfiguration.')
   const allowed = access(env.DNS_CLIENTS)
   const running = new Map(),
@@ -55,20 +58,17 @@ export function protocolManager(env, answer) {
       return { data: localReply(packet, q, 0, true) }
     return reply
   }
-  async function apply(next, persist) {
+  async function apply(next, commit) {
     if (busy) throw Error('Eine Änderung läuft bereits.')
     busy = true
     const staged = new Map()
     try {
       for (const k of raw)
-        if (next[k] !== 'off' && !running.has(k)) {
+        if (started && next[k] !== 'off' && !running.has(k)) {
           const [service] = await listeners(env, resolve, { only: k, accept })
           staged.set(k, service)
         }
-      if (persist) {
-        writeFileSync(file + '.tmp', JSON.stringify(next), { mode: 0o600 })
-        renameSync(file + '.tmp', file)
-      }
+      commit?.()
       current = next
       for (const [k, server] of staged) running.set(k, server)
       staged.clear()
@@ -86,6 +86,7 @@ export function protocolManager(env, answer) {
   return {
     state: () => ({
       available,
+      inherited,
       modes: { ...current },
       networks: env.DNS_CLIENTS || '127.0.0.1/32,::1/128',
       busy,
@@ -93,10 +94,23 @@ export function protocolManager(env, answer) {
     mode: (key) => current[key],
     admit,
     async start() {
-      await apply(current, false)
+      started = true
+      await apply(current)
       return [...running.values()]
     },
+    share: () => current,
+    async inherit(policy, commit) {
+      if (policy != null && !keys.every((k) => modes.includes(policy[k])))
+        throw Error('Ungültige Cluster-Protokolle.')
+      const next =
+        policy == null ? local : Object.fromEntries(keys.map((k) => [k, available[k] ? policy[k] : 'off']))
+      await apply(next, () => {
+        commit?.()
+        inherited = policy ?? null
+      })
+    },
     async update(input) {
+      if (inherited) throw Error('Zugriff am Hauptserver ändern.')
       const next = {}
       for (const k of keys) {
         const mode = input.modes?.[k]
@@ -106,7 +120,11 @@ export function protocolManager(env, answer) {
           throw Error('Öffentliche Freigabe bestätigen.')
         next[k] = mode
       }
-      await apply(next, true)
+      await apply(next, () => {
+        writeFileSync(file + '.tmp', JSON.stringify(next), { mode: 0o600 })
+        renameSync(file + '.tmp', file)
+        local = next
+      })
     },
     async close() {
       for (const service of running.values()) {

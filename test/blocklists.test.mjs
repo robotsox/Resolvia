@@ -102,3 +102,46 @@ test('Abbruch bei zu großen, defekten und leeren Listen erhält den letzten Sta
   await assert.rejects(downloadList(stream([data]), new URL(url), 1, 1000), /Einträge/)
   await assert.rejects(downloadList(stream([data]), new URL(url), 1000, 1), /MiB/)
 })
+
+test('Zeitplan pro Liste, manueller Betrieb, Fehlerpause und gespeichertes Intervall', async (t) => {
+  const folder = dir(t)
+  let calls = 0,
+    fail = false
+  const get = async () => {
+    calls++
+    if (fail) throw Error('offline')
+    return { data: Buffer.from('abc.test\n') }
+  }
+  const cfg = settings(folder, false, get)
+  await cfg.update(add)
+  const [{ id, updated, refreshHours }] = cfg.value.lists
+  assert.equal(refreshHours, 24)
+  const hour = 3600000
+  await cfg.refreshDue(updated + hour * 24 - 1)
+  assert.equal(calls, 1)
+  const change = (refreshHours) => cfg.update({ action: 'listInterval', id, refreshHours })
+  for (const value of [-1, 721, 0.5, '1', null]) await assert.rejects(change(value))
+  await change(0)
+  await cfg.refreshDue(updated + hour * 999)
+  assert.equal(calls, 1)
+  await cfg.update({ action: 'refresh', id })
+  assert.equal(calls, 2)
+  await change(2)
+  const next = settings(folder, false, get)
+  const due = next.value.lists[0].updated + 2 * hour
+  await next.refreshDue(due - 1)
+  assert.equal(calls, 2)
+  fail = true
+  await next.refreshDue(due)
+  assert(next.blocked('abc.test'))
+  const retry = next.value.lists[0].retryAt
+  await next.refreshDue(retry - 1)
+  assert.equal(calls, 3)
+  fail = false
+  await next.refreshDue(retry)
+  assert.equal(calls, 4)
+  assert.equal(next.value.lists[0].error, null)
+  await next.update({ action: 'toggle', id })
+  await next.refreshDue(due + 99 * hour)
+  assert.equal(calls, 4)
+})

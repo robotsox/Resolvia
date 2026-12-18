@@ -92,7 +92,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
   }
   let revision = currentRevision(),
     active = 0
-  const { timings, benchmark, request } = upstreamPool(settings, exchange)
+  const { timings, benchmark, request, closePool } = upstreamPool(settings, exchange)
   const pending = new Map()
   function snapshot(max = 5, logLimit = 1000) {
     prune()
@@ -241,6 +241,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     },
     queryPage: queries.page,
     flushQueries: queries.flush,
+    closePool,
     closeQueries: queries.close,
     dayRanks: stats.dayRanks,
     checkpoint() {

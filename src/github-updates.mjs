@@ -107,14 +107,19 @@ export function githubUpdates(loader, get = download, key = publicKey) {
       const info = await loader.action({ action: 'check', file: ready.bytes.toString('base64') })
       if (info.hash !== input.hash || info.version !== ready.info.version)
         throw Error('Update erneut prüfen.')
-      return await loader.action({ action: 'install', hash: input.hash })
+      const result = await loader.action({ action: 'install', hash: input.hash })
+      return loader.state().hosted ? { restart: true } : result
     } finally {
       busy = false
     }
   }
   function schedule() {
-    setTimeout(check, 5000).unref()
-    setInterval(check, 6 * 3600000).unref()
+    const initial = setTimeout(check, 5000).unref()
+    const periodic = setInterval(check, 6 * 3600000).unref()
+    return () => {
+      clearTimeout(initial)
+      clearInterval(periodic)
+    }
   }
   return { state, action, schedule, check }
 }

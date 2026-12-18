@@ -14,13 +14,20 @@ export function cluster(env, settings, dns, download = httpsData, options = {}) 
   if (!env.PUBLIC_ORIGIN?.startsWith('https://')) throw Error('Cluster benötigt PUBLIC_ORIGIN mit HTTPS')
   const peers = new Map()
   if (role === 'primary') {
-    let revision, json, hash
+    let revision, json, hash, modes, sharedKey
     function snapshot(node, known) {
       if (!valid(node || '') || node === name) throw Error('NODE_NAME muss eindeutig sein')
-      if (revision !== settings.revision) {
-        json = Buffer.from(JSON.stringify({ ...settings.exportData(), access: options.access?.() }))
+      const policy = options.protocols?.share()
+      const shared = options.shared?.()
+      const key = JSON.stringify(shared)
+      if (revision !== settings.revision || modes !== policy || sharedKey !== key) {
+        json = Buffer.from(
+          JSON.stringify({ ...settings.exportData(), access: options.access?.(), protocols: policy, shared }),
+        )
         if (Buffer.byteLength(json) > limit) throw Error('Cluster-Konfiguration zu groß')
         hash = createHash('sha256').update(json).digest('hex')
+        sharedKey = key
+        modes = policy
         revision = settings.revision
       }
       if (!peers.has(node) && peers.size >= 100) peers.delete(peers.keys().next().value)
@@ -60,12 +67,22 @@ export function cluster(env, settings, dns, download = httpsData, options = {}) 
       if (options.current && !options.current()) return
       const snapshot = JSON.parse(data)
       if (snapshot?.dissolved && options.dissolved) {
-        options.dissolved(snapshot.dissolved)
+        await options.dissolved(snapshot.dissolved)
         return
       }
       if (snapshot) {
+        if (snapshot.shared?.dohOrigin) {
+          const url = new URL(snapshot.shared.dohOrigin)
+          if (url.protocol !== 'https:' || url.origin !== snapshot.shared.dohOrigin)
+            throw Error('Ungültige DoH-Adresse.')
+        }
         options.validate?.(snapshot)
-        settings.install(snapshot, options.beforeApply)
+        const install = () => {
+          if (options.current && !options.current()) throw Error('Cluster getrennt.')
+          settings.install(snapshot, options.beforeApply)
+        }
+        if (options.protocols) await options.protocols.inherit(snapshot.protocols, install)
+        else install()
         options.beforeApply = undefined
         hash = createHash('sha256').update(data).digest('hex')
         dns.clearCache()

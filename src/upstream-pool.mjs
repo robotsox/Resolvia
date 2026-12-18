@@ -133,5 +133,9 @@ export function upstreamPool(settings, exchange, { retryMs = 5000, hedgeMs = 100
       next()
     })
   }
-  return { timings, benchmark, request }
+  function closePool() {
+    for (const entry of health.values()) clearTimeout(entry.timer)
+    health.clear()
+  }
+  return { timings, benchmark, request, closePool }
 }

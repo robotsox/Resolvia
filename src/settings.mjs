@@ -24,6 +24,7 @@ const defaults = {
 }
 
 const retentionKeys = ['retentionHours', 'clientHours', 'domainHours', 'queryHours']
+const validHours = (n) => Number.isInteger(n) && n >= 0 && n <= 720
 const validPage = (n) => Number.isInteger(n) && n >= 1 && n <= 1000
 const validRetention = (n) => Number.isInteger(n) && n >= 1 && n <= 2160
 const validLimit = (n) => Number.isInteger(n) && n >= 0 && n <= 65536
@@ -39,6 +40,8 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
   const file = join(dir, 'config.json')
   const replicaFile = join(dir, 'replica.json')
   let installed = false,
+    shared = null,
+    inheritedModes = null,
     access = null
   function localConfig(read) {
     const value = read && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { ...defaults }
@@ -103,6 +106,8 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     config = next
     access = null
     replica = false
+    inheritedModes = null
+    shared = null
     installed = false
     cache.clear()
     sizes.clear()
@@ -144,6 +149,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     for (const list of next.lists) {
       const values = entries[list.id]
       if (
+        (list.refreshHours !== undefined && !validHours(list.refreshHours)) ||
         typeof list.id !== 'string' ||
         !/^[a-f0-9-]{36}$/i.test(list.id) ||
         !Array.isArray(values) ||
@@ -160,6 +166,8 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     next.cacheLimit ??= defaults.cacheLimit
     next.strategy ??= 'priority'
     access = snapshot.access ?? null
+    inheritedModes = snapshot.protocols ?? null
+    shared = snapshot.shared ?? null
     cache.clear()
     sizes.clear()
     for (const list of next.lists) remember(list.id, entries[list.id])
@@ -183,7 +191,14 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
       const available =
         listLimits.storedMiB * 1024 * 1024 - others.reduce((sum, l) => sum + sizes.get(l.id), 0)
       const { entries, bytes } = await downloadList(download, url, remaining, available)
-      const item = { ...current, url: url.href, count: entries.length, updated: Date.now(), error: null }
+      const item = {
+        ...current,
+        url: url.href,
+        count: entries.length,
+        updated: Date.now(),
+        retryAt: 0,
+        error: null,
+      }
       const lists = addition ? [...config.lists, item] : config.lists.map((l) => (l.id === id ? item : l))
       store(path(id), entries)
       try {
@@ -201,7 +216,14 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
         'Abruf fehlgeschlagen: ' +
         (error.name === 'AbortError' ? 'Zeitlimit von 90 Sekunden überschritten.' : error.message)
       if (!addition)
-        save({ lists: config.lists.map((l) => (l.id === id ? { ...l, error: message } : l)) }, false)
+        save(
+          {
+            lists: config.lists.map((l) =>
+              l.id === id ? { ...l, error: message, retryAt: Date.now() + 3600000 } : l,
+            ),
+          },
+          false,
+        )
       throw Error(message)
     } finally {
       busy.delete(id)
@@ -223,6 +245,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     action,
     id,
     url,
+    refreshHours,
     name,
     upstreams,
     deny,
@@ -277,7 +300,14 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
         if (typeof enabled !== 'boolean') throw Error('Ungültiger Wert')
         save({ [action]: enabled })
         break
+      case 'listInterval':
+        if (busy.has(id) || !cache.has(id)) throw Error('Liste fehlt oder wird gerade aktualisiert.')
+        if (!validHours(refreshHours)) throw Error('Intervall auf 0 bis 720 ganze Stunden einstellen.')
+        save({ lists: config.lists.map((l) => (l.id === id ? { ...l, refreshHours } : l)) }, false)
+        break
       case 'add': {
+        if (refreshHours === undefined) refreshHours = 24
+        if (!validHours(refreshHours)) throw Error('Intervall auf 0 bis 720 ganze Stunden einstellen.')
         const href = listURL(url).href
         if (
           !name?.trim() ||
@@ -287,7 +317,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
         )
           throw Error('Name fehlt, Liste bereits vorhanden oder Limit erreicht.')
         const key = randomUUID()
-        await refresh(key, { id: key, url: href, name: name.trim(), enabled: true })
+        await refresh(key, { id: key, url: href, name: name.trim(), enabled: true, refreshHours })
         break
       }
       case 'refresh':
@@ -314,6 +344,12 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     get busy() {
       return busy.size > 0
     },
+    get shared() {
+      return shared
+    },
+    get inheritedModes() {
+      return inheritedModes
+    },
     get access() {
       return access
     },
@@ -338,9 +374,13 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
       return !replica || installed
     },
     exportData: () => ({ version: 1, config, entries: Object.fromEntries(cache) }),
-    async refreshDue() {
-      for (const l of config.lists) {
-        if (l.enabled && Date.now() - l.updated >= 86400000) await refresh(l.id).catch(() => {})
+    async refreshDue(now = Date.now(), active = () => true) {
+      for (const { id } of config.lists) {
+        if (!active() || busy.size) return
+        const l = config.lists.find((item) => item.id === id)
+        if (!l?.enabled) continue
+        const hours = l.refreshHours ?? 24
+        if (hours && now >= (l.retryAt || l.updated + hours * 3600000)) await refresh(id).catch(() => {})
       }
     },
   }

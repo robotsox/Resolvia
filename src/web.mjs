@@ -73,6 +73,17 @@ export function web({
     throw Error(
       'ADMIN_PASSWORD (min. 16 Zeichen) und DOH_TOKEN (32–128 URL-sichere Zeichen) setzen oder npm run setup ausführen.',
     )
+  const version = updates?.state()?.version
+  const files = new Map(assets)
+  if (version && /^\d+\.\d+\.\d+$/.test(version)) {
+    for (const path of ['/', '/style.css']) {
+      const [bytes, type] = assets.get(path)
+      const content = bytes
+        .toString()
+        .replace(/\/(?:app\.js|style\.css|logo\.svg|outfit\.woff2)(?=["')])/g, '$&?v=' + version)
+      files.set(path, [Buffer.from(content), type])
+    }
+  }
   const deviceKey = (id) => id + '.' + createHmac('sha256', token).update(id).digest('base64url')
   const secure = origin.startsWith('https://')
   const cookie = (secure ? '__Host-' : '') + 'resolvia'
@@ -90,6 +101,7 @@ export function web({
       res.writeHead(code, {
         'Content-Type': type,
         'Cache-Control': 'no-store',
+        ...(version && req.url.startsWith('/api/') ? { 'X-Resolvia-Version': version } : {}),
         'X-Content-Type-Options': 'nosniff',
         'Content-Security-Policy':
           "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
@@ -102,7 +114,7 @@ export function web({
     try {
       const url = new URL(req.url, origin),
         path = url.pathname
-      if (assets.has(path) && req.method === 'GET') return send(200, ...assets.get(path))
+      if (files.has(path) && req.method === 'GET') return send(200, ...files.get(path))
       if (path === '/cluster/v1/join' && req.method === 'POST' && cluster.redeem && secure) {
         if (!canRedeem()) return error(429, 'Zu viele Anfragen')
         const result = cluster.redeem(
@@ -319,7 +331,7 @@ export function web({
           cluster: cluster.state(),
           passkeys: passkeys?.state(),
           protocols: protocols?.state() ?? null,
-          failover: cluster.sync ? null : (failover?.state() ?? null),
+          failover: cluster.sync ? (settings.shared?.failover ?? null) : (failover?.state() ?? null),
           updates: updates?.state() ?? null,
           config: settings.value,
           count: settings.count,
@@ -344,7 +356,13 @@ export function web({
           return error(400, 'Nur Updates von GitHub sind zulässig.')
         if (!update || input?.action !== 'check') await confirmAction(input)
         try {
-          if (updates?.state().pending || cluster.joining)
+          if (
+            updates?.state().pending ||
+            cluster.joining ||
+            (update &&
+              input.action === 'install' &&
+              (settings.busy || cluster.state().busy || failover?.state()?.busy))
+          )
             return error(409, 'Bitte den laufenden Vorgang abwarten.')
           const result = await (update ? updates.action(input) : cluster.admin(input))
           if (update && result.restart) {
@@ -368,6 +386,8 @@ export function web({
         const input = await json()
         await confirmAction(input)
         try {
+          if (cluster.joining || (cluster.sync && protocols.state().inherited))
+            return error(403, 'Zugriff am Hauptserver ändern.')
           await protocols.update(input)
         } catch (e) {
           return error(400, e.code ? 'Port, Zertifikat oder Dateirechte prüfen.' : e.message)
@@ -426,7 +446,7 @@ export function web({
           await settings.update(data)
           if (data.action === 'retention') dns.checkpoint()
           else if (data.action === 'cacheLimit') dns.reconcile()
-          else dns.clearCache()
+          else if (data.action !== 'listInterval') dns.clearCache()
           if (!settings.value.logging) dns.clearLog()
         }
       } else return error(404, 'Unbekannte Adresse')

@@ -197,6 +197,16 @@ form label:first-child,
 #add label:nth-child(2) {
   flex: 2;
 }
+.interval {
+  margin: 10px 0 0;
+  align-items: end;
+}
+@media (min-width: 651px) {
+  .interval label:first-child,
+  #add label:nth-child(3) {
+    flex: 0 1 155px;
+  }
+}
 #rules button {
   margin-bottom: 1px;
 }
@@ -1311,13 +1321,16 @@ form#protocolForm.manage {
 #archiveRanks .leaders {
   margin-top: 16px;
 }
-.logPages, #releasePreview:not(:empty) {
+.logPages,
+#releasePreview:not(:empty) {
   margin-top: 16px;
 }
-.logPages small, #updateNotice span {
+.logPages small,
+#updateNotice span {
   margin-right: auto;
 }
-.releaseHash, .card pre {
+.releaseHash,
+.card pre {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }

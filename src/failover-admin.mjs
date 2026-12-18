@@ -170,6 +170,7 @@ export function failoverAdmin({
     close: () => {
       editing = true
       clearTimeout(timer)
+      return running
     },
   }
 }
