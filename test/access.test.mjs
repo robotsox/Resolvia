@@ -317,6 +317,32 @@ test('Cluster zählt pro Host einmal, entfernt Pfade und schließt alte Berichte
     ['Laptop', 2],
     ['Laptop', 2, true],
   ])
+  const detailed = { ...dns.snapshot(500, 0, true), cacheLimit: 2048 }
+  main.receive('two', detailed)
+  const full = report((await main.view('*', true)).data, true, true)
+  assert.deepEqual(
+    full.details[0].map((row) => row.slice(0, 4)),
+    [
+      [2, 2, 0, 0],
+      [2, 2, 0, 0],
+    ],
+  )
+  assert.deepEqual(full.details[2][0].slice(0, 4), [4, 4, 0, 0])
+  assert(!('log' in full))
+  assert.throws(() =>
+    main.receive('two', {
+      ...detailed,
+      details: [
+        [
+          [1, 2, 3, 4, 5, 6],
+          [1, 0, 0, 0, 0, 0],
+        ],
+        ...detailed.details.slice(1),
+      ],
+    }),
+  )
+  main.receive('two', data)
+  assert.equal((await main.view('*', true)).data.details[0][0][0], 1)
   time += 90001
   assert.deepEqual((await main.view('*')).missing, ['two'])
   assert.equal((await main.view('two')).data, null)

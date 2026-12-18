@@ -123,6 +123,7 @@ function login() {
   $('#shell').hidden = true
   $('#content').replaceChildren()
   $('#login').hidden = false
+  insight.close()
   $('dialog').close()
   $('#auth input').focus()
   void offerPasskeys()
@@ -164,37 +165,255 @@ function chart(points) {
   )
     .map((i) => `<text text-anchor="middle" x="${x(i)}" y="221">${clock(points[i].time)}</text>`)
     .join('')
-  const paths = ['total', 'blocked']
+  const paths = ['total', 'blocked', 'cached']
     .map((key, i) => {
       const line = points.map((p, j) => (j ? 'L' : 'M') + x(j) + ' ' + y(p[key])).join(' ')
-      const color = i ? '#fb795b' : '#465fff'
+      const color = ['#465fff', '#fb795b', '#12b76a'][i]
       return `<linearGradient id="area${i}" x2="0" y2="1"><stop stop-color="${color}" stop-opacity=".22"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient><path d="${line}V194H44Z" fill="url(#area${i})"/><path d="${line}" stroke="${color}" stroke-width="2.5" stroke-linejoin="round" fill="none"/>`
     })
     .join('')
-  return `<svg class="chart" viewBox="0 0 700 234">${lines}${labels}${paths}${points.map((p, i) => `<rect x="${x(i) - 315 / (points.length - 1)}" width="${630 / (points.length - 1)}" y="12" height="185"><title>${clock(p.time)} · ${num(p.total)} Anfragen · ${num(p.blocked)} blockiert</title></rect>`).join('')}</svg>`
+  return `<svg class="chart" role="img" aria-label="Alle Anfragen, blockierte Anfragen und Cache-Treffer pro Viertelstunde" viewBox="0 0 700 234">${lines}${labels}${paths}${points.map((p, i) => `<rect x="${x(i) - 315 / (points.length - 1)}" width="${630 / (points.length - 1)}" y="12" height="185"><title>${clock(p.time)} · ${num(p.total)} Anfragen · ${num(p.blocked)} blockiert · ${num(p.cached)} Cache-Treffer</title></rect>`).join('')}</svg>`
 }
 const publicMarker =
   '<span class="badge cached public-name" title="Frei gewählter Name aus der öffentlichen DoH-Adresse">Öffentlich</span>'
+const groups = ['Top Clients', 'Top Upstreams', 'Top-Domains']
+const groupHours = (i) =>
+  Math.min(24, state.config[['clientHours', 'retentionHours', 'domainHours'][i]] ?? 24)
+const inspectButton = (id, label = 'Details') => button('inspect', label + icon('arrow'), '', 'inspect', id)
 function leaderCards(leaders, day) {
   return leaders
     .map((rows, i) =>
       card(
-        ['Top Clients', 'Top Upstreams', 'Top-Domains'][i],
-        rows.length
+        groups[i],
+        (rows.length
           ? rows
-              .map(
-                ([name, count, publicName], index) =>
-                  `<div class="rank"><small>${index + 1}</small><span title="${esc(name)}">${esc(name)}</span>${publicName ? publicMarker : ''}<b>${num(count)}</b></div>`,
-              )
+              .map(([name, count, publicName], index) => {
+                const row = `<small>${index + 1}</small><span title="${esc(name)}">${esc(name)}</span>${publicName ? publicMarker : ''}<b>${num(count)}</b>`
+                return day
+                  ? `<div class="rank">${row}</div>`
+                  : `<button class="rank" data-click="inspect" data-id="${i}" data-name="${esc(name)}">${row}</button>`
+              })
               .join('')
-          : empty(state.config.logging ? 'Noch keine Daten' : 'Protokollierung deaktiviert'),
-        '<small>' +
-          (day ||
-            Math.min(24, state.config[['clientHours', 'retentionHours', 'domainHours'][i]] ?? 24) + ' Std.') +
-          '</small>',
+          : empty(state.config.logging ? 'Noch keine Daten' : 'Protokollierung deaktiviert')) +
+          (!day && rows.length ? inspectButton(i, 'Alle ansehen') : ''),
+        '<small>' + (day || groupHours(i) + ' Std.') + '</small>',
       ),
     )
     .join('')
+}
+function scopeName() {
+  return scope === '*' ? 'Gesamter Cluster' : scope || state.cluster.name
+}
+const insight = document.createElement('dialog')
+insight.id = 'insight'
+insight.setAttribute('aria-labelledby', 'detailTitle')
+document.body.append(insight)
+insight.addEventListener('close', () => {
+  if (!insight.open) insight.replaceChildren()
+})
+function measured(m) {
+  return !!m.checked && !m.retryAt && ['NOERROR', 'NXDOMAIN'].includes(m.result)
+}
+function timingRows(data) {
+  return data.upstreamTimings
+    .map((m) => {
+      const url = new URL(m.server)
+      return {
+        name: url.host,
+        protocol: protocols[url.protocol.slice(0, -1)][0],
+        node: m.node || state.cluster.name,
+        result: !m.checked ? 'Ausstehend' : m.retryAt ? 'Pausiert' : m.result,
+        latest: measured(m) ? m.ms : null,
+        median: m.median,
+        p95: m.p95,
+        samples: m.samples,
+      }
+    })
+    .sort((a, b) => (a.latest ?? Infinity) - (b.latest ?? Infinity))
+}
+async function explore(id, search = '', initialSort) {
+  const index = Number(id)
+  const ranked = Number.isInteger(index)
+  const timings = id === 'timings'
+  const minutes = id === 'minutes'
+  const title = ranked
+    ? groups[index]
+    : timings
+      ? 'Upstream-Antwortzeiten'
+      : minutes
+        ? 'Abfragen pro Minute'
+        : 'Abfrageverlauf'
+  const data = scope ? state.dashboard?.data : state
+  if (!data) return
+  const subtitle = ranked
+    ? groupHours(index) + ' Std.'
+    : timings
+      ? 'Letzte 50 erfolgreiche Messungen je Server'
+      : minutes
+        ? 'Letzte Stunde'
+        : period / 4 + ' Std. · je 15 Minuten'
+  insight.innerHTML = `<div class="row"><div><h2 id="detailTitle">${title}</h2><p>${esc(scopeName())} · ${subtitle} · Stand ${clock(Date.now())}</p></div><button aria-label="Schließen" autofocus>${icon('close')}</button></div><div id="detailView">Wird geladen …</div>`
+  insight.querySelector('button').onclick = () => insight.close()
+  const view = $('#detailView')
+  insight.showModal()
+  let rows,
+    columns,
+    notes = []
+  let missing = scope && state.dashboard.missing
+  if (ranked) {
+    let report
+    try {
+      report = await api('rankings?view=' + encodeURIComponent(scope))
+    } catch (e) {
+      view.textContent = e.message
+      return
+    }
+    if (!view.isConnected || !insight.open) return
+    missing = report.missing
+    columns = {
+      name: ['Client', 'Upstream', 'Domain'][index],
+      total: 'Anfragen',
+      ...(index !== 1 && { blocked: 'Blockiert', cached: 'Cache' }),
+      errors: 'Fehler',
+      avg: 'Ø Antwortzeit',
+      last: 'Zuletzt',
+    }
+    rows = report.leaders[index].map(([name, total, alias], j) => {
+      const [n, blocked, cached, errors, elapsed, last] = report.details?.[index]?.[j] ?? []
+      return {
+        name,
+        total,
+        alias,
+        last: last || null,
+        ...(n === total && n > 0 && { blocked, cached, errors, avg: elapsed / 10 / n }),
+      }
+    })
+    if (report.truncated)
+      notes.push('Ranglisten sind auf die häufigsten 500 Einträge je Host und insgesamt begrenzt.')
+    if (rows.some((r) => r.avg == null)) notes.push('Für ältere Daten liegen teilweise nur Summen vor.')
+    if (index === 1)
+      notes.push(
+        'Nach Hostname zusammengefasst. Ø Antwortzeit misst die gesamte DNS-Auflösung ohne Cache-Treffer.',
+      )
+  } else if (timings) {
+    columns = {
+      name: 'Server',
+      node: 'Knoten',
+      protocol: 'Protokoll',
+      result: 'Status',
+      latest: 'Zuletzt',
+      median: 'Median',
+      p95: 'P95',
+      samples: 'Messungen',
+    }
+    rows = timingRows(data)
+  } else {
+    columns = {
+      time: 'Beginn',
+      total: 'Anfragen',
+      ...(!minutes && {
+        forward: 'Weitergeleitet',
+        blocked: 'Blockiert',
+        cached: 'Cache',
+        rate: 'Trefferquote',
+        errors: 'Fehler',
+        avg: 'Ø Antwortzeit',
+      }),
+    }
+    rows = (minutes ? data.perMinute : data.series.slice(-period))
+      .map((r) => ({
+        ...r,
+        forward: r.total - r.blocked - r.cached - r.errors,
+        rate: r.eligible ? (r.cached * 100) / r.eligible : null,
+        avg: r.total ? r.ms / r.total : null,
+      }))
+      .reverse()
+  }
+  if (missing?.length) notes.push('Fehlende Berichte · ' + missing.join(', '))
+  const keys = Object.keys(columns)
+  const format = (row, k) => {
+    const v = row[k]
+    if (v == null) return '–'
+    if (k === 'last' || k === 'time') return date(v)
+    if (typeof v === 'number')
+      return num(v) + (['avg', 'latest', 'median', 'p95'].includes(k) ? ' ms' : k === 'rate' ? ' %' : '')
+    return esc(v) + (k === 'name' && row.alias ? ' ' + publicMarker : '')
+  }
+  let sort = ranked ? 'total' : timings ? 'latest' : initialSort || 'time',
+    dir = timings ? 1 : -1,
+    start = 0
+  const size = 10
+  view.innerHTML = `<div class="detail-tools">${ranked || timings ? '<input type="search" aria-label="Tabelle durchsuchen" placeholder="Suchen …">' : ''}<select aria-label="Sortieren nach">${keys.map((k) => `<option value="${k}">${columns[k]}</option>`).join('')}</select><button aria-label="Sortierrichtung ändern"></button></div><div class="detail-table"></div><div class="detail-pages"><small aria-live="polite"></small><button>Zurück</button><button>Weiter</button></div>${notes.map((t) => '<p>' + esc(t) + '</p>').join('')}`
+  const input = view.querySelector('input'),
+    select = view.querySelector('select'),
+    [order, prev, next] = view.querySelectorAll('button')
+  const table = view.querySelector('.detail-table')
+  function display() {
+    const term = input?.value.trim().toLowerCase() || ''
+    const filtered = rows.filter(
+      (r) => !term || [r.name, r.protocol, r.node, r.result].some((t) => t?.toLowerCase().includes(term)),
+    )
+    filtered.sort((a, b) => {
+      const x = a[sort],
+        y = b[sort]
+      if (x == null || y == null) return Number(x == null) - Number(y == null)
+      return dir * (typeof x === 'string' ? x.localeCompare(y, 'de', { numeric: true }) : x - y)
+    })
+    select.value = sort
+    order.textContent = dir === 1 ? '↑' : '↓'
+    const end = Math.min(start + size, filtered.length)
+    const head = keys
+      .map(
+        (k) =>
+          `<th scope="col" aria-sort="${sort === k ? (dir === 1 ? 'ascending' : 'descending') : 'none'}"><button data-sort="${k}">${columns[k]}${sort === k ? ' ' + order.textContent : ''}</button></th>`,
+      )
+      .join('')
+    const body = filtered
+      .slice(start, end)
+      .map(
+        (r) =>
+          '<tr>' +
+          keys.map((k) => `<td data-label="${columns[k]}"><span>${format(r, k)}</span></td>`).join('') +
+          '</tr>',
+      )
+      .join('')
+    table.innerHTML = body
+      ? `<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`
+      : empty('Keine Einträge gefunden.')
+    table.scrollTop = 0
+    prev.disabled = !start
+    next.disabled = end >= filtered.length
+    view.querySelector('small').textContent = filtered.length
+      ? `${start + 1}–${end} von ${num(filtered.length)}`
+      : '0 Einträge'
+  }
+  function change(key) {
+    dir = key === sort ? -dir : ['name', 'protocol', 'node', 'result'].includes(key) ? 1 : -1
+    sort = key
+    start = 0
+    display()
+  }
+  table.onclick = (e) => {
+    if (e.target.dataset.sort) change(e.target.dataset.sort)
+  }
+  select.onchange = () => change(select.value)
+  order.onclick = () => change(sort)
+  prev.onclick = () => {
+    start -= size
+    display()
+  }
+  next.onclick = () => {
+    start += size
+    display()
+  }
+  if (input) {
+    input.value = search
+    input.oninput = () => {
+      start = 0
+      display()
+    }
+  }
+  display()
 }
 function analytics(state) {
   const max = Math.max(1, ...state.perMinute.map((p) => p.total))
@@ -209,7 +428,10 @@ function analytics(state) {
     card(
       'Abfragen pro Minute',
       `<svg class="bars" viewBox="0 0 600 100" preserveAspectRatio="none">${bars}</svg><div class="axis">${[0, 15, 30, 45, 59].map((i) => '<small>' + clock(state.perMinute[i].time) + '</small>').join('')}</div>`,
-      badge(num(state.perMinute.at(-1).total) + ' aktuell', 'cached'),
+      '<div class="chart-tools">' +
+        badge(num(state.perMinute.at(-1).total) + ' aktuell', 'cached') +
+        inspectButton('minutes') +
+        '</div>',
     ) + `<div class="leaders">${lists}</div>`
   )
 }
@@ -307,18 +529,30 @@ function trend(series, field, unit, color) {
   return `<div class="trend"><small>${num(peak)} ${unit}</small><svg role="img" aria-label="${field === 'ratio' ? 'Cache-Trefferquote' : 'Mittlere Antwortzeit'} pro Viertelstunde" viewBox="0 0 600 96" preserveAspectRatio="none"><path d="M0 4H600M0 49H600M0 94H600" stroke="var(--line)" stroke-dasharray="4 4"/>${bars}</svg>
   <div class="axis">${[0, 0.33, 0.66, 1].map((f) => '<small>' + clock(series[Math.round((series.length - 1) * f)].time) + '</small>').join('')}</div></div>`
 }
-function upstreamBars(state) {
-  const rows = state.upstreamTimings
-  const max = Math.max(1, ...rows.filter((m) => !m.retryAt).map((m) => m.ms || 0))
-  return rows
-    .map((m) => {
-      const url = new URL(m.server)
-      const good = m.checked && !m.retryAt && ['NOERROR', 'NXDOMAIN'].includes(m.result)
-      return `<div class="latency"><div class="row"><b>${esc((m.node ? m.node + ' · ' : '') + url.host)}</b>${badge(protocols[url.protocol.slice(0, -1)][0])}</div>
-    <div class="row"><svg height="9" width="100%" aria-hidden="true"><rect width="100%" height="9" rx="4" fill="var(--soft)"/><rect height="9" rx="4" width="${good ? Math.max(1, (100 * m.ms) / max) : 0}%" fill="#465fff"/></svg>
-    ${m.checked ? badge(m.retryAt ? 'Pausiert' : good ? num(m.ms) + ' ms' : m.result, good ? 'forward' : 'errors') : badge('Ausstehend')}</div></div>`
-    })
-    .join('')
+function upstreamBars(data) {
+  const rows = timingRows(data)
+  if (!rows.length) return empty('Keine Server konfiguriert.')
+  const peak = Math.max(1, ...rows.map((m) => Math.max(m.latest ?? 0, m.p95 ?? 0)))
+  const step = Math.pow(10, Math.floor(Math.log10(peak / 4)))
+  const max = 4 * Math.ceil(peak / (step * 4)) * step
+  const pct = (n) => (100 * n) / max + '%'
+  const axis = [0, 1, 2, 3, 4].map((i) => '<small>' + num((i * max) / 4) + '</small>').join('')
+  return `<div class="latency-key"><span>Letzte Antwort</span><span>Median bis P95</span><small>Bis zu 50 erfolgreiche Messungen je Server · in ms</small></div>
+  <div class="latency-range"><div class="latency-row scale"><span>Server / Protokoll</span><div>${axis}</div><span>Zuletzt</span></div>
+  ${rows
+    .map(
+      (m) => `<div class="latency-row">
+    <div><b>${esc(m.name)}</b><small>${esc(m.protocol)}${scope ? ' · ' + esc(m.node) : ''}</small></div>
+    <svg height="28" width="100%" role="img" aria-label="${m.samples ? 'Median ' + num(m.median) + ' ms, P95 ' + num(m.p95) + ' ms' : 'Keine Verteilung'}">
+      <line x2="100%" y1="14" y2="14" stroke="var(--line)"/>
+      ${[0, 25, 50, 75, 100].map((x) => `<line x1="${x}%" x2="${x}%" y1="3" y2="25" stroke="var(--line)"/>`).join('')}
+      ${m.samples ? `<g><title>Median ${num(m.median)} ms · P95 ${num(m.p95)} ms · ${m.samples} Messungen</title><line x1="${pct(m.median)}" x2="${pct(m.p95)}" y1="14" y2="14" stroke="#9cb9ff" stroke-width="9" stroke-linecap="round"/></g>` : ''}
+      ${m.latest != null ? `<circle cx="${pct(m.latest)}" cy="14" r="6" fill="var(--blue)" stroke="var(--panel)" stroke-width="2"><title>${num(m.latest)} ms</title></circle>` : ''}
+    </svg>
+    ${m.latest != null ? '<b>' + num(m.latest) + ' ms</b>' : badge(m.result, m.result === 'Ausstehend' ? '' : 'errors')}
+  </div>`,
+    )
+    .join('')}</div>`
 }
 function performanceCharts(series, state) {
   const eligible = series.reduce((a, p) => a + p.eligible, 0)
@@ -338,9 +572,9 @@ function performanceCharts(series, state) {
         '<a class="button" href="#failover">Details</a>',
       )
     : ''
-  return `<div class="manage-grid">${card('Cache-Trefferquote', trend(series, 'ratio', '%', '#12b76a') + `<p>${num(state.cacheSize)} von ${num(state.config.cacheLimit)} Einträgen · ${num(state.shared)} Anfragen seit Start gebündelt</p>`, badge(eligible ? num((100 * hits) / eligible) + ' %' : 'Keine Daten', 'forward'))}
-  ${card('Antwortzeit im Verlauf', trend(series, 'latency', 'ms', '#465fff') + '<p>Durchschnitt je 15 Minuten, einschließlich Cache-Treffern.</p>', badge(count ? num(sum / count) + ' ms' : 'Keine Daten', 'cached'))}</div>
-  <div class="manage-grid">${card('Upstream-Antwortzeiten', upstreamBars(state), scope ? '' : '<a class="button" href="#upstreams">Server prüfen</a>')}${health}</div>`
+  return `<div class="manage-grid">${card('Cache-Trefferquote', trend(series, 'ratio', '%', '#12b76a') + `<p>${num(state.cacheSize)} von ${num(state.config.cacheLimit)} Einträgen · ${num(state.shared)} Anfragen seit Start gebündelt</p>`, '<div class="chart-tools">' + badge(eligible ? num((100 * hits) / eligible) + ' %' : 'Keine Daten', 'forward') + inspectButton('series') + '</div>')}
+  ${card('Antwortzeit im Verlauf', trend(series, 'latency', 'ms', '#465fff') + '<p>Durchschnitt je 15 Minuten, einschließlich Cache-Treffern.</p>', '<div class="chart-tools">' + badge(count ? num(sum / count) + ' ms' : 'Keine Daten', 'cached') + inspectButton('series') + '</div>')}</div>
+  ${card('Upstream-Antwortzeiten', upstreamBars(state), '<div class="chart-tools">' + inspectButton('timings') + (scope ? '' : '<a class="button" href="#upstreams">Server prüfen</a>') + '</div>')}${health}`
 }
 
 function protocolSettings() {
@@ -449,14 +683,15 @@ function dashboardScope() {
   const names = [...new Set([...(state.hosts || []), scope])].filter(
     (n) => n && n !== '*' && n !== state.cluster.name,
   )
-  const opts = [
-    ['', state.cluster.name + ' · dieser Host'],
-    ['*', 'Gesamter Cluster'],
-    ...names.map((n) => [n, n]),
-  ]
-  return `<div class="toolbar scope"><label>Statistiken für<select id="scope">${opts.map(([id, label]) => `<option value="${esc(id)}" ${id === scope ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></label>${scope ? '<small>Berichte alle 20 Sekunden · ohne Daten älter als 90 Sekunden</small>' : ''}</div>`
+  const option = (id, title, sub) =>
+    `<button data-click="chooseScope" data-id="${esc(id)}" aria-pressed="${scope === id}">${icon(id === '*' ? 'cluster' : 'upstreams')}<span>${esc(title)}<small>${sub}</small></span>${scope === id ? '✓' : ''}</button>`
+  return `<div class="scope"><details id="scope"><summary><i>${icon(scope === '*' ? 'cluster' : 'upstreams')}</i><span><small>Statistiken für</small>${esc(scopeName())}</span>${icon('down')}</summary>
+    <div class="scope-menu">${option('*', 'Gesamter Cluster', names.length + 1 + ' Knoten')}
+    <small>Einzelne Knoten</small>
+    ${option('', state.cluster.name, 'Dieser Server')}
+    ${names.map((n) => option(n, n, 'Cluster-Knoten')).join('')}</div></details>
+    ${scope ? '<small>Berichte alle 20 Sekunden · höchstens 90 Sekunden alt</small>' : ''}</div>`
 }
-
 function dashboard() {
   const selector = dashboardScope()
   const view = state.dashboard
@@ -523,15 +758,16 @@ function dashboardBody(state, detail) {
     ['cache', 'Cache-Treffer', num(cached)],
     ['time', 'Ø Antwortzeit', total ? num(sum('ms') / total) + ' ms' : '–'],
   ]
-  return `<div class="metrics">${metrics.map(([symbol, title, value]) => `<section class="card metric"><i>${icon(symbol)}</i><div><p>${title}</p><strong>${value}</strong></div></section>`).join('')}</div>
+  return `<div class="metrics">${metrics.map(([symbol, title, value], i) => `<button data-click="inspect" data-id="series" data-sort="${['total', 'blocked', 'cached', 'avg'][i]}" class="card metric"><i>${icon(symbol)}</i><span><span>${title}</span><strong>${value}</strong></span>${icon('arrow')}</button>`).join('')}</div>
     <div class="charts">
-    ${card('Abfrageverlauf', `<div class="legend"><span>Alle Anfragen</span><span>Blockiert</span></div>${chart(series)}`, `<select id="period" aria-label="Zeitraum">${[4, 24, 96].map((n) => `<option value="${n}" ${period === n ? 'selected' : ''}>${n === 4 ? 'Letzte Stunde' : 'Letzte ' + n / 4 + ' Stunden'}</option>`).join('')}</select>`)}
+    ${card('Abfrageverlauf', `<div class="legend"><span>Alle Anfragen</span><span>Blockiert</span><span>Cache-Treffer</span>${inspectButton('series')}</div>${chart(series)}`, `<select id="period" aria-label="Zeitraum">${[4, 24, 96].map((n) => `<option value="${n}" ${period === n ? 'selected' : ''}>${n === 4 ? 'Letzte Stunde' : 'Letzte ' + n / 4 + ' Stunden'}</option>`).join('')}</select>`)}
     ${card(
       'Antworten',
       `<div class="ring"><svg viewBox="0 0 104 104" stroke-width="12" fill="none"><circle cx="52" cy="52" r="42" stroke="var(--soft)"/>${ring}</svg><div><strong>${total ? num((blocked / total) * 100) + ' %' : '–'}</strong>Blockquote</div></div>
     <div class="distribution">${Object.values(kinds)
       .map((text, i) => `<span>${text} <b>${num(values[i])}</b></span>`)
       .join('')}</div>`,
+      inspectButton('series'),
     )}
     </div>
     ${performanceCharts(series, state)}
@@ -693,14 +929,16 @@ function subscription(l) {
     ${button('refreshList', 'Aktualisieren', 'refresh', '', l.id)}
     ${button('remove', 'Entfernen', 'trash', '', l.id)}
   </div>`
-  return `<div class="item"><div>
-    <h3>${esc(l.name)} ${badge(l.enabled ? 'Aktiv' : 'Pausiert', l.enabled ? 'forward' : '')}</h3>
-    <p>${esc(l.url)}</p>
-    <p>${num(l.count)} ${l.count === 1 ? 'Domain' : 'Domains'} · Stand ${date(l.updated)}</p>
-    <p>${listSchedule(l)}</p>
-    <form class="interval" data-id="${esc(l.id)}">${intervalField(l.refreshHours)}${readonly() ? '' : '<button>Speichern</button>'}</form>
+  return `<details class="subscription"><summary class="list-line">
+    <span><b>${esc(l.name)}</b><small>${esc(new URL(l.url).hostname)}</small></span>
+    ${badge(l.error ? 'Fehler' : l.enabled ? 'Aktiv' : 'Pausiert', l.error ? 'errors' : l.enabled ? 'forward' : '')}
+    <span>${num(l.count)}<small> Domains</small></span><span>${l.refreshHours === 0 ? 'Manuell' : num(l.refreshHours ?? 24) + ' Std.'}</span>
+    <span>${date(l.updated)}</span>${icon('down')}</summary>
+    <div class="list-more"><p>${esc(l.url)}</p>
+    <p>Stand ${date(l.updated)} · ${listSchedule(l)}</p>
     ${l.error ? `<p class="danger">${esc(l.error)}</p>` : ''}
-  </div>${toolbar}</div>`
+    <div class="row"><form class="interval" data-id="${esc(l.id)}">${intervalField(l.refreshHours)}${readonly() ? '' : '<button>Speichern</button>'}</form>
+    ${toolbar}</div></div></details>`
 }
 function filters() {
   const { lists, deny, allow } = state.config
@@ -714,11 +952,10 @@ function filters() {
     ) +
     card(
       'Abonnierte Listen',
-      `${lists.map(subscription).join('') || empty('Noch keine Blockliste abonniert.')}
-  ${readonly() ? '' : `<form id="add"><label>Name<input name="name" maxlength="70" required placeholder="Meine Blockliste"></label><label>HTTPS-Adresse<input type="url" name="url" required placeholder="https://example.org/hosts.txt"></label>${intervalField()}<button class="primary">${icon('plus')}Hinzufügen</button></form>`}
+      `${lists.length ? '<div class="list-line list-head"><span>Liste / Quelle</span><span>Status</span><span>Domains</span><span>Intervall</span><span>Letzter Abruf</span></div>' + lists.map(subscription).join('') : empty('Noch keine Blockliste abonniert.')}
+  ${readonly() ? '' : `<details class="list-add" ${lists.length ? '' : 'open'}><summary>${icon('plus')}Liste hinzufügen</summary><form id="add"><label>Name<input name="name" maxlength="70" required placeholder="Meine Blockliste"></label><label>HTTPS-Adresse<input type="url" name="url" required placeholder="https://example.org/hosts.txt"></label>${intervalField()}<button class="primary">${icon('plus')}Hinzufügen</button></form><p>Domains, Hosts-Dateien und einfache ||domain.tld^ Regeln. Automatischer Abruf alle 1 bis 720 Stunden. 0 bedeutet nur manuell. Standard sind 24 Stunden. Pausierte Listen zählen zum Limit.</p></details>`}
   <p id="listFeedback" role="status" aria-live="polite"></p>
-  <p>${num(used)} von ${num(entries)} Einträgen · ${lists.length} von ${sources} Listen · bis ${mib} MiB pro Download und ${storedMiB} MiB gespeichert.</p>
-  <p>Domains, Hosts-Dateien und einfache ||domain.tld^ Regeln. Automatischer Abruf alle 1 bis 720 Stunden. 0 bedeutet nur manuell. Standard sind 24 Stunden. Pausierte Listen zählen zum Limit.</p>`,
+  <p>${num(used)} von ${num(entries)} Einträgen · ${lists.length} von ${sources} Listen · bis ${mib} MiB pro Download und ${storedMiB} MiB gespeichert.</p>`,
     ) +
     card(
       'Eigene Regeln',
@@ -1310,6 +1547,7 @@ async function load(auto = false) {
     state &&
     (state.cluster.instance !== data.cluster.instance || state.cluster.role !== data.cluster.role)
   ) {
+    insight.close()
     scope = ''
     auto = false
     if (state.cluster.role === 'replica' && data.cluster.role === 'single')
@@ -1347,7 +1585,8 @@ async function load(auto = false) {
     const invite = $('#invitation')
     if (invite && !state.cluster.invites?.some((i) => i.name === invite.dataset.node))
       invite.replaceChildren()
-  } else if (!auto || page === 'dashboard') render()
+  } else if (!auto || (page === 'dashboard' && !$('#scope[open]') && !insight.open && !$('#period:focus')))
+    render()
 }
 async function save(data) {
   const feedback = ['add', 'refresh'].includes(data.action) && $('#listFeedback')
@@ -1571,6 +1810,8 @@ document.addEventListener('submit', async (e) => {
   }
 })
 document.addEventListener('click', async (e) => {
+  const picker = $('#scope[open]')
+  if (picker && !picker.contains(e.target)) picker.open = false
   const btn = e.target.closest('button[data-click]')
   if (btn?.dataset.click !== 'profile') $('#logout').hidden = true
   if (e.target === $('#shade') || e.target.closest('nav a')) {
@@ -1582,6 +1823,20 @@ document.addEventListener('click', async (e) => {
   btn.disabled = true
   try {
     switch (action) {
+      case 'chooseScope':
+        picker.open = false
+        scope = id
+        try {
+          await load()
+        } catch (e) {
+          scope = ''
+          render()
+          throw e
+        }
+        break
+      case 'inspect':
+        await explore(id, btn.dataset.name, btn.dataset.sort)
+        break
       case 'logNew':
         await records(true)
         break
@@ -1837,15 +2092,6 @@ document.addEventListener('change', (e) => {
       })
       .catch((e) => notify(e.message))
   }
-  if (e.target.id === 'scope') {
-    scope = e.target.value
-    e.target.disabled = true
-    load().catch((e) => {
-      notify(e.message)
-      scope = ''
-      render()
-    })
-  }
   if (e.target.id === 'period') {
     period = Number(e.target.value)
     render()
@@ -1866,6 +2112,10 @@ document.addEventListener('input', (e) => {
 })
 document.addEventListener('keydown', (e) => {
   if (!state) return
+  if (e.key === 'Escape' && $('#scope[open]')) {
+    $('#scope').open = false
+    $('#scope summary').focus()
+  }
   if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
     e.preventDefault()
     $('#find').focus()
@@ -1880,6 +2130,7 @@ document.addEventListener('keydown', (e) => {
   }
 })
 window.addEventListener('hashchange', () => {
+  insight.close()
   if (scope && (!location.hash || location.hash === '#dashboard')) load().catch((e) => notify(e.message))
   else render()
   scrollTo(0, 0)

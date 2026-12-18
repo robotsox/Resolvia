@@ -81,7 +81,13 @@ export function historyStore(settings, dir, clock = Date.now) {
         if (!row) continue
         for (const kind of categories) {
           if (!row[kind].size) continue
-          bucket(key, kind).save({ key, kind, values: [...row[kind]] })
+          bucket(key, kind).save({
+            key,
+            kind, // Older versions read the first two fields as a Map entry.
+            values: Array.from(row[kind], ([label, value]) =>
+              Array.isArray(value) ? [label, ...value] : [label, value],
+            ),
+          })
           if (!saved.has(key)) saved.set(key, new Set())
           saved.get(key).add(kind)
         }
@@ -100,7 +106,7 @@ export function historyStore(settings, dir, clock = Date.now) {
   function loadRank(key, kind) {
     const row = bucket(key, kind).load()
     if (row?.key !== key || row.kind !== kind || row.values.length > 1000) throw Error()
-    return new Map(row.values)
+    return new Map(row.values.map(([label, ...values]) => [label, values.length === 1 ? values[0] : values]))
   }
   if (file) {
     try {
@@ -203,7 +209,8 @@ export function historyStore(settings, dir, clock = Date.now) {
         for (const kind of categories) {
           if (key < limit[kind] || key > limit.now) continue
           const values = rankings.get(key)?.[kind] ?? (saved.get(key)?.has(kind) ? loadRank(key, kind) : [])
-          for (const [name, n] of values) counts[kind].set(name, (counts[kind].get(name) || 0) + n)
+          for (const [name, n] of values)
+            counts[kind].set(name, (counts[kind].get(name) || 0) + (Array.isArray(n) ? n[0] : n))
         }
       }
       return categories.map((kind) => topRows(counts[kind], 5, kind === 'clients'))

@@ -1,7 +1,7 @@
 import { upstreamPool } from './upstream-pool.mjs'
 import { queryLog } from './query-log.mjs'
 import { historyStore, interval } from './history.mjs'
-import { clientKey, topRows } from './statistics.mjs'
+import { clientKey, topRows, mergeDetails } from './statistics.mjs'
 import { forward } from './upstream.mjs'
 import { parseQuery, localReply, status, domain } from './wire.mjs'
 
@@ -10,13 +10,29 @@ export function resolver(settings, exchange = forward, now = () => performance.n
   const { history, minutes, rankings } = stats
   const queries = queryLog(settings, dir)
   const cache = new Map()
-  function top(category, cutoff, max) {
+  function top(category, cutoff, max, details) {
     const totals = new Map()
     for (const [time, groups] of rankings) {
       if (time < cutoff) continue
-      for (const [label, n] of groups[category]) totals.set(label, (totals.get(label) ?? 0) + n)
+      for (const [label, n] of groups[category])
+        totals.set(label, (totals.get(label) ?? 0) + (Array.isArray(n) ? n[0] : n))
     }
-    return topRows(totals, max, category === 'clients')
+    const clients = category === 'clients'
+    const rows = topRows(totals, max, clients)
+    if (details)
+      details.push(
+        rows.map(([label, , alias]) => {
+          const key = clients ? clientKey(label, alias) : label
+          const summary = [0, 0, 0, 0, 0, 0]
+          for (const [time, groups] of rankings) {
+            if (time < cutoff) continue
+            const value = groups[category].get(key)
+            if (Array.isArray(value)) mergeDetails(summary, value, 1)
+          }
+          return summary
+        }),
+      )
+    return rows
   }
   const currentRevision = () => settings.cacheRevision ?? settings.revision
   const limit = () => (settings.value.cache === false ? 0 : (settings.value.cacheLimit ?? 2048))
@@ -94,7 +110,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     active = 0
   const { timings, benchmark, request, closePool } = upstreamPool(settings, exchange)
   const pending = new Map()
-  function snapshot(max = 5, logLimit = 1000) {
+  function snapshot(max = 5, logLimit = 1000, detailed = false) {
     prune()
     const { totals, daily, storageError } = stats.summary()
     const now = Math.floor(Date.now() / interval)
@@ -116,11 +132,15 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       time: (minute - 59 + i) * 60000,
       total: minutes.get(minute - 59 + i) ?? 0,
     }))
-    const leaders = ['clients', 'upstreams', 'domains'].map((category) => top(category, now - 95, max))
+    const details = detailed ? [] : undefined
+    const leaders = ['clients', 'upstreams', 'domains'].map((category) =>
+      top(category, now - 95, max, details),
+    )
     return {
       series,
       perMinute,
       leaders,
+      ...(details && { details }),
       shared: totals.shared,
       daily,
       storageError: storageError || queries.failed,
@@ -133,7 +153,18 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     const groups = stats.record(event, eligible)
     if (groups) {
       function increment(group, label) {
-        if (group.has(label) || group.size < 1000) group.set(label, (group.get(label) ?? 0) + 1)
+        const value = group.get(label)
+        if (value === undefined && group.size >= 1000) return
+        // Keep legacy totals separate from samples with complete measurements.
+        const row = Array.isArray(value) ? value : [value ?? 0, 0, 0, 0, 0, 0, 0]
+        row[0]++
+        row[1]++
+        if (event.kind === 'blocked') row[2]++
+        if (event.kind === 'cached') row[3]++
+        if (event.kind === 'errors') row[4]++
+        row[5] += Math.round(event.ms * 10)
+        row[6] = event.time
+        if (row !== value) group.set(label, row)
       }
       increment(groups.clients, clientKey(event.client, event.publicName))
       increment(groups.domains, event.domain)

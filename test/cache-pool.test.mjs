@@ -164,3 +164,22 @@ test(
     }
   },
 )
+
+test('Latenzvergleich begrenzt das Fenster und lässt fehlgeschlagene Messungen aus', async () => {
+  let failed = false
+  const pool = upstreamPool({ value: { upstreams: [servers[0]] } }, async (s, p, q) =>
+    response(p, q, failed ? 2 : 0),
+  )
+  assert.equal(pool.timings()[0].samples, 0)
+  for (let i = 0; i < 55; i++) await pool.benchmark()
+  const [before] = pool.timings()
+  assert.equal(before.samples, 50)
+  assert(before.median >= 0 && before.p95 >= before.median)
+  failed = true
+  await pool.benchmark()
+  const [after] = pool.timings()
+  assert(after.retryAt)
+  assert.equal(after.p95, before.p95)
+  assert.equal(after.median, before.median)
+  pool.closePool()
+})

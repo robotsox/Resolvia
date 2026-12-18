@@ -10,6 +10,11 @@ export function topRows(counts, limit, clients) {
   if (!clients) return rows
   return rows.map(([key, n]) => (key[0] === '1' ? [key.slice(1), n, true] : [key.slice(1), n]))
 }
+// Ranked samples: measured, blocked, cache hits, errors, elapsed tenths of ms, last activity.
+export function mergeDetails(target, source, offset = 0) {
+  for (let i = 0; i < 5; i++) target[i] += source[i + offset]
+  target[5] = Math.max(target[5], source[5 + offset])
+}
 function check(value) {
   if (!value) throw Error('Ungültiger Statistikbericht')
 }
@@ -33,8 +38,23 @@ function buckets(values, length, step, keys) {
   })
 }
 // Whitelist fields in both directions. Never transfer logs, access keys or upstream paths.
-export function report(data, aggregate = false) {
+export function report(data, aggregate = false, detailed = false) {
   check(data.leaders.length === 3)
+  const limit = aggregate && !detailed ? 5 : maxRanks
+  if (data.details) check(data.details.length === 3)
+  const details =
+    data.details &&
+    list(data.details, 3, (rows, i) => {
+      check(rows.length === data.leaders[i].length)
+      return list(rows, limit, (values, j) => {
+        check(
+          values.length === 6 &&
+            values[0] <= data.leaders[i][j][1] &&
+            values[1] + values[2] + values[3] <= values[0],
+        )
+        return list(values, 6, number)
+      })
+    })
   return {
     series: buckets(data.series, 96, 900000, fields),
     perMinute: buckets(data.perMinute, 60, 60000, ['total']),
@@ -46,8 +66,9 @@ export function report(data, aggregate = false) {
     cacheSize: number(data.cacheSize),
     cacheLimit: number(data.cacheLimit),
     truncated: !!data.truncated,
+    ...(details && { details }),
     leaders: list(data.leaders, 3, (rows, i) =>
-      list(rows, aggregate ? 5 : maxRanks, (pair) => {
+      list(rows, limit, (pair) => {
         check(Array.isArray(pair) && typeof pair[0] === 'string' && pair[0].length <= 256)
         const row = [pair[0], number(pair[1])]
         if (i === 0 && pair[2] === true) row.push(true)
@@ -55,6 +76,13 @@ export function report(data, aggregate = false) {
       }),
     ),
     upstreamTimings: list(data.upstreamTimings, aggregate ? 404 : 4, (m) => {
+      if (m.samples != null)
+        check(
+          Number.isInteger(m.samples) &&
+            m.samples >= 0 &&
+            m.samples <= 50 &&
+            (!m.samples || m.median <= m.p95),
+        )
       const url = new URL(m.server)
       check(
         ['h3:', 'https:', 'tls:', 'udp:', 'tcp:', 'quic:'].includes(url.protocol) && url.host.length <= 256,
@@ -64,13 +92,15 @@ export function report(data, aggregate = false) {
         checked: !!m.checked,
         retryAt: !!m.retryAt,
         ms: number(m.ms ?? 0),
+        ...(m.samples && { samples: number(m.samples), median: number(m.median), p95: number(m.p95) }),
         result: String(m.result ?? '').slice(0, 40),
         ...(aggregate ? { node: name(m.node) } : {}),
       }
     }),
   }
 }
-function combine(rows, template) {
+function combine(rows, template, detailed) {
+  const metrics = [new Map(), new Map(), new Map()]
   const result = {
     leaders: [],
     shared: 0,
@@ -103,27 +133,44 @@ function combine(rows, template) {
       for (const key of fields) row[key] = (row[key] ?? 0) + day[key]
     }
     data.leaders.forEach((group, i) => {
-      for (const [label, n, publicName] of group) {
+      for (const [j, [label, n, publicName]] of group.entries()) {
         const key = i === 0 ? clientKey(label, publicName) : label
         counts[i].set(key, (counts[i].get(key) || 0) + n)
+        const extra = data.details?.[i]?.[j]
+        if (detailed && extra) {
+          if (!metrics[i].has(key)) metrics[i].set(key, [0, 0, 0, 0, 0, 0])
+          mergeDetails(metrics[i].get(key), extra)
+        }
       }
     })
   }
   result.daily = [...days.values()].sort((a, b) => b.time - a.time).slice(0, 91)
-  result.leaders = counts.map((m, i) => topRows(m, 5, i === 0))
+  result.leaders = counts.map((m, i) => topRows(m, detailed ? maxRanks : 5, i === 0))
+  if (detailed) {
+    result.truncated ||= counts.some((m) => m.size > maxRanks)
+    result.details = result.leaders.map((group, i) =>
+      group.map(
+        ([label, , alias]) => metrics[i].get(i === 0 ? clientKey(label, alias) : label) ?? [0, 0, 0, 0, 0, 0],
+      ),
+    )
+  }
   return result
 }
 export function statistics(cluster, dns, config, now = Date.now) {
   const peers = new Map()
   let remote = [],
     busy = false
-  function local() {
-    const data = dns.snapshot(maxRanks + 1)
+  function local(detailed = true) {
+    const data = dns.snapshot(maxRanks + 1, 0, detailed)
     data.cacheLimit = config.value.cache === false ? 0 : config.value.cacheLimit
     data.truncated = data.leaders.some(
       (rows) => rows.length > maxRanks || rows.some(([key]) => key.length > 256),
     )
-    data.leaders = data.leaders.map((rows) => rows.filter(([key]) => key.length <= 256).slice(0, maxRanks))
+    data.leaders = data.leaders.map((rows, i) => {
+      if (data.details)
+        data.details[i] = data.details[i].filter((_, j) => rows[j][0].length <= 256).slice(0, maxRanks)
+      return rows.filter(([key]) => key.length <= 256).slice(0, maxRanks)
+    })
     return report(data)
   }
   function hosts() {
@@ -135,12 +182,12 @@ export function statistics(cluster, dns, config, now = Date.now) {
   function forget(node) {
     peers.delete(node)
   }
-  function primary(view) {
+  function primary(view, detailed) {
     const all = hosts(),
       time = now()
     for (const [key, item] of peers) if (!all.includes(key) || time - item.seen > 90000) forget(key)
     if (!view) return { hosts: all }
-    const data = local(),
+    const data = local(detailed === true),
       rows = [],
       missing = []
     if (view !== '*') check(all.includes(view))
@@ -159,18 +206,18 @@ export function statistics(cluster, dns, config, now = Date.now) {
         total: data.series.reduce((a, b) => a + b.total, 0),
         cacheSize: data.cacheSize,
       })),
-      data: rows.length ? combine(rows, data) : null,
+      data: rows.length ? combine(rows, data, detailed) : null,
     }
   }
-  function receive(node, input, view) {
+  function receive(node, input, view, detailed = false) {
     const all = hosts()
     check(node !== all[0] && all.includes(node))
     peers.set(node, { seen: now(), data: report(input) })
-    return primary(view)
+    return primary(view, detailed)
   }
-  async function exchange(view) {
+  async function exchange(view, detailed) {
     const exchangeStats = cluster.stats
-    const result = await exchangeStats(local(), view)
+    const result = await exchangeStats(local(), view, detailed)
     check(cluster.stats === exchangeStats)
     remote = list(result.hosts, 101, name)
     if (!view) return
@@ -182,7 +229,7 @@ export function statistics(cluster, dns, config, now = Date.now) {
         total: number(r.total),
         cacheSize: number(r.cacheSize),
       })),
-      data: result.data ? report(result.data, true) : null,
+      data: result.data ? report(result.data, true, detailed) : null,
     }
   }
   async function publish() {
@@ -196,11 +243,11 @@ export function statistics(cluster, dns, config, now = Date.now) {
       busy = false
     }
   }
-  async function view(scope) {
+  async function view(scope, detailed = false) {
     if (!scope) return
     try {
       if (scope !== '*') name(scope)
-      return cluster.stats ? await exchange(scope) : primary(scope)
+      return cluster.stats ? await exchange(scope, detailed) : primary(scope, detailed)
     } catch {
       return { error: true }
     }

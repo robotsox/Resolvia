@@ -137,7 +137,15 @@ export function web({
         if (!canReport()) return error(429, 'Zu viele Anfragen')
         const data = await read(req, 1024 * 1024)
         if (!authorized()) return error(403, 'Kein Zugriff')
-        return send(200, stats.receive(node, JSON.parse(data), url.searchParams.get('view')))
+        return send(
+          200,
+          stats.receive(
+            node,
+            JSON.parse(data),
+            url.searchParams.get('view'),
+            url.searchParams.get('details') === '1',
+          ),
+        )
       }
       if (
         path === '/cluster/v1/settings' &&
@@ -323,6 +331,20 @@ export function web({
         const rows = await dns.dayRanks(Number(url.searchParams.get('day')))
         if (!authenticated() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
         return send(200, rows)
+      }
+      if (path === '/api/rankings' && req.method === 'GET') {
+        const membership = cluster.identity
+        const scope = url.searchParams.get('view')
+        const view = scope ? await stats?.view(scope, true) : null
+        if (!authenticated() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
+        const data = scope ? view?.data : dns.snapshot(501, 0, true)
+        if (!data) return error(503, 'Kein aktueller Bericht verfügbar.')
+        return send(200, {
+          leaders: data.leaders.map((rows) => rows.slice(0, 500)),
+          details: data.details?.map((rows) => rows.slice(0, 500)),
+          missing: view?.missing,
+          truncated: data.truncated || data.leaders.some((rows) => rows.length > 500),
+        })
       }
       if (path === '/api/state' && req.method === 'GET')
         return send(200, {

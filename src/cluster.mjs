@@ -187,10 +187,11 @@ export function cluster(env, settings, dns, download = httpsData, options = {}) 
       busy = false
     }
   }
-  async function stats(json, view) {
+  async function stats(json, view, detailed) {
     const target = new URL('/cluster/v1/stats', url)
     target.searchParams.set('node', name)
     if (view) target.searchParams.set('view', view)
+    if (detailed) target.searchParams.set('details', '1')
     const { data } = await download(target, {
       token,
       json,
