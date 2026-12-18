@@ -137,25 +137,28 @@ export function web({
         const protocol = req.httpVersionMajor === 3 ? 'DoH3' : 'DoH'
         const mode = protocols?.mode(protocol) ?? 'private'
         if (mode === 'off') return error(404, 'DNS-Protokoll ausgeschaltet')
-        const anonymous =
-          mode === 'public' && path === '/dns-query' && req.headers.authorization === undefined
-        const key =
-          path === '/dns-query' ? req.headers.authorization?.match(/^Bearer (.+)$/i)?.[1] : path.slice(11)
-        let client = 'Standardzugang'
-        const signedProbe = key?.startsWith('probe.')
+        const basePath = path === '/dns-query'
+        const key = basePath ? req.headers.authorization?.match(/^Bearer (.+)$/i)?.[1] : path.slice(11)
+        const signedProbe = key?.startsWith('probe.') && (basePath || mode !== 'public')
+        // Only a verified key can label a device. Arbitrary URL suffixes share the
+        // anonymous address and rate budget, and never become client names.
+        let client
+        if (!signedProbe && key) {
+          if (cluster.managedReplica) client = cluster.authenticateDoh(key)
+          else if (equal(key, token)) client = 'Standardzugang'
+          else {
+            const id = key.split('.', 1)[0]
+            const device = settings.value.devices.find((d) => d.id === id)
+            if (device && equal(key, deviceKey(device.id))) client = device.name
+          }
+        }
+        const anonymous = !signedProbe && !client
         if (anonymous) {
+          if (mode !== 'public' || req.headers.authorization !== undefined) return error(403, 'Kein Zugriff')
           const peer = req.socket?.remoteAddress || 'Proxy'
           if (!protocols.admit(peer)) return error(429, 'Zu viele Anfragen')
           client = 'Öffentlich · ' + peer
-        } else if (!signedProbe && cluster.managedReplica) {
-          client = cluster.authenticateDoh(key)
-          if (!client) return error(403, 'Kein Zugriff')
-        } else if (!signedProbe && !equal(key, token)) {
-          const device = settings.value.devices.find((d) => d.id === key?.split('.')[0])
-          if (!device || !equal(key, deviceKey(device.id))) return error(403, 'Kein Zugriff')
-          client = device.name
-        }
-        if (!anonymous && !canQuery()) return error(429, 'Zu viele Anfragen')
+        } else if (!canQuery()) return error(429, 'Zu viele Anfragen')
         let packet
         if (req.method === 'POST') {
           if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== media)

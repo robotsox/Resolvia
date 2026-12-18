@@ -351,7 +351,7 @@ function protocolSettings() {
   return card(
     'Protokolle und Zugriff',
     `<p>Änderungen gelten sofort für diesen Host. Öffentlicher Zugriff erlaubt DNS-Anfragen ohne Schlüssel aus allen erreichbaren Netzen. Schalte UDP nur zusammen mit TCP öffentlich.</p>
-    ${[modes.DoH, modes.DoH3].includes('public') ? `<div class="toolbar"><input id="publicUrl" aria-label="Öffentliche DoH-Adresse" readonly value="${url}">${button('publicCopy', 'Kopieren', 'copy')}</div>` : ''}
+    ${[modes.DoH, modes.DoH3].includes('public') ? `<div class="toolbar"><input id="publicUrl" aria-label="Öffentliche DoH-Adresse" readonly value="${url}">${button('publicCopy', 'Kopieren', 'copy')}</div><p>Auch Unterpfade wie /dns-query/test und /dns-query/test/handy sind öffentlich. Nur gültige Geräteschlüssel werden einem Gerät zugeordnet.</p>` : ''}
     <form class="manage" id="protocolForm"><div class="modes">${rows}</div>
     <p>Clientnetze · ${esc(networks)}<br>Öffentlich gelten 60 Anfragen pro Sekunde je Gegenstelle und 300 je Host. Hinter Pangolin teilen sich Geräte das Proxy-Limit. Der Proxy steuert externes HTTP/3.</p>
     ${confirmation()}<button type="submit" class="primary">Zugriff speichern</button><p class="danger" role="alert"></p></form>`,

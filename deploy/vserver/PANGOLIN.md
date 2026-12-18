@@ -25,7 +25,7 @@ docker compose ps
 
 ## Zugriff ab 0.4.0
 
-Am festen Host `https://dns-01.tl-systems.eu` anmelden. Unter **Passkeys** einmal pro Admin-Host einen Passkey einrichten. Pangolins eigene Anmeldung bleibt separat. Keine Ausnahme für `api/passkey` einrichten. Für DNS ohne Token unter **Geräte verbinden** den Eintrag **DoH · HTTPS** auf **Öffentlich** stellen und bestätigen. Auf jedem Knoten wiederholen. Als Geräteadresse `https://dns.tl-systems.eu/dns-query` verwenden. Der DoH-Schalter gilt für alle auf diesen Prozess geleiteten Namen. Das externe HTTP/3 steuert Pangolin.
+Am festen Host `https://dns-01.tl-systems.eu` anmelden. Unter **Passkeys** einmal pro Admin-Host einen Passkey einrichten. Pangolins eigene Anmeldung bleibt separat. Keine Ausnahme für `api/passkey` einrichten. Für DNS ohne Token unter **Geräte verbinden** den Eintrag **DoH · HTTPS** auf **Öffentlich** stellen und bestätigen. Auf jedem Knoten wiederholen. Als Geräteadresse `https://dns.tl-systems.eu/dns-query` oder einen Unterpfad wie `https://dns.tl-systems.eu/dns-query/test/handy` verwenden. Auch verschachtelte Pfade unverändert durchreichen. Ein normaler Browseraufruf ohne DNS-Paket ergibt HTTP 400. Der DoH-Schalter gilt für alle auf diesen Prozess geleiteten Namen. Das externe HTTP/3 steuert Pangolin.
 
 ## Funktion prüfen
 

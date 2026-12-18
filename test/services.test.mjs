@@ -289,6 +289,15 @@ test('DNS over QUIC und DoH über HTTP/3 mit Zertifikatsprüfung', { timeout: 15
   const modes = { ...protocols.state().modes, DoH: 'off', DoH3: 'public' }
   await protocols.update({ modes, confirmed: true })
   assert.equal((await h3Query()).code, 3)
+  assert.equal(
+    (
+      await forward('h3://localhost:' + h3port + '/dns-query/test/handy', packet, parseQuery(packet), {
+        allowPrivate: true,
+        ca,
+      })
+    ).code,
+    3,
+  )
   await protocols.update({ modes: { ...modes, DoH3: 'off' } })
   await assert.rejects(h3Query())
 })

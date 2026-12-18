@@ -111,7 +111,7 @@ test('Passkey mit ES256, Origin, Benutzerprüfung, Sitzungsbindung, Ablauf, Wied
   restored.remove(id64)
   assert.equal(passkeys(dir, origin).state().keys.length, 0)
 })
-test('Öffentliches DoH nur nach Bestätigung, falsche Schlüssel gesperrt, Admin bleibt geschützt', async (t) => {
+test('Öffentliches DoH mit beliebigen Unterpfaden, private Zugänge und Admin bleiben geschützt', async (t) => {
   const dir = folder(t),
     cfg = settings(dir),
     dns = resolver(cfg)
@@ -121,7 +121,17 @@ test('Öffentliches DoH nur nach Bestätigung, falsche Schlüssel gesperrt, Admi
   const cluster = { state: () => ({ name: 'one', role: 'single' }) }
   const token = 'x'.repeat(43)
   const server = createServer(
-    web({ settings: cfg, dns, cluster, origin, password, token, protocols, passkeys: passkeys(dir, origin) }),
+    web({
+      settings: cfg,
+      dns,
+      cluster,
+      services: {},
+      origin,
+      password,
+      token,
+      protocols,
+      passkeys: passkeys(dir, origin),
+    }),
   )
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -136,6 +146,7 @@ test('Öffentliches DoH nur nach Bestätigung, falsche Schlüssel gesperrt, Admi
       body: JSON.stringify(input),
     })
   assert.equal((await get()).status, 403)
+  assert.equal((await get('/dns-query/test')).status, 403)
   const input = { password, modes: { ...protocols.state().modes, DoH: 'public' } }
   assert.equal((await post('passkey/confirm', { digest: '1'.repeat(64) })).status, 401)
   assert.equal((await post('protocols', input)).status, 401)
@@ -155,12 +166,47 @@ test('Öffentliches DoH nur nach Bestätigung, falsche Schlüssel gesperrt, Admi
       .status,
     200,
   )
-  assert.equal((await get('/dns-query/wrong')).status, 403)
+  for (const path of [
+    '/dns-query/',
+    '/dns-query/test',
+    '/dns-query/test/phone',
+    '/dns-query/probe.test',
+    '/dns-query/test/a%20b',
+  ]) {
+    const response = await get(path)
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('content-type'), media)
+    assert.equal(Buffer.from(await response.arrayBuffer()).readUInt16BE(2) & 15, 3)
+    assert.match(dns.snapshot().log[0].client, /^Öffentlich · 127\.0\.0\.1$/)
+    assert.equal(
+      (await fetch(base + path, { method: 'POST', headers: { 'content-type': media }, body: packet })).status,
+      200,
+    )
+  }
+  assert.equal((await get('/dns-query-test')).status, 404)
+  assert.equal((await fetch(base + '/dns-query/test')).status, 400)
+  assert.equal(
+    (await fetch(base + '/dns-query', { headers: { authorization: 'Bearer invalid' } })).status,
+    403,
+  )
+  await cfg.update({ action: 'device', name: 'Mobile' })
+  const endpoint = await (await post('endpoint', { id: cfg.value.devices[0].id }, session)).json()
+  const devicePath = new URL(endpoint.url).pathname
+  assert.equal((await get(devicePath)).status, 200)
+  assert.equal(dns.snapshot().log[0].client, 'Mobile')
+  await cfg.update({ action: 'revoke', id: cfg.value.devices[0].id })
+  assert.equal((await get(devicePath)).status, 200)
+  assert.match(dns.snapshot().log[0].client, /^Öffentlich/)
+  cluster.managedReplica = true
+  cluster.authenticateDoh = () => null
+  assert.equal((await get('/dns-query/test/phone')).status, 200)
+  cluster.managedReplica = false
   assert.equal((await get('/dns-query/' + token)).status, 200)
   assert.equal((await post('protocols', input)).status, 401)
   input.modes.DoH = 'off'
   assert.equal((await post('protocols', input, session)).status, 200)
   assert.equal((await get('/dns-query/' + token)).status, 404)
+  assert.equal((await get('/dns-query/test')).status, 404)
   assert.equal((await post('login', { password })).status, 200)
 })
 test('UDP und TCP im Betrieb neu binden, öffentliche Limits und Rückfall auf TCP', async (t) => {
