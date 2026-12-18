@@ -21,7 +21,16 @@ docker compose ps
 ```
 
 4. In Pangolin je eine HTTP-Ressource für `dns-01.tl-systems.eu` und `dns.tl-systems.eu` mit externem HTTPS einrichten. Als Site auf demselben Host die lokale Site oder den mit dem Docker-Netz verbundenen Connector wählen. Intern das Ziel `http://resolvia:3300` verwenden. Jede Domain muss auf den Proxy zeigen. Den Pfad unverändert weiterleiten und den Authorization-Header erhalten. Bei einem Proxy auf einem anderen Host den dortigen Netzwerkzugriff über einen passenden Connector einrichten.
-5. Die Pangolin-Anmeldung für das Dashboard beibehalten. Unter **Rules** nur für die Pfadmuster `dns-query` und `dns-query/*` **Bypass Auth** einrichten. Resolvia prüft standardmäßig den DoH-Schlüssel. Keine Ausnahmen für `api/*` einrichten. Geräte-URLs enthalten Schlüssel, daher sensible Pfade aus den Proxy-Logs ausnehmen.
+5. Die Pangolin-Anmeldung für das Dashboard beibehalten. Unter **Rules** für die benötigten DoH-Pfade jeweils **Bypass Auth** einrichten. Die [Pangolin-Regeln](https://docs.pangolin.net/manage/access-control/rules) prüfen jedes Pfadsegment einzeln.
+
+| Beispiel | Pfadmuster in Pangolin |
+| --- | --- |
+| `/dns-query` | `dns-query` |
+| `/dns-query/test` | `dns-query/*` |
+| `/dns-query/test/handy` | `dns-query/*/*` |
+| `/dns-query/test/handy/buero` | `dns-query/*/*/*` |
+
+Für jede weitere benötigte Tiefe eine eigene Regel mit einem zusätzlichen `/*` anlegen. Resolvia selbst akzeptiert im öffentlichen Modus auch tiefere Unterpfade. Keine Ausnahmen für das Dashboard oder die Verwaltungs-API einrichten. Geräte-URLs enthalten Schlüssel, daher sensible Pfade aus den Proxy-Logs ausnehmen.
 
 ## Zugriff ab 0.4.0
 
@@ -36,7 +45,10 @@ curl -i https://dns.tl-systems.eu/dns-query
 Im Standardmodus ist ohne Schlüssel HTTP 403 mit der JSON-Meldung „Kein Zugriff“ von Resolvia zu erwarten. Eine Weiterleitung zur Pangolin-Anmeldung bedeutet, dass die Ausnahme fehlt. Ein 502 deutet auf ein Problem mit dem Ziel oder Netzwerk hin. Bei öffentlichem DoH ergibt der Aufruf ohne DNS-Frage HTTP 400. Eine echte A-Abfrage sollte HTTP 200 und application/dns-message liefern.
 
 ```sh
-curl -sS -o /dev/null -w '%{http_code} %{content_type}\n' 'https://dns.tl-systems.eu/dns-query?dns=AAABAAABAAAAAAAAB2V4YW1wbGUDb3JnAAABAAE'
+for path in dns-query dns-query/test dns-query/test/handy; do
+  curl -sS -o /dev/null -w "$path %{http_code} %{content_type}\n" \
+    "https://dns.tl-systems.eu/$path?dns=AAABAAABAAAAAAAAB2V4YW1wbGUDb3JnAAABAAE"
+done
 ```
 
 ## Cluster und Protokolle
