@@ -600,16 +600,44 @@ const durations = {
   domainHours: 'Domains',
   queryHours: 'Einzelne DNS-Abfragen',
 }
+const retentionPresets = [1, 2, 3, 6, 12, 24, 48, 72, 168, 336, 504, 720, 1440, 2160]
+function durationLabel(hours) {
+  if (hours === 1) return '1 Stunde'
+  if (hours === 24) return '1 Tag (24 Stunden)'
+  if (hours === 168) return '1 Woche (7 Tage)'
+  if (hours % 168 === 0) return hours / 168 + ' Wochen (' + hours / 24 + ' Tage)'
+  if (hours % 24 === 0) return hours / 24 + ' Tage'
+  return hours + ' Stunden'
+}
+function retentionSelect(key, title, values, format) {
+  const current = state.config[key] ?? (key === 'queryLimit' ? 250 : 24)
+  // Older versions accepted any whole number. Keep those values on unrelated edits.
+  const options = [...new Set([...values, current])].sort((a, b) => a - b)
+  return `<label>${title}<select name="${key}" required>${options
+    .map(
+      (n) =>
+        `<option value="${esc(n)}" ${n === current ? 'selected' : ''}>${esc(format(n))}${values.includes(n) ? '' : ' · bisheriger Wert'}</option>`,
+    )
+    .join('')}</select></label>`
+}
+function effectiveRetention(config) {
+  return durationLabel(Math.min(config.queryHours ?? 24, config.clientHours ?? 24, config.domainHours ?? 24))
+}
 function retention() {
   const fields = Object.entries(durations)
-    .map(
-      ([key, title]) =>
-        `<label>${title}<input type="number" min="1" max="2160" required name="${key}" value="${state.config[key] ?? 24}"></label>`,
-    )
+    .map(([key, title]) => retentionSelect(key, title, retentionPresets, durationLabel))
     .join('')
   return card(
     'Aufbewahrung der Statistiken',
-    `<p>Jeweils 1 bis 2160 Stunden (90 Tage). Für einzelne Abfragen gilt höchstens die kürzere Frist für Clients und Domains. Kürzere Fristen löschen ältere Daten beim Speichern. Im Cluster übernehmen die Replikate die Änderung beim Abgleich.</p><form id="retention" class="manage">${fields}<label>Abfragen pro Seite<input type="number" name="queryLimit" required min="1" max="1000" value="${state.config.queryLimit ?? 250}"></label><p>1 bis 1000 Einträge. Die Seitengröße beeinflusst die Speicherung nicht.</p><p class="danger" role="alert"></p>${readonly() ? '' : confirmation() + '<button type="submit" class="primary">Speichern</button>'}</form>`,
+    `<p>Beim Verkürzen einer Frist werden ältere Einträge nach dem Speichern gelöscht. Replikate übernehmen die Fristen beim nächsten Abgleich.</p>
+    <form id="retention" class="manage">
+      <div class="retention-fields">${fields}</div>
+      <div class="notice">Einzelabfragen bleiben höchstens <strong id="effectiveDuration" aria-live="polite">${effectiveRetention(state.config)}</strong> gespeichert. Es gilt die kürzeste Frist für Abfragen, Clients und Domains.</div>
+      ${retentionSelect('queryLimit', 'Abfragen pro Seite', [10, 25, 50, 100, 250, 500, 1000], num)}
+      <small>Die Anzahl pro Seite beeinflusst die Speicherung nicht.</small>
+      <p class="danger" role="alert"></p>
+      ${readonly() ? '' : confirmation() + '<button type="submit" class="primary">Speichern</button>'}
+    </form>`,
   )
 }
 function logs() {
@@ -1774,6 +1802,9 @@ document.addEventListener(
   true,
 )
 document.addEventListener('change', (e) => {
+  if (e.target.form?.id === 'retention' && Object.hasOwn(durations, e.target.name)) {
+    $('#effectiveDuration').textContent = effectiveRetention(Object.fromEntries(new FormData(e.target.form)))
+  }
   if (e.target.name === 'verifyWith') {
     const input = e.target.form.elements.password
     input.value = ''

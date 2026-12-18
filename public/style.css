@@ -1087,6 +1087,19 @@ form.manage:not(#auth) {
   max-width: 580px;
   margin-bottom: 0;
 }
+.retention-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr));
+  gap: 16px;
+}
+.retention-fields label,
+#retention select {
+  min-width: 0;
+}
+#retention .notice {
+  margin: 0;
+  line-height: 1.55;
+}
 .manage button {
   justify-self: start;
 }
