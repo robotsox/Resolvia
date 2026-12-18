@@ -1,5 +1,5 @@
 import { relationBroker } from './relations.mjs'
-const fields = ['total', 'blocked', 'cached', 'eligible', 'errors', 'ms']
+const fields = ['total', 'blocked', 'cached', 'eligible', 'errors', 'ms', 'rewritten']
 const maxRanks = 500
 // Separate user-chosen aliases from authenticated names even when the text matches.
 // Only public aliases add a third field to the existing [label, count] wire format.
@@ -35,7 +35,9 @@ function buckets(values, length, step, keys) {
   check(values.length === length)
   return list(values, length, (v, i) => {
     check(v.time % step === 0 && (!i || v.time === values[i - 1].time + step))
-    return Object.fromEntries(['time', ...keys].map((k) => [k, number(v[k])]))
+    return Object.fromEntries(
+      ['time', ...keys].map((k) => [k, number(k === 'rewritten' ? (v[k] ?? 0) : v[k])]),
+    )
   })
 }
 // Whitelist fields in both directions. Never transfer logs, access keys or upstream paths.
@@ -61,7 +63,9 @@ export function report(data, aggregate = false, detailed = false) {
     perMinute: buckets(data.perMinute, 60, 60000, ['total']),
     daily: list(data.daily ?? [], 91, (day) => {
       check(day.time % 86400000 === 0)
-      return Object.fromEntries(['time', ...fields].map((k) => [k, number(day[k])]))
+      return Object.fromEntries(
+        ['time', ...fields].map((k) => [k, number(k === 'rewritten' ? (day[k] ?? 0) : day[k])]),
+      )
     }),
     shared: number(data.shared),
     cacheSize: number(data.cacheSize),

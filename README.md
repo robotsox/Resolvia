@@ -78,6 +78,24 @@ Mitglieder können zusammengefasste Zeitreihen, Cache-Zähler, Upstream-Messunge
 
 **Alle ansehen** öffnet die durchsuchbare Rangliste für Clients, Domains oder Upstreams. Ein Klick auf einen Client öffnet die abgefragten Domains. Bei einer Domain zeigt Resolvia die zugehörigen Clients. Über **Zurück** bleiben Suchtext, Sortierung und Seite erhalten. Die Diagramme zeigen bei Mausbewegung oder Antippen ihre Werte mit Legende. Mit Tab und Pfeiltasten lassen sich Messpunkte per Tastatur auswählen. Ab 0.4.8 enthalten die Berichte auch aggregierte Sperren, Cache-Treffer, Fehler, Antwortzeiten und die letzte Aktivität pro Ranglisteneintrag. Pro Kategorie stehen bis zu 500 Einträge aus höchstens 24 Stunden zur Verfügung. Kürzere Aufbewahrungszeiten gelten weiterhin. Bei älteren Berichten oder gemischten Versionen können Detailwerte fehlen. Der Aufruf zeigt eine Momentaufnahme. Zum Aktualisieren die Ansicht erneut öffnen.
 
+### DNS-Umschreibungen ab 0.5.1
+
+Unter **DNS-Umschreibungen → Neue Regel** den Namen, Typ, Ziel und die TTL in Sekunden eintragen. Änderungen mit Passwort oder Passkey bestätigen. Über **Bearbeiten** kann eine Regel auch pausiert werden. Im Cluster zuerst alle Knoten aktualisieren und die Regeln anschließend am Master anlegen. Die Antworten gelten für sämtliche Clients einschließlich öffentlicher Zugänge. Interne Adressen sind dadurch auch dort abfragbar.
+
+| Domain | Typ | Ziel | TTL |
+| --- | --- | --- | --- |
+| `nas.home.arpa` | A | `10.42.42.20` | 300 |
+| `nas.home.arpa` | AAAA | `fdcc:ad94:bacf:61a3::20` | 300 |
+| `files.home.arpa` | CNAME | `nas.home.arpa` | 300 |
+| `*.lab.home.arpa` | A | `10.42.42.40` | 60 |
+
+- Die Filterprüfung erfolgt zuerst. Bei einer Sperre die Ausnahme unter **Blocklisten** prüfen. Danach gilt der exakte Name vor dem längsten passenden Wildcard-Suffix. Ein Platzhalter erfasst auch tiefere Subdomains, der Basisname bleibt unberührt.
+- Pro Name und Adresstyp sind bis zu 16 Ziele mit einheitlicher TTL möglich. Bei einem lokalen Adressnamen ohne Eintrag für den abgefragten Typ antwortet Resolvia mit NOERROR und leerem Antwortbereich. So bleibt der Name lokal.
+- Ein aktiver CNAME steht alleine. Bei A und AAAA verfolgt Resolvia das Ziel lokal oder über den regulären Resolver. Die Filter gelten auch für Aliasziele. Für andere Typen wird der CNAME selbst geliefert. Schleifen und lokale Ketten über 12 Aliase werden abgelehnt.
+- Die TTL reicht von 0 bis 86400 Sekunden. Clients können alte Antworten bis zum Ablauf ihrer TTL verwenden. Mit **DNS testen** direkt am Knoten prüfen. Das Abfrageprotokoll bietet den Filter **Umgeschrieben**. Die Regeln ändern keine Einträge bei Hetzner.
+
+**Blockiergründe** stehen unter der Domain im Abfrageprotokoll und in den letzten Abfragen auf dem Dashboard. Auch **DNS testen** zeigt die Namen aller aktiven Listen, die den geprüften Namen oder eine übergeordnete Domain sperren. Manuelle Sperrregeln werden gesondert ausgewiesen. Löst ein DNS-Alias die Sperre aus, erscheint der erste gesperrte Alias mit seinen Treffern. Im Protokoll kannst du nach Listennamen und Alias suchen. Der gespeicherte Grund bleibt nach Änderungen an den Listen erhalten. Für ältere Abfragen ohne diese Angaben wird kein Grund nachträglich ermittelt.
+
 **Verknüpfungen ab 0.4.9** beruhen auf noch gespeicherten Einzelabfragen. Dashboard und Cluster zeigen bis zu 24 Stunden, das lokale Abfrageprotokoll den verfügbaren Zeitraum und die Tagesranglisten den gewählten UTC-Tag. Die kürzeste Frist für Clients, Domains und Abfragen begrenzt die Daten. Gleichnamige öffentliche DoH-Namen und registrierte Geräte bleiben getrennt. Lokal sind bis zu 20.000 Zuordnungen sichtbar, in der Clusteransicht bis zu 500 je Knoten und insgesamt. Für vollständige Ergebnisse alle Knoten aktualisieren.
 
 Für eine Clusterabfrage sendet der Hauptserver den ausgewählten Namen an die beteiligten Knoten. Diese liefern gruppierte Zähler, aufsummierte Antwortzeit und letzten Zeitpunkt zurück. Damit können angemeldete Administratoren auf vertrauenswürdigen Clusterknoten erkennen, welche Namen und Domains zusammengehören. Die erste Auswertung wartet bis zu 25 Sekunden auf Berichte. Für Folgeabfragen prüfen die beteiligten Replikate 30 Sekunden lang alle zwei Sekunden, ob weitere Abfragen vorliegen. Fehlende Berichte werden angezeigt.

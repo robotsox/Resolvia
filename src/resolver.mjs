@@ -3,8 +3,9 @@ import { upstreamPool } from './upstream-pool.mjs'
 import { queryLog } from './query-log.mjs'
 import { historyStore, interval } from './history.mjs'
 import { clientKey, topRows, mergeDetails } from './statistics.mjs'
+import { rewriteReply } from './rewrites.mjs'
 import { forward } from './upstream.mjs'
-import { parseQuery, localReply, status, domain } from './wire.mjs'
+import { parseQuery, makeQuery, localReply, status, domain } from './wire.mjs'
 
 export function resolver(settings, exchange = forward, now = () => performance.now(), dir) {
   const stats = historyStore(settings, dir)
@@ -46,7 +47,8 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     if (next !== upstreams) cache.clear()
     else
       for (const [key, item] of cache)
-        if (settings.blocked(item.name) || item.aliases.some(settings.blocked)) cache.delete(key)
+        if (settings.rewrite(item.name) || settings.blocked(item.name) || item.aliases.some(settings.blocked))
+          cache.delete(key)
     upstreams = next
     revision = currentRevision()
     prune()
@@ -137,6 +139,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         total: 0,
         blocked: 0,
         cached: 0,
+        rewritten: 0,
         eligible: 0,
         errors: 0,
         ms: 0,
@@ -188,13 +191,13 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       queries.add(event)
     }
   }
-  async function answer(packet, protocol, client = 'Admin-Test', publicName = false) {
+  async function answer(packet, protocol, client = 'Admin-Test', publicName = false, internal = false) {
     const q = parseQuery(packet)
     const start = performance.now()
     reconcile()
     const version = currentRevision(),
       epoch = generation
-    const finish = (data, kind, code, source = '', addresses = []) => {
+    const finish = (data, kind, code, source = '', addresses = [], block, rewrite) => {
       const event = {
         time: Date.now(),
         domain: q.name || '.',
@@ -203,17 +206,36 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         client,
         ...(publicName ? { publicName: true } : {}),
         kind,
+        ...(block && { block }),
+        ...(rewrite && { rewrite: { ...rewrite, addresses: addresses.slice(0, 16) } }),
         source,
         status: status(code),
         ms: Math.round((performance.now() - start) * 10) / 10,
       }
-      record(event, q.cacheable && limit() > 0 && kind !== 'blocked')
+      if (!internal) record(event, q.cacheable && limit() > 0 && kind !== 'blocked' && kind !== 'rewritten')
       if (protocol === 'UDP' && data.length > q.limit) data = localReply(packet, q, code & 15, true)
       return { data, event, addresses }
     }
-    const block = () => finish(localReply(packet, q, 3), 'blocked', 3)
+    const block = (reason) => finish(localReply(packet, q, 3), 'blocked', 3, '', [], reason)
     const fail = () => finish(localReply(packet, q, 2), 'errors', 2)
-    if (settings.blocked(q.name)) return block()
+    const direct = settings.blockReason(q.name)
+    if (direct) return block(direct)
+    const rewrite = settings.rewrite(q.name)
+    if (rewrite) {
+      // The local chain is resolved by rewriteReply. Only its final external
+      // address lookup uses the normal cache, concurrency limits and upstreams.
+      if (internal) return fail()
+      try {
+        const result = await rewriteReply(packet, q, rewrite, settings, (name) =>
+          answer(makeQuery(name, q.type), 'Alias', client, publicName, true),
+        )
+        if (version !== currentRevision()) return fail()
+        if (result.block) return block(result.block)
+        return finish(result.data, 'rewritten', result.code, '', result.addresses, undefined, result.rewrite)
+      } catch {
+        return fail()
+      }
+    }
     const key = q.cacheable ? packet.subarray(2).toString('base64') : null
     const hit = cache.get(key)
     if (hit) {
@@ -245,9 +267,17 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     }
     try {
       const result = await job.work
+      if (version !== currentRevision() && settings.rewrite(q.name))
+        return answer(packet, protocol, client, publicName, internal)
       if (!result) return fail()
       const { source, reply } = result
-      if (settings.blocked(q.name) || reply.aliases.some(settings.blocked)) return block()
+      // Filtering may have changed while waiting for the upstream.
+      const updated = settings.blockReason(q.name)
+      if (updated) return block(updated)
+      for (const alias of reply.aliases) {
+        const reason = settings.blockReason(alias)
+        if (reason) return block({ ...reason, alias })
+      }
       const hostname = new URL(source).hostname
       if (
         !reuse &&

@@ -7,6 +7,7 @@ const esc = (value) =>
 const paths = {
   dashboard: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
   log: 'M5 3h14v18H5z M9 8h6 M9 12h6 M9 16h4',
+  rewrites: 'M4 6h16M16 2l4 4-4 4M20 18H4M8 14l-4 4 4 4',
   filters: 'M12 2l9 4v5c0 5-4 9-9 11-5-2-9-6-9-11V6z M9 12l2 2 4-5',
   upstreams:
     'M5 3h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2V5q0-2 2-2z M5 14h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2v-3q0-2 2-2z M7 6.5h1 M7 17.5h1',
@@ -41,6 +42,7 @@ const pages = {
   log: 'Abfrageprotokoll',
   retention: 'Aufbewahrung',
   filters: 'Blocklisten',
+  rewrites: 'DNS-Umschreibungen',
   upstreams: 'Upstream-Server',
   clients: 'Geräte verbinden',
   cache: 'DNS-Cache',
@@ -49,17 +51,24 @@ const pages = {
   updates: 'Updates',
   passkeys: 'Passkeys',
 }
+const sections = { dashboard: 'Übersicht', filters: 'Konfiguration', cluster: 'System' }
 $('nav').innerHTML = Object.entries(pages)
   .map(
-    ([id, title], i) =>
-      `${['Übersicht', '', '', 'Konfiguration', '', '', '', 'System'][i] ? `<small>${['Übersicht', '', '', 'Konfiguration', '', '', '', 'System'][i]}</small>` : ''}<a href="#${id}">${icon(id)}<span>${title}</span></a>`,
+    ([id, title]) =>
+      `${sections[id] ? `<small>${sections[id]}</small>` : ''}<a href="#${id}">${icon(id)}<span>${title}</span></a>`,
   )
   .join('')
 const num = (n) => n.toLocaleString('de-AT', { maximumFractionDigits: 1 })
 const date = (t) => new Date(t).toLocaleString('de-AT', { dateStyle: 'short', timeStyle: 'short' })
 const clock = (t) => new Date(t).toLocaleTimeString('de-AT', { hour: '2-digit', minute: '2-digit' })
 const roles = { primary: 'Hauptserver', replica: 'Replikat', single: 'Einzelserver' }
-const kinds = { forward: 'Weitergeleitet', blocked: 'Blockiert', cached: 'Cache', errors: 'Fehler' }
+const kinds = {
+  forward: 'Weitergeleitet',
+  blocked: 'Blockiert',
+  cached: 'Cache',
+  errors: 'Fehler',
+  rewritten: 'Umgeschrieben',
+}
 const badge = (text, color = '') => `<span class="badge ${color}">${esc(text)}</span>`
 const button = (action, label, symbol = '', style = '', id = '') =>
   `<button data-click="${action}" data-id="${esc(id)}" class="${style}">${symbol ? icon(symbol) : ''}${label}</button>`
@@ -480,6 +489,7 @@ async function explore(id, search = '', initialSort, relation) {
       total: 'Anfragen',
       ...(!minutes && {
         forward: 'Weitergeleitet',
+        rewritten: 'Umgeschrieben',
         blocked: 'Blockiert',
         cached: 'Cache',
         rate: 'Trefferquote',
@@ -490,7 +500,7 @@ async function explore(id, search = '', initialSort, relation) {
     rows = (minutes ? data.perMinute : data.series.slice(-period))
       .map((r) => ({
         ...r,
-        forward: r.total - r.blocked - r.cached - r.errors,
+        forward: r.total - r.blocked - r.cached - r.errors - (r.rewritten ?? 0),
         rate: r.eligible ? (r.cached * 100) / r.eligible : null,
         avg: r.total ? r.ms / r.total : null,
       }))
@@ -928,13 +938,14 @@ function dashboard() {
 }
 function dashboardBody(state, detail) {
   const series = state.series.slice(-period)
-  const sum = (key) => series.reduce((a, b) => a + b[key], 0)
+  const sum = (key) => series.reduce((a, b) => a + (b[key] ?? 0), 0)
   const total = sum('total'),
     blocked = sum('blocked'),
     cached = sum('cached'),
-    errors = sum('errors')
-  const values = [total - blocked - cached - errors, blocked, cached, errors]
-  const colors = ['#465fff', '#fb795b', '#12b76a', '#fdb022']
+    errors = sum('errors'),
+    rewritten = sum('rewritten')
+  const values = [total - blocked - cached - errors - rewritten, blocked, cached, errors, rewritten]
+  const colors = ['#465fff', '#fb795b', '#12b76a', '#fdb022', '#875bf7']
   let offset = 0
   const ring = values
     .map((n, i) => {
@@ -958,7 +969,7 @@ function dashboardBody(state, detail) {
       `<div class="ring" ${plotAttr} aria-label="Antwortverteilung" ${tipAttr(
         num(total) + ' Anfragen · ' + period / 4 + ' Std.',
         Object.values(kinds).map((text, i) => [
-          ['blue', 'red', 'green', 'yellow'][i],
+          ['blue', 'red', 'green', 'yellow', 'violet'][i],
           text,
           num(values[i]) + (total ? ' · ' + num((values[i] * 100) / total) + ' %' : ''),
         ]),
@@ -988,10 +999,33 @@ function table(rows) {
 }
 const queryTime = new Intl.DateTimeFormat('de-AT', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 const queryDate = new Intl.DateTimeFormat('de-AT', { day: '2-digit', month: '2-digit', year: 'numeric' })
+function blockLabel(event) {
+  const block = event.block
+  if (!block) return 'Blockiergrund nicht erfasst'
+  const parts = []
+  if (block.manual) parts.push('Manuelle Sperrregel')
+  if (block.lists.length) {
+    const label = block.lists.length === 1 ? 'Blockliste' : 'Blocklisten'
+    parts.push(label + ' · ' + block.lists.join(', '))
+  }
+  if (block.alias) parts.push('DNS-Alias · ' + block.alias)
+  return parts.join(' · ')
+}
+function answerLabel(event, addresses = []) {
+  if (event.kind === 'blocked') return blockLabel(event)
+  if (event.rewrite)
+    return (
+      [event.rewrite.name, event.rewrite.target, event.rewrite.addresses?.join(', ')]
+        .filter(Boolean)
+        .join(' → ') +
+      (!event.rewrite.target && !event.rewrite.addresses?.length ? ' · kein Eintrag für ' + event.type : '')
+    )
+  return addresses.join(' · ') || event.source || event.status
+}
 function queryRow(e) {
-  const status = e.status === 'NXDOMAIN' && e.kind !== 'blocked' ? 'NXDOMAIN' : kinds[e.kind]
+  const status = e.status === 'NXDOMAIN' && e.kind === 'forward' ? 'NXDOMAIN' : kinds[e.kind]
   return `<tr>
-    <td class="query-domain">${relationLink('domain', e.domain, false, 'log')}<small>${esc(e.source || e.status)}</small></td>
+    <td class="query-domain">${relationLink('domain', e.domain, false, 'log')}<small>${esc(answerLabel(e))}</small></td>
     <td class="query-client">${icon('clients')}${relationLink('client', e.client, e.publicName, 'log')}${e.publicName ? publicMarker : ''}</td>
     <td class="query-type">${esc(e.type)}<small>${esc(e.protocol)}</small></td>
     <td class="query-status">${badge(status, e.kind)}<small>${num(e.ms)} ms</small></td>
@@ -1079,7 +1113,7 @@ function logs() {
   return (
     card(
       'DNS-Abfragen',
-      `<div class="toolbar"><input id="search" placeholder="Domain oder Client suchen" maxlength="255" value="${esc(query)}"><select id="filter"><option value="">Alle Status</option>${Object.entries(
+      `<div class="toolbar"><input id="search" placeholder="Domain, Client oder Liste" maxlength="255" value="${esc(query)}"><select id="filter"><option value="">Alle Status</option>${Object.entries(
         kinds,
       )
         .map(([key, label]) => `<option value="${key}" ${filter === key ? 'selected' : ''}>${label}</option>`)
@@ -1138,6 +1172,64 @@ function subscription(l) {
     ${l.error ? `<p class="danger">${esc(l.error)}</p>` : ''}
     <div class="row"><form class="interval" data-id="${esc(l.id)}">${intervalField(l.refreshHours)}${readonly() ? '' : '<button>Speichern</button>'}</form>
     ${toolbar}</div></div></details>`
+}
+const rewriteTypes = { A: 'IPv4', AAAA: 'IPv6', CNAME: 'Alias' }
+const rewriteExamples = { A: '10.42.42.53', AAAA: 'fdcc:ad94:bacf:61a3::2', CNAME: 'server.home.arpa' }
+function rewriteEditor(rule = {}, removing = false) {
+  const title = removing ? 'Regel löschen' : rule.id ? 'Regel bearbeiten' : 'Neue Regel'
+  const fields = removing
+    ? `<p>Die Regel für <b>${esc(rule.name)}</b> (${esc(rule.type)} → ${esc(rule.value)}) löschen? Clients können die bisherige Antwort bis zum Ende der TTL behalten.</p>`
+    : `<div class="rewrite-fields">
+      <label>Domain<input name="name" required placeholder="nas.home.arpa" value="${esc(rule.name ?? '')}"></label>
+      <label>Typ<select name="type">${Object.entries(rewriteTypes)
+        .map(([k, v]) => `<option value="${k}" ${rule.type === k ? 'selected' : ''}>${k} · ${v}</option>`)
+        .join('')}</select></label>
+      <label>Ziel<input name="value" required placeholder="${rewriteExamples[rule.type ?? 'A']}" value="${esc(rule.value ?? '')}"></label>
+      <label>TTL (Sekunden)<input type="number" required name="ttl" min="0" max="86400" value="${rule.ttl ?? 300}"></label>
+    </div>
+    <label class="accept"><input type="checkbox" name="enabled" ${rule.enabled === false ? '' : 'checked'}>Regel aktiv</label>
+    <p class="notice">Die Regel gilt für alle Clients${state.cluster.managed ? ' im Cluster' : ''}. Auch öffentliche DNS-Zugänge liefern die hier eingetragenen Ziele aus.</p>`
+  return card(
+    title,
+    `<form id="rewriteForm" class="manage" autocomplete="off" data-id="${esc(rule.id ?? '')}" data-action="${removing ? 'removeRewrite' : 'rewrite'}">
+    ${fields}<div class="rewrite-auth">${confirmation()}</div>
+    <div class="toolbar"><button type="submit" class="${removing ? 'danger' : 'primary'}">${removing ? 'Regel löschen' : 'Regel speichern'}</button>
+    <button type="button" data-click="closeRewrite">Abbrechen</button></div><p role="alert" class="danger"></p>
+  </form>`,
+  )
+}
+function rewriteRows(term = '') {
+  const rows = state.config.rewrites.filter((r) =>
+    [r.name, r.value, r.type].some((v) => v.toLowerCase().includes(term.trim().toLowerCase())),
+  )
+  return (
+    rows
+      .map(
+        (r) => `<div class="rewrite-row">
+    <div><h3>${esc(r.name)}</h3><small>${esc(r.type)} · TTL ${num(r.ttl)} s</small></div>
+    <div class="rewrite-value">${icon('arrow')}<bdi>${esc(r.value)}</bdi></div>
+    ${badge(r.enabled ? 'Aktiv' : 'Pausiert', r.enabled ? 'forward' : '')}
+    ${readonly() ? '' : `<div class="toolbar">${button('editRewrite', 'Bearbeiten', '', '', r.id)}${button('deleteRewrite', 'Löschen', '', 'danger', r.id)}</div>`}</div>`,
+      )
+      .join('') || empty(term ? 'Keine passenden Regeln.' : 'Noch keine DNS-Umschreibungen eingerichtet.')
+  )
+}
+function rewrites() {
+  const rules = state.config.rewrites
+  return (
+    `<div id="rewriteEditor" ${readonly() || rules.length ? 'hidden' : ''}>${readonly() || rules.length ? '' : rewriteEditor()}</div>` +
+    card(
+      'Lokale DNS-Regeln',
+      `<p>Exakte Namen haben Vorrang. <b>*.home.arpa</b> gilt für alle Subdomains, der Name <b>home.arpa</b> selbst bleibt unverändert. Blocklisten und manuelle Sperren werden zuerst geprüft.</p>
+    <div class="row"><input type="search" id="rewriteSearch" aria-label="Regeln durchsuchen" placeholder="Domain, Typ oder Ziel suchen">${badge(rules.filter((r) => r.enabled).length + ' von ' + rules.length + ' aktiv', 'cached')}</div>
+    <div id="rewriteRows">${rewriteRows()}</div>`,
+      readonly() ? '' : button('addRewrite', 'Neue Regel', 'plus', 'primary'),
+    ) +
+    card(
+      'Auflösung',
+      '<p>Lege für IPv4 und IPv6 je eine Regel an. Fehlt bei einem lokalen Namen der angefragte Eintrag, bleibt die Antwort leer. Ein CNAME darf nur allein stehen. Bei A- und AAAA-Abfragen wird sein Ziel lokal oder über die eingestellten Upstreams aufgelöst.</p>',
+    )
+  )
 }
 function filters() {
   const { lists, deny, allow } = state.config
@@ -1811,13 +1903,13 @@ function render() {
   const c = state.cluster
   $('#node').innerHTML =
     `<div class="led"></div><div><h3>${esc(c.name)}</h3><p>${roles[c.role]} · ${esc(state.updates?.version ?? 'Online')}</p></div>`
-  const locked = readonly() && ['filters', 'log', 'retention', 'upstreams'].includes(page)
+  const locked = readonly() && ['filters', 'rewrites', 'log', 'retention', 'upstreams'].includes(page)
   $('#content').innerHTML =
     `<div class="row heading"><h1>${pages[page]}</h1>${button('test', 'DNS testen', 'pulse', 'primary')}</div>
   <div id="updateNotice" class="toolbar notice" role="status" hidden></div>
   ${state.storageError ? '<p class="notice">Statistiken konnten nicht geladen oder gespeichert werden. Bitte das Datenvolume prüfen.</p>' : ''}
   ${locked ? '<p class="notice">Dieses Replikat übernimmt seine Einstellungen vom Hauptserver.</p>' : ''}
-  ${{ dashboard, log: logs, retention, filters, upstreams, clients, cache, cluster, failover, updates, passkeys }[page]()}`
+  ${{ dashboard, log: logs, retention, filters, rewrites, upstreams, clients, cache, cluster, failover, updates, passkeys }[page]()}`
   updateNotice()
   if (page === 'log') void records(true)
   if (page === 'cache') void showCache()
@@ -1852,7 +1944,7 @@ async function load(auto = false) {
   if (
     auto &&
     data.cluster.role === 'replica' &&
-    ['clients', 'filters', 'upstreams', 'failover', 'cache', 'log', 'retention'].includes(page)
+    ['clients', 'filters', 'rewrites', 'upstreams', 'failover', 'cache', 'log', 'retention'].includes(page)
   ) {
     const shared = (s) => JSON.stringify([s.config, s.protocols, s.failover, s.services.dohOrigin])
     if (shared(state) !== shared(data)) auto = false
@@ -1960,7 +2052,18 @@ document.addEventListener('submit', async (e) => {
   const submit = form.querySelector('button[type="submit"]') ?? form.querySelector('button')
   submit.disabled = true
   try {
-    if (form.classList.contains('interval')) {
+    if (form.id === 'rewriteForm') {
+      form.querySelector('[role=alert]').textContent = ''
+      const action = form.dataset.action
+      await securedApi('settings', {
+        action,
+        ...(form.dataset.id && { id: form.dataset.id }),
+        ...data,
+        ...(action === 'rewrite' && { ttl: Number(data.ttl), enabled: data.enabled === 'on' }),
+      })
+      await load()
+      notify(action === 'rewrite' ? 'DNS-Umschreibung gespeichert' : 'DNS-Umschreibung gelöscht')
+    } else if (form.classList.contains('interval')) {
       await save({ action: 'listInterval', id: form.dataset.id, refreshHours: Number(data.refreshHours) })
     } else if (form.id === 'add') {
       await save({ action: 'add', ...data, refreshHours: Number(data.refreshHours) })
@@ -2052,7 +2155,7 @@ document.addEventListener('submit', async (e) => {
       $('#result').textContent = 'Abfrage läuft …'
       const { event, addresses, query } = await api('test', data)
       $('#result').innerHTML =
-        `<p>Intern · ${badge(kinds[event.kind], event.kind)} ${esc(event.status)} · ${num(event.ms)} ms</p><p>${esc(addresses.join(' · ') || event.source)}</p>`
+        `<p>Intern · ${badge(kinds[event.kind], event.kind)} ${esc(event.status)} · ${num(event.ms)} ms</p><p>${esc(answerLabel(event, addresses))}</p>`
       if (data.client) {
         const target = document.createElement('p')
         $('#result').append(target)
@@ -2127,6 +2230,22 @@ document.addEventListener('click', async (e) => {
   btn.disabled = true
   try {
     switch (action) {
+      case 'addRewrite':
+      case 'editRewrite':
+      case 'deleteRewrite': {
+        const panel = $('#rewriteEditor')
+        const rule = state.config.rewrites.find((r) => r.id === id)
+        if (id && !rule) return notify('Regel nicht mehr vorhanden. Bitte neu laden.')
+        panel.innerHTML = rewriteEditor(rule, action === 'deleteRewrite')
+        panel.hidden = false
+        panel.scrollIntoView({ block: 'center' })
+        panel.querySelector('input:enabled,select:enabled')?.focus({ preventScroll: true })
+        break
+      }
+      case 'closeRewrite':
+        $('#rewriteEditor').replaceChildren()
+        $('#rewriteEditor').hidden = true
+        break
       case 'chooseScope':
         picker.open = false
         scope = id
@@ -2371,6 +2490,8 @@ document.addEventListener('change', (e) => {
     input.closest('label').hidden = input.disabled
     if (!input.disabled) input.focus()
   }
+  if (e.target.form?.id === 'rewriteForm' && e.target.name === 'type')
+    e.target.form.elements.value.placeholder = rewriteExamples[e.target.value]
   if (e.target.name === 'strategy') $('#strategyInfo').textContent = strategies[e.target.value][1]
   const row = e.target.closest('.upstream-row')
   if (row && e.target.name === 'scheme') {
@@ -2406,6 +2527,7 @@ document.addEventListener('change', (e) => {
   }
 })
 document.addEventListener('input', (e) => {
+  if (e.target.id === 'rewriteSearch') $('#rewriteRows').innerHTML = rewriteRows(e.target.value)
   if (e.target.name === 'target') displayTimes()
   if (e.target.id === 'search') {
     query = e.target.value

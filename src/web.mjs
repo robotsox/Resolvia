@@ -508,7 +508,7 @@ export function web({
         })
       } else if (path === '/api/test') {
         const { name, type } = await json()
-        const query = makeQuery(name, type === 'AAAA' ? 28 : 1)
+        const query = makeQuery(name, type === 'AAAA' ? 28 : type === 'CNAME' ? 5 : 1)
         const { event, addresses } = await dns.answer(query, 'Test')
         return send(200, { event, addresses, query: query.toString('base64url') })
       } else if (path === '/api/settings') {
@@ -518,7 +518,7 @@ export function web({
         else if (data.action === 'clearCache') dns.clearCache()
         else {
           if (cluster.sync || cluster.joining) return error(403, 'Einstellungen am Hauptserver ändern')
-          if (data.action === 'retention') await confirmAction(data)
+          if (['retention', 'rewrite', 'removeRewrite'].includes(data.action)) await confirmAction(data)
           if (cluster.sync || cluster.joining) return error(403, 'Einstellungen am Master ändern')
           if (cluster.ha) await cluster.change('settings', data)
           else await settings.update(data)

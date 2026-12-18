@@ -5,7 +5,18 @@ import { storage } from './storage.mjs'
 import { topRows } from './statistics.mjs'
 
 export const interval = 900000
-const fields = ['total', 'blocked', 'cached', 'eligible', 'errors', 'ms', 'shared', 'misses', 'evictions']
+const fields = [
+  'total',
+  'blocked',
+  'cached',
+  'eligible',
+  'errors',
+  'ms',
+  'shared',
+  'misses',
+  'evictions',
+  'rewritten',
+]
 const categories = ['clients', 'upstreams', 'domains']
 const empty = () => Object.fromEntries(fields.map((key) => [key, 0]))
 const groups = () => ({ clients: new Map(), upstreams: new Map(), domains: new Map() })
@@ -120,7 +131,7 @@ export function historyStore(settings, dir, clock = Date.now) {
       }
       if (data?.version === 1) {
         for (const [key, ...values] of data.history)
-          history.set(key, Object.fromEntries(fields.map((field, i) => [field, values[i]])))
+          history.set(key, Object.fromEntries(fields.map((field, i) => [field, values[i] ?? 0])))
         for (const [key, value] of data.minutes) minutes.set(key, value)
       }
       for (const name of readdirSync(folder)) {

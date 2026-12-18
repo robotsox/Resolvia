@@ -57,6 +57,7 @@ export function cacheStore(dir, cache, settings, now, limit, clock = Date.now) {
           if (
             !reply.ttl ||
             elapsed >= reply.ttl * 1000 ||
+            settings.rewrite(q.name) ||
             settings.blocked(q.name) ||
             reply.aliases.some(settings.blocked)
           )

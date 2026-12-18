@@ -1,3 +1,4 @@
+import { changeRewrite, compileRewrites } from './rewrites.mjs'
 import { strategies } from './upstream-pool.mjs'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync, existsSync } from 'node:fs'
@@ -9,6 +10,7 @@ export { parseList }
 const defaults = {
   upstreams: ['https://cloudflare-dns.com/dns-query'],
   devices: [],
+  rewrites: [],
   lists: [],
   deny: [],
   allow: [],
@@ -55,6 +57,8 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     return value
   }
   let config = localConfig(!replica)
+  let policy = compileRewrites(config.rewrites)
+  config.rewrites = policy.rules
   const cache = new Map(),
     sizes = new Map()
   const path = (id) => dir && join(dir, id + '.json')
@@ -64,10 +68,15 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     revision = 0,
     cacheRevision = 0
   function rebuild() {
-    denied = new Set(config.deny)
+    // One bit for manual rules and one per list (at most 16). Resolve names
+    // only for a hit, without scanning large lists or storing arrays per domain.
+    denied = new Map()
     allowed = new Set(config.allow)
-    for (const list of config.lists) {
-      if (list.enabled) for (const entry of cache.get(list.id)) denied.add(entry)
+    for (const entry of config.deny) denied.set(entry, 1)
+    for (const [index, list] of config.lists.entries()) {
+      if (!list.enabled) continue
+      const bit = 2 << index
+      for (const entry of cache.get(list.id)) denied.set(entry, (denied.get(entry) ?? 0) | bit)
     }
     revision++
     cacheRevision++
@@ -77,7 +86,10 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     filtersChanged = ['lists', 'deny', 'allow'].some((key) => Object.hasOwn(changes, key)),
   ) {
     const next = { ...config, ...changes }
+    const rewrites = Object.hasOwn(changes, 'rewrites') ? compileRewrites(changes.rewrites) : policy
+    next.rewrites = rewrites.rules
     store(file, next)
+    policy = rewrites
     config = next
     if (filtersChanged) rebuild()
     else {
@@ -103,7 +115,10 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
       lists.some(([, rows]) => !Array.isArray(rows) || !rows.every((v) => typeof v === 'string'))
     )
       throw Error('Lokale Einstellungen prüfen.')
+    const rewrites = compileRewrites(next.rewrites)
     disconnect()
+    policy = rewrites
+    next.rewrites = rewrites.rules
     config = next
     access = null
     replica = false
@@ -160,9 +175,12 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
       )
         throw Error('Ungültige Blockliste')
     }
+    const rewrites = compileRewrites(next.rewrites)
     if (replicaFile && persist && (beforeApply || installed || !existsSync(replicaFile)))
       store(replicaFile, snapshot)
     if (beforeApply) beforeApply()
+    policy = rewrites
+    next.rewrites = rewrites.rules
     for (const key of retentionKeys) next[key] ??= defaults[key]
     next.queryLimit ??= defaults.queryLimit
     next.cacheLimit ??= defaults.cacheLimit
@@ -231,17 +249,24 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
       busy.delete(id)
     }
   }
-  function blocked(name) {
-    if (!config.filtering) return false
-    let hit = false
+  function matches(name) {
+    if (!config.filtering) return 0
+    let hit = 0
     while (name) {
-      if (allowed.has(name)) return false
-      if (denied.has(name)) hit = true
+      if (allowed.has(name)) return 0
+      hit |= denied.get(name) ?? 0
       const dot = name.indexOf('.')
       if (dot === -1) break
       name = name.slice(dot + 1)
     }
     return hit
+  }
+  function blockReason(name) {
+    const mask = matches(name)
+    if (!mask) return
+    const lists = []
+    for (let i = 0; i < config.lists.length; i++) if (mask & (2 << i)) lists.push(config.lists[i].name)
+    return { lists, manual: !!(mask & 1) }
   }
   async function update({
     action,
@@ -249,6 +274,9 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     url,
     refreshHours,
     name,
+    type,
+    value,
+    ttl,
     upstreams,
     deny,
     allow,
@@ -262,6 +290,10 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     strategy = config.strategy,
   }) {
     switch (action) {
+      case 'rewrite':
+      case 'removeRewrite':
+        save({ rewrites: changeRewrite(config.rewrites, { action, id, name, type, value, ttl, enabled }) })
+        break
       case 'retention':
         if (!validPage(queryLimit)) throw Error('Bitte 1 bis 1000 Abfragen pro Seite wählen.')
         if (![retentionHours, clientHours, domainHours, queryHours].every(validRetention))
@@ -368,7 +400,9 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
       return revision
     },
     allowPrivate,
-    blocked,
+    blocked: (name) => matches(name) !== 0,
+    blockReason,
+    rewrite: (name) => policy.lookup(name),
     update,
     install,
     restoreLocal,

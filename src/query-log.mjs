@@ -42,7 +42,8 @@ export function queryLog(settings, dir, clock = Date.now) {
     const cipher = createDecipheriv('aes-256-gcm', key, data.subarray(0, 12))
     cipher.setAuthTag(data.subarray(-16))
     const packed = Buffer.concat([cipher.update(data.subarray(12, -16)), cipher.final()])
-    return JSON.parse(inflateRawSync(packed, { maxOutputLength: 1048576 }).toString())
+    // A batch can include 128 queries with up to 16 escaped list names and an alias each.
+    return JSON.parse(inflateRawSync(packed, { maxOutputLength: 2 * 1024 * 1024 }).toString())
   }
   function trim() {
     const first = cutoff()
@@ -200,7 +201,7 @@ export function queryLog(settings, dir, clock = Date.now) {
       before < 0 ||
       typeof search !== 'string' ||
       search.length > 255 ||
-      !['', 'cached', 'blocked', 'errors', 'forward'].includes(kind)
+      !['', 'cached', 'blocked', 'errors', 'forward', 'rewritten'].includes(kind)
     )
       throw Error('Ungültiger Suchfilter.')
     if (!settings.value.logging) return { rows: [], next: 0 }
@@ -216,7 +217,15 @@ export function queryLog(settings, dir, clock = Date.now) {
       (!before || event.seq < before) &&
       event.time >= first &&
       (!kind || event.kind === kind) &&
-      (!term || event.domain.toLowerCase().includes(term) || event.client.toLowerCase().includes(term))
+      (!term ||
+        event.domain.toLowerCase().includes(term) ||
+        event.client.toLowerCase().includes(term) ||
+        event.rewrite?.name?.includes(term) ||
+        event.rewrite?.target?.includes(term) ||
+        event.rewrite?.addresses?.some((address) => address.toLowerCase().includes(term)) ||
+        event.block?.lists.some((name) => name.toLowerCase().includes(term)) ||
+        event.block?.alias?.toLowerCase().includes(term) ||
+        (event.block?.manual && 'manuelle sperrregel'.includes(term)))
     if (!db) return { rows: recent.filter(accept).slice(0, size), next: 0 }
     flush()
     if (pending.length) throw Error('Abfrageprotokoll konnte nicht gespeichert werden.')

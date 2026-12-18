@@ -145,3 +145,88 @@ test('Zeitplan pro Liste, manueller Betrieb, Fehlerpause und gespeichertes Inter
   await next.refreshDue(due + 99 * hour)
   assert.equal(calls, 4)
 })
+
+test('Blockiergrund erfasst aktive Listen, übergeordnete Domains und manuelle Regeln beim Treffer', async (t) => {
+  const folder = dir(t)
+  let data = Buffer.from('ads.test\nsub.ads.test')
+  const cfg = settings(folder, false, async () => ({ data }))
+  await cfg.update({ ...add, name: 'Werbung' })
+  data = Buffer.from('sub.ads.test')
+  await cfg.update({ ...add, url: url + '2', name: 'Tracking' })
+  await cfg.update({ action: 'rules', deny: 'a.sub.ads.test', allow: 'safe.sub.ads.test' })
+  const name = 'a.sub.ads.test'
+  const reason = { lists: ['Werbung', 'Tracking'], manual: true }
+  assert.equal(cfg.count, 3)
+  assert.deepEqual(cfg.blockReason(name), reason)
+  assert.equal(cfg.blockReason('child.safe.sub.ads.test'), undefined)
+  const replica = settings(null)
+  replica.install(cfg.exportData())
+  assert.deepEqual(replica.blockReason(name), reason)
+  const dns = resolver(cfg, undefined, undefined, folder)
+  const { event } = await dns.answer(makeQuery(name), 'DoH')
+  assert.deepEqual(event.block, reason)
+  assert.equal(event.source, '')
+  assert.deepEqual(dns.snapshot().leaders[1], [])
+  const [a, b] = cfg.value.lists
+  await cfg.update({ action: 'toggle', id: a.id })
+  assert.deepEqual(cfg.blockReason(name), { lists: ['Tracking'], manual: true })
+  await cfg.update({ action: 'remove', id: a.id })
+  assert.deepEqual(cfg.blockReason(name), { lists: ['Tracking'], manual: true })
+  await cfg.update({ action: 'remove', id: b.id })
+  assert.deepEqual(cfg.blockReason(name), { lists: [], manual: true })
+  await cfg.update({ action: 'filtering', enabled: false })
+  assert.equal(cfg.blockReason(name), undefined)
+  assert.deepEqual(dns.snapshot().log[0].block, reason)
+  dns.closeQueries()
+  const restored = resolver(settings(folder), undefined, undefined, folder)
+  t.after(() => restored.closeQueries())
+  const page = await restored.queryPage({ kind: 'blocked', search: 'WERBUNG' })
+  assert.deepEqual(page.rows[0].block, reason)
+  assert.deepEqual(restored.snapshot().log[0].block, reason)
+})
+
+test('Alle 16 Listen sind unterscheidbar und die Allowlist hat Vorrang', async () => {
+  const cfg = settings(null, false, async () => ({ data: Buffer.from('shared.test') }))
+  const names = Array.from({ length: listLimits.sources }, (_, i) => 'Liste ' + (i + 1))
+  for (const name of names) await cfg.update({ ...add, name, url: url + encodeURIComponent(name) })
+  assert.deepEqual(cfg.blockReason('shared.test'), { lists: names, manual: false })
+  await cfg.update({ action: 'rules', allow: 'shared.test', deny: 'sub.shared.test' })
+  assert.equal(cfg.blockReason('sub.shared.test'), undefined)
+  assert.equal(cfg.blocked('sub.shared.test'), false)
+})
+
+test('DNS-Aliase übernehmen die Trefferliste, reguläre NXDOMAIN-Antworten bleiben ohne Blockiergrund', async () => {
+  const cfg = settings(null, false, async () => ({ data: Buffer.from('blocked.test') }))
+  await cfg.update(add)
+  const dns = resolver(cfg, async (_, packet, q) => ({
+    data: packet,
+    code: 3,
+    aliases: q.name === 'alias.test' ? ['ok.test', 'x.blocked.test'] : [],
+    addresses: [],
+    ttl: 0,
+  }))
+  const alias = await dns.answer(makeQuery('alias.test'), 'TCP')
+  assert.deepEqual(alias.event.block, { lists: ['Test'], manual: false, alias: 'x.blocked.test' })
+  assert.equal(alias.event.domain, 'alias.test')
+  assert.equal((await dns.queryPage({ search: 'x.blocked' })).rows.length, 1)
+  const regular = await dns.answer(makeQuery('missing.test'), 'UDP')
+  assert.equal(regular.event.status, 'NXDOMAIN')
+  assert.equal(regular.event.kind, 'forward')
+  assert(!('block' in regular.event))
+})
+
+test('Listenänderung während einer laufenden Anfrage wird direkt im Testergebnis berücksichtigt', async () => {
+  let data = Buffer.from('initial.test')
+  const cfg = settings(null, false, async () => ({ data }))
+  await cfg.update(add)
+  await cfg.update({ action: 'logging', enabled: false })
+  const dns = resolver(cfg, async (_, packet) => {
+    data = Buffer.from('new.test')
+    await cfg.update({ action: 'refresh', id: cfg.value.lists[0].id })
+    return { data: packet, code: 0, aliases: [], addresses: [], ttl: 0 }
+  })
+  const { event } = await dns.answer(makeQuery('new.test'), 'Test')
+  assert.deepEqual(event.block, { lists: ['Test'], manual: false })
+  assert.equal(cfg.blockReason('initial.test'), undefined)
+  assert.deepEqual(dns.snapshot().log, [])
+})

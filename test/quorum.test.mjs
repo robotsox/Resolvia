@@ -290,14 +290,24 @@ test('Drei Mitglieder, echter verschlüsselter Abgleich, Hetzner-Testanbieter un
   await settle(b.service)
   assert.deepEqual(changes, ['remove_records', 'add_records'])
   await b.c.change('settings', { action: 'cacheLimit', cacheLimit: 512 })
+  await b.c.change('settings', {
+    action: 'rewrite',
+    name: 'nas.home.arpa',
+    type: 'A',
+    value: '10.42.42.53',
+    ttl: 300,
+    enabled: true,
+  })
   await a.service.close()
   const rejoined = await create('a')
   disabled.clear()
   await b.c.tick()
   assert(!rejoined.c.leader)
   assert.equal(rejoined.config.value.cacheLimit, 512)
+  assert.equal(rejoined.config.rewrite('nas.home.arpa')[0].value, '10.42.42.53')
   await c.service.close()
   const reboot = await create('c')
   assert.equal(reboot.config.value.cacheLimit, 512)
+  assert.equal(reboot.config.rewrite('nas.home.arpa')[0].ttl, 300)
   assert.equal(reboot.service.state().mode, 'active')
 })

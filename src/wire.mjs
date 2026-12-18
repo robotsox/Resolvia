@@ -43,7 +43,7 @@ export function makeQuery(value, type = 1) {
   ])
 }
 
-function readName(buf, pos, compressed = true) {
+export function readName(buf, pos, compressed = true) {
   const labels = []
   let end,
     size = 1,
