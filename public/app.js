@@ -111,6 +111,9 @@ document.addEventListener('visibilitychange', () => {
 })
 function login() {
   scope = ''
+  query = filter = ''
+  logSeq++
+  clearTimeout(searchDelay)
   cacheName = ''
   cachePage = 0
   state = null
@@ -531,10 +534,31 @@ function table(rows) {
         ? 'Keine passenden Abfragen.'
         : 'Noch keine Abfragen. Starte einen DNS-Test oder verbinde dein erstes Gerät.',
     )
-  return `<div class="scroll"><table><thead><tr><th>Domain</th><th>Client</th><th>Typ</th><th>Protokoll</th><th>Status</th><th>Dauer</th><th>Zeit</th></tr></thead><tbody>${rows.map((e) => `<tr><td>${esc(e.domain)}<small>${esc(e.source || e.status)}</small></td><td>${esc(e.client)}${e.publicName ? ' ' + publicMarker : ''}</td><td>${e.type}</td><td>${e.protocol}</td><td>${badge(e.status === 'NXDOMAIN' && e.kind !== 'blocked' ? 'NXDOMAIN' : kinds[e.kind], e.kind)}</td><td>${num(e.ms)} ms</td><td>${new Date(e.time).toLocaleTimeString('de-AT')}</td></tr>`).join('')}</tbody></table></div>`
+  return `<div class="scroll"><table><thead><tr><th>Domain</th><th>Client</th><th>Typ</th><th>Protokoll</th><th>Status</th><th>Dauer</th><th>Zeit</th></tr></thead><tbody>${rows.map((e) => `<tr><td>${esc(e.domain)}<small>${esc(e.source || e.status)}</small></td><td>${esc(e.client)}${e.publicName ? ' ' + publicMarker : ''}</td><td>${e.type}</td><td>${e.protocol}</td><td>${badge(e.status === 'NXDOMAIN' && e.kind !== 'blocked' ? 'NXDOMAIN' : kinds[e.kind], e.kind)}</td><td>${num(e.ms)} ms</td><td>${new Date(e.time).toLocaleString('de-AT')}</td></tr>`).join('')}</tbody></table></div>`
 }
-const records = () =>
-  table(state.log.filter((e) => (!filter || e.kind === filter) && e.domain.includes(query.toLowerCase())))
+let logCursors = [0],
+  logSeq = 0,
+  searchDelay
+async function records(reset = false) {
+  if (reset) logCursors = [0]
+  const target = $('#records'),
+    seq = ++logSeq
+  if (!target || !state) return
+  const params = { before: logCursors.at(-1), search: query, kind: filter }
+  try {
+    const { rows, next } = await api('queries', params)
+    if (seq !== logSeq || !target.isConnected) return
+    target.innerHTML =
+      (!rows.length && next
+        ? empty('Keine Treffer in diesem Abschnitt. Mit „Weiter“ ältere Abfragen durchsuchen.')
+        : table(rows)) +
+      `<div class="toolbar logPages"><small>Seite ${logCursors.length} · ${num(rows.length)} Einträge</small>
+      ${logCursors.length > 1 ? button('logNew', 'Neueste') + button('logPrev', 'Zurück') : ''}
+      ${next ? button('logNext', 'Weiter', '', '', next) : ''}</div>`
+  } catch (e) {
+    if (seq === logSeq) target.textContent = e.message
+  }
+}
 function dailyTable(days) {
   if (!days?.length) return ''
   return card(
@@ -547,6 +571,7 @@ const durations = {
   retentionHours: 'Zähler und Upstreams',
   clientHours: 'Clients und IP-Adressen',
   domainHours: 'Domains',
+  queryHours: 'Einzelne DNS-Abfragen',
 }
 function retention() {
   const fields = Object.entries(durations)
@@ -557,23 +582,23 @@ function retention() {
     .join('')
   return card(
     'Aufbewahrung der Statistiken',
-    `<p>Jeweils 1 bis 2160 Stunden (90 Tage). 168 Stunden entsprechen einer Woche. Kürzere Fristen löschen ältere Daten beim Speichern. Im Cluster übernehmen die Replikate die Änderung beim Abgleich.</p><form id="retention" class="manage">${fields}${readonly() ? '' : confirmation() + '<button type="submit" class="primary">Speichern</button>'}</form>`,
+    `<p>Jeweils 1 bis 2160 Stunden (90 Tage). Für einzelne Abfragen gilt höchstens die kürzere Frist für Clients und Domains. Kürzere Fristen löschen ältere Daten beim Speichern. Im Cluster übernehmen die Replikate die Änderung beim Abgleich.</p><form id="retention" class="manage">${fields}<label>Abfragen pro Seite<input type="number" name="queryLimit" required min="1" max="1000" value="${state.config.queryLimit ?? 250}"></label><p>1 bis 1000 Einträge. Die Seitengröße beeinflusst die Speicherung nicht.</p><p class="danger" role="alert"></p>${readonly() ? '' : confirmation() + '<button type="submit" class="primary">Speichern</button>'}</form>`,
   )
 }
 function logs() {
   return (
     card(
-      'Letzte 250 Abfragen',
-      `<div class="toolbar"><input id="search" placeholder="Domain suchen" value="${esc(query)}"><select id="filter"><option value="">Alle Status</option>${Object.entries(
+      'DNS-Abfragen',
+      `<div class="toolbar"><input id="search" placeholder="Domain oder Client suchen" maxlength="255" value="${esc(query)}"><select id="filter"><option value="">Alle Status</option>${Object.entries(
         kinds,
       )
         .map(([key, label]) => `<option value="${key}" ${filter === key ? 'selected' : ''}>${label}</option>`)
-        .join('')}</select></div><div id="records">${records()}</div>`,
+        .join('')}</select></div><div id="records" aria-live="polite">Abfragen werden geladen …</div>`,
       button('clearLog', 'Leeren', 'trash'),
     ) +
     card(
       'Protokollierung',
-      '<p>Beim Deaktivieren werden Protokoll und gespeicherte Ranglisten gelöscht. Die letzten 250 Abfragen bleiben nur im Arbeitsspeicher und verfallen mit der kürzesten Frist.</p>',
+      '<p>Die einzelnen Abfragen werden auf diesem Server verschlüsselt gespeichert. Beim Deaktivieren werden das Protokoll und alle gespeicherten Ranglisten gelöscht.</p>',
       toggle('logging'),
     ) +
     retention() +
@@ -993,22 +1018,26 @@ function cluster() {
     clusterRemoval(c)
   )
 }
+function updateNotice() {
+  const target = $('#updateNotice'),
+    u = state?.updates
+  if (!target) return
+  target.hidden = page === 'updates' || !u?.newer || u.pending
+  target.innerHTML = target.hidden
+    ? ''
+    : `<span>Resolvia ${esc(u.latest)} ist verfügbar.</span><a class="button" href="#updates">${u.docker ? 'Docker-Update' : 'Zum Update'} ${icon('arrow')}</a>`
+}
 function updates() {
   const u = state.updates
   if (!u) return card('Updates', empty('Updates sind hier nicht verfügbar.'))
   const summary = card(
     'Installierte Version',
     `<div class="item"><h3>Resolvia ${esc(u.version)}</h3>${badge(u.docker ? 'Container' : u.hosted ? 'konsoleH' : 'Node.js', 'cached')}</div>
-    ${u.failed ? '<p class="notice danger">Die neue Version konnte nicht starten. Die vorherige Version wurde wieder geladen.</p>' : ''}`,
+    ${u.failed ? '<p class="notice danger">Die neue Version konnte nicht starten. Die vorherige Version wurde wieder geladen.</p>' : ''}
+    <p>Automatische GitHub-Prüfung beim Start und alle sechs Stunden.</p>
+    <p>${u.busy ? 'GitHub wird geprüft …' : u.checked ? 'Letzte Prüfung · ' + date(u.checked) : 'Erste Prüfung steht aus.'}</p>
+    ${u.error ? '<p class="notice danger">' + esc(u.error) + '</p>' : ''}`,
   )
-  if (u.docker)
-    return (
-      summary +
-      card(
-        'Über Docker aktualisieren',
-        '<p>Wähle die neue Image-Version in der Compose-Datei. Lade das Image mit docker compose pull und starte den Dienst mit docker compose up -d neu.</p>',
-      )
-    )
   if (u.pending)
     return (
       summary +
@@ -1019,41 +1048,53 @@ function updates() {
           : 'Der Dienst startet neu. Bitte anschließend erneut anmelden.',
       )
     )
+  if (u.docker)
+    return (
+      summary +
+      card(
+        u.newer ? 'Resolvia ' + esc(u.latest) + ' verfügbar' : 'Über Docker aktualisieren',
+        `<p>Setze das Image in Docker Compose auf <code>robotsox/resolvia:${esc(u.newer ? u.latest : u.version)}</code>. Behalte das Datenvolume und deine .env bei.</p><pre>docker compose pull resolvia
+docker compose up -d --wait resolvia</pre>`,
+      )
+    )
+  const info = u.available
   return (
     summary +
     card(
-      'Update prüfen',
-      `<p>Wähle ein signiertes Resolvia-Paket bis 4 MB.${u.feed ? ' Ohne Datei prüft Resolvia die eingerichtete HTTPS-Quelle.' : ''} Einstellungen und Gerätedaten bleiben erhalten.</p>
-    <form class="manage" id="checkRelease"><label>Updatepaket<input type="file" name="bundle" accept=".resolvia" ${u.feed ? '' : 'required'}></label>
-    <button class="primary" type="submit">Update prüfen</button><p class="danger" role="alert"></p></form>
-    <div id="releasePreview" aria-live="polite"></div>`,
+      info
+        ? 'Resolvia ' + esc(info.version) + ' verfügbar'
+        : u.error
+          ? 'Prüfung nicht abgeschlossen'
+          : u.checked
+            ? 'Resolvia ist aktuell'
+            : 'Updates von GitHub',
+      `<p>Neue Pakete werden im Hintergrund heruntergeladen und auf ihre Signatur geprüft. Erst deine Bestätigung startet die Installation.</p>
+    <form class="manage" id="checkRelease"><button type="submit" class="primary">Jetzt prüfen</button><p class="danger" role="alert"></p></form>
+    <div id="releasePreview" aria-live="polite">${
+      info
+        ? badge('Heruntergeladen · Signatur gültig', 'forward') +
+          '<p class="releaseHash">SHA-256 · ' +
+          esc(info.hash) +
+          '</p><p class="notice">' +
+          (u.hosted
+            ? 'Nach der Installation in konsoleH neu starten.'
+            : 'Der Neustart unterbricht DNS kurzzeitig und beendet diese Sitzung.') +
+          '</p>' +
+          managementForm(
+            'install',
+            `<input type="hidden" name="hash" value="${esc(info.hash)}">`,
+            'Update installieren',
+          )
+        : ''
+    }</div>`,
     )
   )
 }
 async function submitManagement(form, data) {
   const action = form.dataset.manage
   if (form.id === 'checkRelease') {
-    const result = $('#releasePreview')
-    result.replaceChildren()
-    const file = data.bundle
-    if (file.size > 4194304) throw Error('Das Paket darf maximal 4 MB groß sein.')
-    let encoded
-    if (file.name)
-      encoded = await new Promise((resolve, reject) => {
-        const reader = new FileReader()
-        reader.onload = () => resolve(reader.result.split(',')[1])
-        reader.onerror = () => reject(Error('Datei nicht lesbar.'))
-        reader.readAsDataURL(file)
-      })
-    const info = await api('updates', { action: 'check', file: encoded })
-    result.innerHTML =
-      `<div class="item"><h3>Resolvia ${esc(info.version)}</h3>${badge('Signatur gültig', 'forward')}</div><p>SHA-256 · ${esc(info.hash)}</p>
-    <p class="notice">${state.updates.hosted ? 'Bitte nach der Installation in konsoleH neu starten.' : 'Der Neustart unterbricht DNS kurzzeitig und beendet deine Sitzung.'}</p>` +
-      managementForm(
-        'install',
-        `<input type="hidden" name="hash" value="${esc(info.hash)}">`,
-        'Update installieren',
-      )
+    await api('updates', { action: 'check' })
+    await load()
     return
   }
   if (action === 'install') {
@@ -1109,9 +1150,12 @@ function render() {
   const locked = readonly() && ['filters', 'log', 'upstreams'].includes(page)
   $('#content').innerHTML =
     `<div class="row heading"><h1>${pages[page]}</h1>${button('test', 'DNS testen', 'pulse', 'primary')}</div>
+  <div id="updateNotice" class="toolbar notice" role="status" hidden></div>
   ${state.storageError ? '<p class="notice">Statistiken konnten nicht geladen oder gespeichert werden. Bitte das Datenvolume prüfen.</p>' : ''}
   ${locked ? '<p class="notice">Dieses Replikat übernimmt seine Einstellungen vom Hauptserver.</p>' : ''}
   ${{ dashboard, log: logs, filters, upstreams, clients, cache, cluster, failover, updates, passkeys }[page]()}`
+  updateNotice()
+  if (page === 'log') void records(true)
   if (page === 'cache') void showCache()
   if (locked)
     $('#content')
@@ -1138,14 +1182,24 @@ async function load(auto = false) {
     if (state.cluster.role === 'replica' && data.cluster.role === 'single')
       notify('Cluster getrennt. Lokale Einstellungen sind aktiv.')
   }
+  const updateChanged = JSON.stringify(state?.updates) !== JSON.stringify(data.updates)
+  const logChanged =
+    state?.config.logging !== data.config.logging || state?.config.queryLimit !== data.config.queryLimit
   state = data
+  if (auto && updateChanged) updateNotice()
+  if (
+    auto &&
+    ((page === 'updates' && updateChanged && !$('#releasePreview form')) || (page === 'log' && logChanged))
+  )
+    auto = false
   stopAutofill()
   $('#login').hidden = true
   $('#shell').hidden = false
   if (auto && page === 'upstreams') displayTimes()
   else if (auto && page === 'cache' && $('#cacheResults')) await showCache()
-  else if (auto && page === 'log' && $('#records')) $('#records').innerHTML = records()
-  else if (auto && page === 'failover' && $('#failoverStatus'))
+  else if (auto && page === 'log' && $('#records')) {
+    if (logCursors.length === 1 || !state.config.logging) void records(!state.config.logging)
+  } else if (auto && page === 'failover' && $('#failoverStatus'))
     $('#failoverStatus').innerHTML = failoverStatus()
   else if (auto && page === 'cluster' && $('#clusterStatus')) {
     $('#clusterStatus').innerHTML = clusterStatus()
@@ -1189,6 +1243,7 @@ document.addEventListener('submit', async (e) => {
       await securedApi('settings', {
         action: 'retention',
         ...hours,
+        queryLimit: Number(data.queryLimit),
         verifyWith: data.verifyWith,
         password: data.password,
       })
@@ -1324,6 +1379,19 @@ document.addEventListener('click', async (e) => {
   btn.disabled = true
   try {
     switch (action) {
+      case 'logNew':
+        await records(true)
+        break
+      case 'logPrev':
+        if (logCursors.length > 1) logCursors.pop()
+        await records()
+        $('#search')?.scrollIntoView({ block: 'center' })
+        break
+      case 'logNext':
+        logCursors.push(Number(id))
+        await records()
+        $('#search')?.scrollIntoView({ block: 'center' })
+        break
       case 'keyLogin':
         $('#loginError').textContent = ''
         try {
@@ -1488,6 +1556,12 @@ document.addEventListener('click', async (e) => {
         break
       case 'filtering':
       case 'logging':
+        if (
+          action === 'logging' &&
+          state.config.logging &&
+          !confirm('Protokollierung deaktivieren und gespeicherte Abfragen und Ranglisten löschen?')
+        )
+          break
         await save({ action, enabled: !state.config[action] })
         break
       default:
@@ -1570,14 +1644,16 @@ document.addEventListener('change', (e) => {
   }
   if (e.target.id === 'filter') {
     filter = e.target.value
-    $('#records').innerHTML = records()
+    void records(true)
   }
 })
 document.addEventListener('input', (e) => {
   if (e.target.name === 'target') displayTimes()
   if (e.target.id === 'search') {
     query = e.target.value
-    $('#records').innerHTML = records()
+    clearTimeout(searchDelay)
+    ++logSeq
+    searchDelay = setTimeout(() => void records(true), 250)
   }
 })
 document.addEventListener('keydown', (e) => {

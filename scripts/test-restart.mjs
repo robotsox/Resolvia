@@ -46,5 +46,7 @@ assert.equal(
 )
 assert.deepEqual(data.leaders[0], [['Standardzugang', 1]])
 assert.deepEqual(data.leaders[2], [['block.test', 1]])
-assert.equal(data.log.length, process.argv[2] === 'before' ? 1 : 0)
+assert.equal(data.log.length, 1)
+assert.equal(data.log[0].domain, 'block.test')
+assert.equal((await (await call('queries', {})).json()).rows[0].client, 'Standardzugang')
 console.log(process.argv[2], 'restart: statistics and retention verified')

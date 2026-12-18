@@ -15,8 +15,7 @@ const groups = () => ({ clients: new Map(), upstreams: new Map(), domains: new M
 export function historyStore(settings, dir, clock = Date.now) {
   const history = new Map(),
     minutes = new Map(),
-    rankings = new Map(),
-    log = []
+    rankings = new Map()
   const folder = dir && join(dir, 'statistics')
   const file = folder && storage(folder, undefined, 'statistics')
   const bucket = (key, kind) => storage(folder, undefined, kind + '-' + key, 'statistics')
@@ -55,8 +54,6 @@ export function historyStore(settings, dir, clock = Date.now) {
         changed = true
       }
     }
-    const first = Math.max(limit.clients, limit.domains, limit.history)
-    while (log.length && log.at(-1).time < first * interval) log.pop()
     for (const [key, row] of rankings) {
       for (const kind of categories) if (key < limit[kind] || key > limit.now) row[kind].clear()
       if (key < limit.now - 95) {
@@ -216,10 +213,9 @@ export function historyStore(settings, dir, clock = Date.now) {
   }
   function clearNames() {
     generation++
-    log.length = 0
     rankings.clear()
     changed = true
     checkpoint(true)
   }
-  return { history, minutes, rankings, log, record, slot, summary, clearNames, checkpoint, dayRanks }
+  return { history, minutes, rankings, record, slot, summary, clearNames, checkpoint, dayRanks }
 }

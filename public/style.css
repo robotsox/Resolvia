@@ -1311,3 +1311,13 @@ form#protocolForm.manage {
 #archiveRanks .leaders {
   margin-top: 16px;
 }
+.logPages, #releasePreview:not(:empty) {
+  margin-top: 16px;
+}
+.logPages small, #updateNotice span {
+  margin-right: auto;
+}
+.releaseHash, .card pre {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

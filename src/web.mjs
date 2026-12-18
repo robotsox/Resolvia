@@ -300,6 +300,12 @@ export function web({
           return error(400, 'Passkey konnte nicht gespeichert werden. Adresse und Speicher prüfen.')
         }
       }
+      if (path === '/api/queries' && post) {
+        const membership = cluster.identity
+        const rows = await dns.queryPage(await json())
+        if (!authenticated() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
+        return send(200, rows)
+      }
       if (path === '/api/history' && req.method === 'GET') {
         const membership = cluster.identity
         const rows = await dns.dayRanks(Number(url.searchParams.get('day')))
@@ -320,7 +326,7 @@ export function web({
           listLimits: settings.listLimits,
           services,
           uptime: Math.floor(process.uptime()),
-          ...dns.snapshot(),
+          ...dns.snapshot(5, 6),
         })
       if (!post) return error(405, 'POST verwenden')
       if (path === '/api/cluster' || path === '/api/updates') {
@@ -330,10 +336,12 @@ export function web({
         if (!canManage()) return error(429, 'Zu viele Versuche. Bitte eine Minute warten.')
         let input
         try {
-          input = JSON.parse((await read(req, update ? 6 * 1024 * 1024 : 32768)).toString())
+          input = JSON.parse((await read(req, 32768)).toString())
         } catch {
           return error(400, 'Ungültige Eingabe oder Paket zu groß.')
         }
+        if (update && (Object.hasOwn(input ?? {}, 'file') || !['check', 'install'].includes(input?.action)))
+          return error(400, 'Nur Updates von GitHub sind zulässig.')
         if (!update || input?.action !== 'check') await confirmAction(input)
         try {
           if (updates?.state().pending || cluster.joining)

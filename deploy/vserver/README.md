@@ -1,14 +1,14 @@
-# Resolvia 0.4.3 auf einem vServer
+# Resolvia 0.4.4 auf einem vServer
 
-Für Linux auf x86-64 (AMD64), Docker Engine, Docker Compose ab 2.24.4 und OpenSSL. Das Paket verwendet das öffentliche Image `robotsox/resolvia:0.4.3`. Das Image wird direkt geladen. Auf dem Server werden weder Node.js noch ein GitHub-Zugang benötigt.
+Für Linux auf x86-64 (AMD64), Docker Engine, Docker Compose ab 2.24.4 und OpenSSL. Das Paket verwendet das öffentliche Image `robotsox/resolvia:0.4.4`. Das Image wird direkt geladen. Auf dem Server werden weder Node.js noch ein GitHub-Zugang benötigt.
 
-Für das vorhandene Docker-Netzwerk pangolin siehe [Pangolin](PANGOLIN.md). Bei einem Update von 0.2.0, 0.3.0, 0.4.0, 0.4.1 oder 0.4.2 die vorhandene .env und das Volume behalten. Die neuen Compose-Dateien übernehmen, dann docker compose pull und docker compose up -d --wait ausführen.
+Für das vorhandene Docker-Netzwerk pangolin siehe [Pangolin](PANGOLIN.md). Bei einem Update von 0.2.0, 0.3.0, 0.4.0, 0.4.1, 0.4.2 oder 0.4.3 die vorhandene .env und das Volume behalten. Die neuen Compose-Dateien übernehmen, dann docker compose pull und docker compose up -d --wait ausführen.
 
 ## Update mit vorhandenen Daten
 
 Bei einem Cluster zuerst alle Replikate aktualisieren, dann den Hauptserver. Vor dem Import großer Listen die Versionen prüfen. Ab 0.4.1 sind bis zu 64 MiB pro Blockliste und insgesamt 2.000.000 Einträge möglich. Für die HaGeZi-Pro-Liste `https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt` verwenden.
 
-Die bestehende .env, alle Schlüssel und das bisherige Volume sichern und beibehalten. Im bisherigen Compose-Verzeichnis den Image-Tag in compose.yaml auf `robotsox/resolvia:0.4.3` ändern. Kein neues Setup ausführen. Den Volume-Namen im Ergebnis von `docker compose config --volumes` und die Zuordnung in compose.yaml prüfen. Nie `down -v` verwenden.
+Die bestehende .env, alle Schlüssel und das bisherige Volume sichern und beibehalten. Im bisherigen Compose-Verzeichnis den Image-Tag in compose.yaml auf `robotsox/resolvia:0.4.4` ändern. Kein neues Setup ausführen. Den Volume-Namen im Ergebnis von `docker compose config --volumes` und die Zuordnung in compose.yaml prüfen. Nie `down -v` verwenden.
 
 ```sh
 docker compose config --quiet
@@ -94,3 +94,8 @@ Die .env und das Volume `resolvia_vserver_data` getrennt sichern. FAILOVER_SECRE
 ## Statistikdaten ab 0.4.3
 
 Das Datenverzeichnis mit dem Unterordner `statistics` und dem darin enthaltenen Schlüssel sichern und beim Update beibehalten. Unter **Abfrageprotokoll → Aufbewahrung der Statistiken** auf dem Hauptserver die Fristen für Zähler und Upstreams, Clients und Domains getrennt einstellen. Standard sind 24 Stunden, möglich sind jeweils 1 bis 2160 Stunden. Kürzere Fristen entfernen ältere Daten. Beim ersten Umstieg von 0.4.2 gehen die bisherigen Statistikwerte im Arbeitsspeicher verloren. Ab 0.4.3 wird alle 30 Sekunden und beim regulären Stopp gespeichert.
+
+
+## Einzelabfragen ab 0.4.4
+
+Unter **Abfrageprotokoll** die Frist der Einzelabfragen und die Anzeigegröße einstellen. Die kürzeste Frist für Abfragen, Clients und Domains gilt für die Einträge. Standard sind 24 Stunden und 250 Zeilen pro Seite. Das lokale Datenverzeichnis mit dem SQLite-Protokoll und allen Schlüsseln beim Update beibehalten. Das Abfragevolumen bestimmt den Platzbedarf. Für den GitHub-Versionscheck ausgehendes HTTPS zu `raw.githubusercontent.com` erlauben.

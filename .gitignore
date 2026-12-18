@@ -18,3 +18,8 @@ cluster.enc
 cluster.enc.tmp
 .resolvia-updates/
 *.resolvia
+
+/latest.json
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm

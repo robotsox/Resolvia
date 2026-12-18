@@ -1,4 +1,4 @@
-# Resolvia 0.4.3 auf einem Hetzner Managed Server
+# Resolvia 0.4.4 auf einem Hetzner Managed Server
 
 Dieses Paket startet das Adminportal und DNS-over-HTTPS (DoH) als Node.js-Webanwendung. HTTPS übernimmt Hetzner. Für dieses Beispiel bleibt der vServer unter `dns-01.tl-systems.eu` der Hauptserver. Der Managed Server bekommt die separate Adresse `dns-02.tl-systems.eu`. Für einen Einzelserver dieselben Schritte ohne Clusterbeitritt durchführen. Die Beispielnamen an die eigene Installation anpassen.
 
@@ -66,3 +66,10 @@ Vor Updates `.env`, `data/` und `.resolvia-updates/` sichern, soweit vorhanden. 
 ## Statistikdaten ab 0.4.3
 
 Das Datenverzeichnis mit dem Unterordner `statistics` und dem darin enthaltenen Schlüssel sichern und beim Update beibehalten. Unter **Abfrageprotokoll → Aufbewahrung der Statistiken** auf dem Hauptserver die Fristen für Zähler und Upstreams, Clients und Domains getrennt einstellen. Standard sind 24 Stunden, möglich sind jeweils 1 bis 2160 Stunden. Kürzere Fristen entfernen ältere Daten. Beim ersten Umstieg von 0.4.2 gehen die bisherigen Statistikwerte im Arbeitsspeicher verloren. Ab 0.4.3 wird alle 30 Sekunden und beim regulären Stopp gespeichert.
+
+
+## Einzelabfragen ab 0.4.4
+
+Unter **Abfrageprotokoll** die Frist der Einzelabfragen und die Anzeigegröße einstellen. Die kürzeste Frist für Abfragen, Clients und Domains gilt für die Einträge. Standard sind 24 Stunden und 250 Zeilen pro Seite. Das lokale Datenverzeichnis mit dem SQLite-Protokoll und allen Schlüsseln beim Update beibehalten. Das Abfragevolumen bestimmt den Platzbedarf. Für den GitHub-Versionscheck ausgehendes HTTPS zu `raw.githubusercontent.com` erlauben.
+
+Die Anwendung lädt neue signierte Pakete im Hintergrund. Unter **Updates** mit Passkey oder Admin-Passwort installieren, dann in konsoleH neu starten.

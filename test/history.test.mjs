@@ -12,7 +12,7 @@ function setup(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   return { dir, cfg: settings(dir), folder: join(dir, 'statistics') }
 }
-test('Neustart erhält Cache-Zähler, Minuten, Verlauf und Ranglisten ohne einzelne Abfragen oder DNS-Antworten', async (t) => {
+test('Neustart erhält Cache-Zähler, Minuten, Verlauf und Ranglisten sowie Einzelabfragen ohne DNS-Antworten', async (t) => {
   const { dir, cfg, folder } = setup(t)
   const dns = resolver(
     cfg,
@@ -35,7 +35,8 @@ test('Neustart erhält Cache-Zähler, Minuten, Verlauf und Ranglisten ohne einze
   assert.deepEqual(snap.leaders, dns.snapshot().leaders)
   assert.deepEqual(snap.leaders[0], [['iphone', 2, true]])
   assert.equal(snap.daily[0].cached, 1)
-  assert.equal(snap.log.length, 0)
+  assert.equal(snap.log.length, 2)
+  assert.equal(snap.log[0].client, 'iphone')
   assert.equal(snap.cacheSize, 0)
   const counts = restored.inspect({ action: 'inspect' })
   assert.equal(counts.hits, 1)

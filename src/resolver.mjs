@@ -1,4 +1,5 @@
 import { upstreamPool } from './upstream-pool.mjs'
+import { queryLog } from './query-log.mjs'
 import { historyStore, interval } from './history.mjs'
 import { clientKey, topRows } from './statistics.mjs'
 import { forward } from './upstream.mjs'
@@ -6,7 +7,8 @@ import { parseQuery, localReply, status, domain } from './wire.mjs'
 
 export function resolver(settings, exchange = forward, now = () => performance.now(), dir) {
   const stats = historyStore(settings, dir)
-  const { history, minutes, rankings, log } = stats
+  const { history, minutes, rankings } = stats
+  const queries = queryLog(settings, dir)
   const cache = new Map()
   function top(category, cutoff, max) {
     const totals = new Map()
@@ -92,7 +94,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     active = 0
   const { timings, benchmark, request } = upstreamPool(settings, exchange)
   const pending = new Map()
-  function snapshot(max = 5) {
+  function snapshot(max = 5, logLimit = 1000) {
     prune()
     const { totals, daily, storageError } = stats.summary()
     const now = Math.floor(Date.now() / interval)
@@ -121,9 +123,9 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       leaders,
       shared: totals.shared,
       daily,
-      storageError,
+      storageError: storageError || queries.failed,
       upstreamTimings: timings(),
-      log: settings.value.logging ? log : [],
+      log: queries.latest().slice(0, logLimit),
       cacheSize: cache.size,
     }
   }
@@ -136,8 +138,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       increment(groups.clients, clientKey(event.client, event.publicName))
       increment(groups.domains, event.domain)
       if (event.source && event.kind !== 'cached') increment(groups.upstreams, event.source)
-      log.unshift(event)
-      if (log.length > 250) log.pop()
+      queries.add(event)
     }
   }
   async function answer(packet, protocol, client = 'Admin-Test', publicName = false) {
@@ -234,9 +235,18 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     answer,
     benchmark,
     snapshot,
-    clearLog: stats.clearNames,
+    clearLog() {
+      queries.clear()
+      stats.clearNames()
+    },
+    queryPage: queries.page,
+    flushQueries: queries.flush,
+    closeQueries: queries.close,
     dayRanks: stats.dayRanks,
-    checkpoint: stats.checkpoint,
+    checkpoint() {
+      queries.checkpoint()
+      stats.checkpoint()
+    },
     clearCache,
     inspect,
     reconcile,

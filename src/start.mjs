@@ -1,3 +1,4 @@
+import { githubUpdates } from './github-updates.mjs'
 import { startWeb, webOptions } from './http.mjs'
 import { settings } from './settings.mjs'
 import { resolver } from './resolver.mjs'
@@ -15,7 +16,11 @@ export async function start(env, updates, restart) {
   const config = settings(dir, env.ALLOW_PRIVATE_UPSTREAMS === '1', undefined, stored.replica)
   const dns = resolver(config, undefined, undefined, dir)
   setInterval(dns.checkpoint, 30000).unref()
-  process.once('exit', () => dns.checkpoint())
+  setInterval(dns.flushQueries, 1000).unref()
+  process.once('exit', () => {
+    dns.checkpoint()
+    dns.closeQueries()
+  })
   for (const signal of ['SIGINT', 'SIGTERM']) {
     if (!process.listenerCount(signal)) process.once(signal, () => process.exit(0))
   }
@@ -62,6 +67,7 @@ export async function start(env, updates, restart) {
   setInterval(stats.publish, 20000).unref()
   void stats.publish()
   const protocols = protocolManager(env, dns.answer)
+  const github = githubUpdates(updates)
   const app = web({
     protocols,
     stats,
@@ -74,7 +80,7 @@ export async function start(env, updates, restart) {
     password: env.ADMIN_PASSWORD,
     token: env.DOH_TOKEN,
     services,
-    updates,
+    updates: github,
     restart,
   })
   const servers = await protocols.start()
@@ -84,5 +90,6 @@ export async function start(env, updates, restart) {
   }
   setInterval(refresh, 3600000).unref()
   refresh()
+  github.schedule()
   return { http, servers }
 }

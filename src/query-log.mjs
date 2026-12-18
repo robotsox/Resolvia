@@ -1,0 +1,223 @@
+import { DatabaseSync } from 'node:sqlite'
+import { randomBytes, createCipheriv, createDecipheriv } from 'node:crypto'
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { deflateRawSync, inflateRawSync } from 'node:zlib'
+import { setImmediate } from 'node:timers/promises'
+
+// The database index contains only sequence numbers and times. Compress and
+// encrypt small batches instead of doing a disk transaction per DNS reply.
+export function queryLog(settings, dir, clock = Date.now) {
+  const recent = [],
+    pending = []
+  let db,
+    key,
+    insert,
+    select,
+    serial = 0,
+    epoch = 0,
+    failed = false,
+    readers = 0
+  const limit = () => settings.value.queryLimit ?? 250
+  const cutoff = () =>
+    clock() -
+    3600000 *
+      Math.min(
+        settings.value.queryHours ?? 24,
+        settings.value.clientHours ?? 24,
+        settings.value.domainHours ?? 24,
+      )
+  function warn() {
+    if (!failed) console.warn('Abfrageprotokoll nicht verfügbar. Freien Speicher und Zugriffsrechte prüfen.')
+    failed = true
+  }
+  function encode(rows) {
+    const iv = randomBytes(12)
+    const cipher = createCipheriv('aes-256-gcm', key, iv)
+    const data = cipher.update(deflateRawSync(JSON.stringify(rows), { level: 1 }))
+    return Buffer.concat([iv, data, cipher.final(), cipher.getAuthTag()])
+  }
+  function decode(data) {
+    const cipher = createDecipheriv('aes-256-gcm', key, data.subarray(0, 12))
+    cipher.setAuthTag(data.subarray(-16))
+    const packed = Buffer.concat([cipher.update(data.subarray(12, -16)), cipher.final()])
+    return JSON.parse(inflateRawSync(packed, { maxOutputLength: 1048576 }).toString())
+  }
+  function trim() {
+    const first = cutoff()
+    while (recent.length && (recent.length > limit() || recent.at(-1).time < first)) recent.pop()
+    return first
+  }
+  function flush() {
+    if (!db || !pending.length) return
+    try {
+      const first = trim()
+      const rows = pending.filter((row) => row.time >= first)
+      if (rows.length)
+        insert.run(
+          rows.at(-1).seq,
+          Math.min(...rows.map((r) => r.time)),
+          Math.max(...rows.map((r) => r.time)),
+          encode(rows),
+        )
+      pending.length = 0
+    } catch {
+      warn()
+    }
+  }
+  function clear() {
+    epoch++
+    recent.length = pending.length = 0
+    if (db)
+      try {
+        db.exec('DELETE FROM batches; PRAGMA wal_checkpoint(TRUNCATE)')
+      } catch {
+        warn()
+      }
+  }
+  function checkpoint() {
+    if (!settings.value.logging) return clear()
+    flush()
+    const first = trim()
+    if (!db) return
+    try {
+      const deleted = db.prepare('DELETE FROM batches WHERE last < ?').run(first)
+      if (deleted.changes) db.exec('PRAGMA incremental_vacuum(128)')
+      // Erase the expired prefix of a batch straddling the cutoff.
+      for (const row of db.prepare('SELECT id,data FROM batches WHERE first < ?').all(first)) {
+        const rows = decode(row.data).filter((r) => r.time >= first)
+        db.prepare('UPDATE batches SET first=?,data=? WHERE id=?').run(
+          Math.min(...rows.map((r) => r.time)),
+          encode(rows),
+          row.id,
+        )
+      }
+    } catch {
+      warn()
+    }
+  }
+  if (dir)
+    try {
+      const folder = join(dir, 'statistics')
+      mkdirSync(folder, { recursive: true, mode: 0o700 })
+      const path = join(folder, 'queries.sqlite'),
+        keyPath = join(folder, 'queries.key')
+      if (!existsSync(keyPath) && !existsSync(path))
+        writeFileSync(keyPath, randomBytes(32), { flag: 'wx', mode: 0o600 })
+      key = readFileSync(keyPath)
+      if (key.length !== 32) throw Error()
+      db = new DatabaseSync(path)
+      db.exec(`PRAGMA auto_vacuum=INCREMENTAL;
+      PRAGMA journal_mode=WAL;
+      PRAGMA synchronous=NORMAL;
+      PRAGMA secure_delete=ON;
+      CREATE TABLE IF NOT EXISTS batches(id INTEGER PRIMARY KEY,first INTEGER NOT NULL,last INTEGER NOT NULL,data BLOB NOT NULL);
+      CREATE INDEX IF NOT EXISTS expiry ON batches(last);
+      CREATE INDEX IF NOT EXISTS prefix ON batches(first)`)
+      insert = db.prepare('INSERT INTO batches VALUES(?,?,?,?)')
+      select = db.prepare('SELECT id,data FROM batches WHERE id<=? AND last>=? ORDER BY id DESC LIMIT 16')
+      serial = db.prepare('SELECT coalesce(max(id),0) AS id FROM batches').get().id
+      checkpoint()
+      if (settings.value.logging) {
+        let id = serial
+        while (id && recent.length < limit()) {
+          const rows = select.all(id, cutoff())
+          if (!rows.length) break
+          for (const row of rows) {
+            recent.push(...decode(row.data).reverse())
+            id = row.id - 1
+            if (recent.length >= limit()) break
+          }
+        }
+        trim()
+      }
+    } catch {
+      warn()
+      db?.close()
+      db = null
+    }
+  function add(event) {
+    if (!settings.value.logging) return
+    const row = { ...event, seq: ++serial }
+    recent.unshift(row)
+    if (recent.length > limit()) recent.pop()
+    if (!db) return
+    if (pending.length >= 128 && !failed) flush()
+    if (pending.length < 128) pending.push(row)
+  }
+  async function page({ before = 0, search = '', kind = '' }) {
+    if (
+      !Number.isSafeInteger(before) ||
+      before < 0 ||
+      typeof search !== 'string' ||
+      search.length > 255 ||
+      !['', 'cached', 'blocked', 'errors', 'forward'].includes(kind)
+    )
+      throw Error('Ungültiger Suchfilter.')
+    if (!settings.value.logging) return { rows: [], next: 0 }
+    if (readers >= 2) throw Error('Weitere Suche läuft bereits.')
+    const version = epoch,
+      config = settings.value
+    const rows = [],
+      term = search.trim().toLowerCase(),
+      size = limit(),
+      first = trim()
+    let id = serial
+    const accept = (event) =>
+      (!before || event.seq < before) &&
+      event.time >= first &&
+      (!kind || event.kind === kind) &&
+      (!term || event.domain.toLowerCase().includes(term) || event.client.toLowerCase().includes(term))
+    if (!db) return { rows: recent.filter(accept).slice(0, size), next: 0 }
+    flush()
+    if (pending.length) throw Error('Abfrageprotokoll konnte nicht gespeichert werden.')
+    // A cursor can point into the middle of a batch.
+    if (before)
+      id = db.prepare('SELECT coalesce(min(id),?) AS id FROM batches WHERE id>=?').get(id, before).id
+    readers++
+    try {
+      let scanned = 0
+      while (id > 0) {
+        const batches = select.all(id, first)
+        if (!batches.length) break
+        for (const batch of batches) {
+          const entries = decode(batch.data)
+          id = batch.id - 1
+          for (let i = entries.length - 1; i >= 0; i--) {
+            const event = entries[i]
+            if (!accept(event)) continue
+            if (rows.length === size) return { rows, next: rows.at(-1).seq }
+            rows.push(event)
+          }
+          scanned += entries.length
+          if (scanned >= 25000 && id > 0) return { rows, next: entries[0].seq }
+        }
+        await setImmediate()
+        if (version !== epoch || config !== settings.value)
+          throw Error('Protokoll geändert. Bitte erneut suchen.')
+      }
+      return { rows, next: 0 }
+    } finally {
+      readers--
+    }
+  }
+  return {
+    add,
+    flush,
+    checkpoint,
+    clear,
+    page,
+    latest() {
+      trim()
+      return settings.value.logging ? recent : []
+    },
+    get failed() {
+      return failed
+    },
+    close() {
+      flush()
+      db?.close()
+      db = null
+    },
+  }
+}

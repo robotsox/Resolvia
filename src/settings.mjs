@@ -17,11 +17,14 @@ const defaults = {
   retentionHours: 24,
   clientHours: 24,
   domainHours: 24,
+  queryHours: 24,
+  queryLimit: 250,
   cacheLimit: 2048,
   strategy: 'latency',
 }
 
-const retentionKeys = ['retentionHours', 'clientHours', 'domainHours']
+const retentionKeys = ['retentionHours', 'clientHours', 'domainHours', 'queryHours']
+const validPage = (n) => Number.isInteger(n) && n >= 1 && n <= 1000
 const validRetention = (n) => Number.isInteger(n) && n >= 1 && n <= 2160
 const validLimit = (n) => Number.isInteger(n) && n >= 0 && n <= 65536
 
@@ -41,6 +44,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     const value = read && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { ...defaults }
     value.devices ??= []
     for (const key of retentionKeys) if (!validRetention(value[key])) value[key] = defaults[key]
+    if (!validPage(value.queryLimit)) value.queryLimit = defaults.queryLimit
     value.cacheLimit ??= defaults.cacheLimit
     value.strategy ??= 'priority'
     if (!validLimit(value.cacheLimit)) throw Error('Ungültiges Cache-Limit')
@@ -117,6 +121,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
       version !== 1 ||
       (next.strategy !== undefined && !strategies.includes(next.strategy)) ||
       retentionKeys.some((key) => next[key] !== undefined && !validRetention(next[key])) ||
+      (next.queryLimit !== undefined && !validPage(next.queryLimit)) ||
       (next.cacheLimit !== undefined && !validLimit(next.cacheLimit)) ||
       !Array.isArray(next.devices) ||
       next.devices.length > 100 ||
@@ -151,6 +156,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     if (beforeApply || installed || !existsSync(replicaFile)) store(replicaFile, snapshot)
     beforeApply?.()
     for (const key of retentionKeys) next[key] ??= defaults[key]
+    next.queryLimit ??= defaults.queryLimit
     next.cacheLimit ??= defaults.cacheLimit
     next.strategy ??= 'priority'
     access = snapshot.access ?? null
@@ -226,13 +232,16 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     retentionHours,
     clientHours,
     domainHours,
+    queryHours = config.queryHours,
+    queryLimit = config.queryLimit,
     strategy = config.strategy,
   }) {
     switch (action) {
       case 'retention':
-        if (![retentionHours, clientHours, domainHours].every(validRetention))
+        if (!validPage(queryLimit)) throw Error('Bitte 1 bis 1000 Abfragen pro Seite wählen.')
+        if (![retentionHours, clientHours, domainHours, queryHours].every(validRetention))
           throw Error('Aufbewahrung auf 1 bis 2160 ganze Stunden einstellen.')
-        save({ retentionHours, clientHours, domainHours })
+        save({ retentionHours, clientHours, domainHours, queryHours, queryLimit })
         break
       case 'cacheLimit':
         if (!validLimit(cacheLimit))

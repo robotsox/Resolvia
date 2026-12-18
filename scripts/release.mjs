@@ -17,4 +17,7 @@ const bytes = Buffer.concat([sign(null, data, key), data])
 unpack(bytes, '0.0.0')
 const file = 'Resolvia-' + version + '.resolvia'
 writeFileSync(file, bytes, { flag: 'wx' })
-console.log(file, sha(bytes))
+const hash = sha(bytes)
+const signature = sign(null, Buffer.from(JSON.stringify(['Resolvia', version, hash])), key).toString('base64')
+writeFileSync('latest.json', JSON.stringify({ version, sha256: hash, signature }) + '\n', { flag: 'wx' })
+console.log(file, hash)
