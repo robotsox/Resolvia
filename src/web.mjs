@@ -42,7 +42,18 @@ function limiter(max, ms) {
   }
 }
 
-export function web({ settings, dns, origin, password, token, services, cluster, failover }) {
+export function web({
+  settings,
+  dns,
+  origin,
+  password,
+  token,
+  services,
+  cluster,
+  failover,
+  updates,
+  restart,
+}) {
   if (!password || password.length < 16 || !/^[\w-]{32,128}$/.test(token ?? '') || token === password)
     throw Error(
       'ADMIN_PASSWORD (min. 16 Zeichen) und DOH_TOKEN (32–128 URL-sichere Zeichen) setzen oder npm run setup ausführen.',
@@ -51,7 +62,9 @@ export function web({ settings, dns, origin, password, token, services, cluster,
   const secure = origin.startsWith('https://')
   const cookie = (secure ? '__Host-' : '') + 'resolvia'
   const sessions = new Map()
-  const canLogin = limiter(15, 60000),
+  const canRedeem = limiter(60, 60000),
+    canManage = limiter(20, 60000),
+    canLogin = limiter(15, 60000),
     canQuery = limiter(300, 1000)
   return async (req, res) => {
     const send = (code, data, type = 'application/json') => {
@@ -72,16 +85,32 @@ export function web({ settings, dns, origin, password, token, services, cluster,
       const url = new URL(req.url, origin),
         path = url.pathname
       if (assets.has(path) && req.method === 'GET') return send(200, ...assets.get(path))
+      if (path === '/cluster/v1/join' && req.method === 'POST' && cluster.redeem && secure) {
+        if (!canRedeem()) return error(429, 'Zu viele Anfragen')
+        const result = cluster.redeem(
+          url.searchParams.get('node'),
+          req.headers.authorization?.match(/^Bearer ([\w-]{43})$/)?.[1],
+        )
+        if (!result) return error(403, 'Kein Zugriff')
+        return send(200, result)
+      }
       if (path === '/cluster/v1/settings' && cluster.snapshot && req.method === 'GET') {
-        if (!equal(req.headers.authorization, 'Bearer ' + cluster.token)) return error(403, 'Kein Zugriff')
-        return send(200, cluster.snapshot(url.searchParams.get('node'), url.searchParams.get('known')))
+        const node = url.searchParams.get('node')
+        const allowed = cluster.authorize
+          ? cluster.authorize(node, req.headers.authorization || '')
+          : equal(req.headers.authorization, 'Bearer ' + cluster.token)
+        if (!allowed) return error(403, 'Kein Zugriff')
+        return send(200, cluster.snapshot(node, url.searchParams.get('known')))
       }
       if (path === '/dns-query' || path.startsWith('/dns-query/')) {
         const key =
           path === '/dns-query' ? req.headers.authorization?.match(/^Bearer (.+)$/i)?.[1] : path.slice(11)
         let client = 'Standardzugang'
         const signedProbe = key?.startsWith('probe.')
-        if (!signedProbe && !equal(key, token)) {
+        if (!signedProbe && cluster.managedReplica) {
+          client = cluster.authenticateDoh(key)
+          if (!client) return error(403, 'Kein Zugriff')
+        } else if (!signedProbe && !equal(key, token)) {
           const device = settings.value.devices.find((d) => d.id === key?.split('.')[0])
           if (!device || !equal(key, deviceKey(device.id))) return error(403, 'Kein Zugriff')
           client = device.name
@@ -107,7 +136,10 @@ export function web({ settings, dns, origin, password, token, services, cluster,
           if (
             !Number.isSafeInteger(time) ||
             Math.abs(Date.now() - time) > 60000 ||
-            !equal(key, probeSignature(token, packet, time))
+            !(
+              (!cluster.managedReplica && equal(key, probeSignature(token, packet, time))) ||
+              (cluster.probeSecret && equal(key, probeSignature(cluster.probeSecret, packet, time)))
+            )
           )
             return error(403, 'Kein Zugriff')
           client = 'Failover-Prüfung'
@@ -154,7 +186,8 @@ export function web({ settings, dns, origin, password, token, services, cluster,
       if (path === '/api/state' && req.method === 'GET')
         return send(200, {
           cluster: cluster.state(),
-          failover: failover?.state() ?? null,
+          failover: cluster.sync ? null : (failover?.state() ?? null),
+          updates: updates?.state() ?? null,
           config: settings.value,
           count: settings.count,
           services,
@@ -162,11 +195,47 @@ export function web({ settings, dns, origin, password, token, services, cluster,
           ...dns.snapshot(),
         })
       if (!post) return error(405, 'POST verwenden')
+      if (path === '/api/cluster' || path === '/api/updates') {
+        const update = path === '/api/updates'
+        if (update ? !updates || updates.state().docker : !cluster.admin)
+          return error(403, 'Funktion auf diesem Server nicht verfügbar.')
+        if (!canManage()) return error(429, 'Zu viele Versuche. Bitte eine Minute warten.')
+        let input
+        try {
+          input = JSON.parse((await read(req, update ? 6 * 1024 * 1024 : 8192)).toString())
+        } catch {
+          return error(400, 'Ungültige Eingabe oder Paket zu groß.')
+        }
+        if (!update || input?.action !== 'check') {
+          if (!canLogin()) return error(429, 'Zu viele Versuche. Bitte eine Minute warten.')
+          if (!equal(input?.password, password)) return error(403, 'Lokales Admin-Passwort prüfen.')
+        }
+        try {
+          if (updates?.state().pending || cluster.joining)
+            return error(409, 'Bitte den laufenden Vorgang abwarten.')
+          const result = await (update ? updates.action(input) : cluster.admin(input))
+          if (update && result.restart) {
+            const timer = setTimeout(restart, 1500)
+            res.once('finish', () => {
+              clearTimeout(timer)
+              setTimeout(restart, 250)
+            })
+          }
+          return send(200, result)
+        } catch (e) {
+          return error(
+            400,
+            e.code || e instanceof TypeError || e instanceof SyntaxError
+              ? 'Eingaben, Erreichbarkeit und Schreibrechte prüfen.'
+              : e.message,
+          )
+        }
+      }
       if (path === '/api/logout') {
         sessions.delete(sid)
         setCookie('')
       } else if (path === '/api/failover') {
-        if (cluster.sync || !failover)
+        if (cluster.sync || cluster.joining || !failover)
           return error(403, 'Failover auf dem Beobachter oder Hauptserver konfigurieren.')
         let input
         try {
@@ -175,6 +244,7 @@ export function web({ settings, dns, origin, password, token, services, cluster,
           return error(400, 'Ungültige Failover-Anfrage.')
         }
         try {
+          if (cluster.sync || cluster.joining) return error(403, 'Cluster-Beitritt aktiv.')
           await failover.update(input)
         } catch (e) {
           return error(
@@ -183,6 +253,7 @@ export function web({ settings, dns, origin, password, token, services, cluster,
           )
         }
       } else if (path === '/api/endpoint') {
+        if (cluster.managedReplica) return error(403, 'Geräteadressen am Hauptserver abrufen.')
         const { id } = await json()
         if (id && !settings.value.devices.some((d) => d.id === id)) return error(404, 'Gerät fehlt')
         return send(200, {
@@ -198,7 +269,7 @@ export function web({ settings, dns, origin, password, token, services, cluster,
         else if (data.action === 'clearLog') dns.clearLog()
         else if (data.action === 'clearCache') dns.clearCache()
         else {
-          if (cluster.sync) return error(403, 'Einstellungen am Hauptserver ändern')
+          if (cluster.sync || cluster.joining) return error(403, 'Einstellungen am Hauptserver ändern')
           await settings.update(data)
           dns.clearCache()
           if (!settings.value.logging) dns.clearLog()

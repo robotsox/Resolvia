@@ -39,8 +39,10 @@ export async function startWeb(env, app) {
     console.error(e.message)
     process.exit(1)
   })
-  const ready = () => console.log('Resolvia – ' + origin)
-  if (hosted && !env.PORT) http.listen(ready)
-  else http.listen(number, host, ready)
+  await new Promise((resolve) => {
+    if (hosted && !env.PORT) http.listen(resolve)
+    else http.listen(number, host, resolve)
+  })
+  console.log('Resolvia – ' + origin)
   return http
 }

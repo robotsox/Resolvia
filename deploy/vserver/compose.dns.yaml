@@ -1,0 +1,10 @@
+# Optional als letzte Datei nach compose.tls.yaml aktivieren.
+services:
+  resolvia:
+    environment:
+      DNS_PORT: "15353"
+      DNS_HOST: "0.0.0.0"
+      DNS_CLIENTS: "${DNS_CLIENTS:?Erlaubte Client-Adressen oder Netze in .env setzen}"
+    ports:
+      - "${DNS_BIND_IP:?Lokale IPv4 des vServers in .env setzen}:53:15353/tcp"
+      - "${DNS_BIND_IP:?Lokale IPv4 des vServers in .env setzen}:53:15353/udp"

@@ -1,0 +1,15 @@
+# In .env aktivieren mit COMPOSE_FILE=compose.yaml:compose.pangolin.yaml
+services:
+  resolvia:
+    environment:
+      PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:?PUBLIC_ORIGIN auf die externe HTTPS-Adresse setzen}"
+    ports: !reset []
+    expose:
+      - "3300/tcp"
+    networks:
+      - pangolin
+
+networks:
+  pangolin:
+    external: true
+    name: pangolin

@@ -1,0 +1,25 @@
+# Mit compose.yaml kombinieren. Die Portliste ersetzt die lokale HTTP-Bindung.
+services:
+  resolvia:
+    environment:
+      PUBLIC_ORIGIN: "https://${ADMIN_DOMAIN:?ADMIN_DOMAIN ohne https in .env setzen}"
+      PORT: "8443"
+      HTTP3: "1"
+      TLS_CERT: /certs/fullchain.pem
+      TLS_KEY: /certs/privkey.pem
+      DNS_HOST: "0.0.0.0"
+      DNS_CLIENTS: "${DNS_CLIENTS:?Erlaubte Client-Adressen oder Netze in .env setzen}"
+      DOT_PORT: "8853"
+      DOQ_PORT: "8853"
+    ports: !override
+      - "443:8443/tcp"
+      - "443:8443/udp"
+      - "853:8853/tcp"
+      - "853:8853/udp"
+    volumes:
+      - type: bind
+        source: ./certs
+        target: /certs
+        read_only: true
+        bind:
+          create_host_path: false

@@ -1040,3 +1040,54 @@ form#failoverForm {
     margin-right: 10px;
   }
 }
+.manage-grid {
+  display: grid;
+  gap: var(--gap);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  align-items: start;
+}
+form.manage:not(#auth) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  max-width: 580px;
+  margin-bottom: 0;
+}
+.manage button {
+  justify-self: start;
+}
+.manage .accept {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  line-height: 1.55;
+}
+.manage .accept input {
+  flex-shrink: 0;
+  width: 17px;
+  height: 17px;
+  margin: 3px 0;
+}
+.manage [role='alert']:empty,
+#clusterStatus:empty {
+  display: none;
+}
+#releasePreview,
+#invitation,
+#clusterStatus {
+  overflow-wrap: anywhere;
+}
+#invitation:not(:empty),
+#releasePreview:not(:empty) {
+  margin-top: 16px;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+#invitation .toolbar {
+  margin-top: 12px;
+}
+#joinCode {
+  font-family: monospace;
+  flex: 1;
+  min-width: 180px;
+}

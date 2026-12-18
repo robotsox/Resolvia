@@ -14,3 +14,7 @@ certs/
 *.pfx
 *.p12
 *.crt
+cluster.enc
+cluster.enc.tmp
+.resolvia-updates/
+*.resolvia

@@ -1,0 +1,72 @@
+# Resolvia 0.3.0 auf einem vServer
+
+Für Linux auf x86-64 (AMD64), Docker Engine, Docker Compose ab 2.24.4 und OpenSSL. Das Paket verwendet das öffentliche Image `robotsox/resolvia:0.3.0`. Das Image wird direkt geladen. Auf dem Server werden weder Node.js noch ein GitHub-Zugang benötigt.
+
+Für das vorhandene Docker-Netzwerk pangolin siehe [Pangolin](PANGOLIN.md). Bei einem Update von 0.2.0 die vorhandene .env und das Volume behalten. Die neuen Compose-Dateien übernehmen, dann docker compose pull und docker compose up -d --wait ausführen.
+
+## Erster Start
+
+Das ZIP auf dem vServer in einen eigenen Ordner entpacken. Im Ordner mit `compose.yaml` ausführen.
+
+```sh
+sh setup.sh
+docker compose config --quiet
+docker compose pull
+docker compose up -d --wait
+docker compose ps
+grep '^ADMIN_PASSWORD=' .env
+```
+
+Der Dienst ist zunächst nur auf dem vServer unter `127.0.0.1:3300` erreichbar. Auf dem eigenen Rechner einen Tunnel öffnen. Anmeldenamen und Serveradresse ersetzen.
+
+```sh
+ssh -N -L 3300:127.0.0.1:3300 benutzer@SERVER-IP
+```
+
+[Adminoberfläche öffnen](http://127.0.0.1:3300/#failover) und mit dem Passwort aus der .env des Servers anmelden. Der Tunnel kann parallel zur lokalen Resolvia-Instanz auf Port 3000 laufen. Für einen reinen Failover-Beobachter reicht dieser Betrieb. Die öffentliche DNS-Adresse wird erst mit HTTPS eingerichtet.
+
+## Direkter Betrieb mit eigenem Zertifikat
+
+1. Einen DNS-Eintrag für den gewählten Namen auf die Server-IP setzen. Ein gültiges Zertifikat samt vollständiger Kette als `certs/fullchain.pem` und den privaten Schlüssel als `certs/privkey.pem` bereitstellen. Beide müssen innerhalb des Ordners liegen und für die Container-UID 1000 lesbar sein. Den Schlüssel vor anderen Nutzern schützen. Beispiel für eine vorhandene Zertifikatsausstellung auf dem Host, als root ausführen.
+
+```sh
+install -d -m 750 -o root -g 1000 certs
+install -m 644 /pfad/zur/fullchain.pem certs/fullchain.pem
+install -m 640 -o root -g 1000 /pfad/zur/privkey.pem certs/privkey.pem
+```
+
+2. In `.env` die Zeile COMPOSE_FILE ersetzen und die folgenden Werte setzen. Die Beispiel-IP durch die tatsächliche öffentliche **Quelladresse des Clients** ersetzen. Mehrere zugelassene Adressen oder Netze mit Kommas trennen.
+
+```dotenv
+COMPOSE_FILE=compose.yaml:compose.tls.yaml
+ADMIN_DOMAIN=dns.tl-systems.eu
+DNS_CLIENTS=192.0.2.40/32
+```
+
+3. TCP und UDP 443 für HTTPS, DoH und HTTP/3 freigeben. Die Admin-Anmeldung ist dabei ebenfalls öffentlich erreichbar. TCP und UDP 853 für DoT und DoQ an der vorgeschalteten Firewall auf die erlaubten Clients begrenzen. DNS_CLIENTS wirkt auf 53 und 853. DoH verwendet Geräteschlüssel. Alle benötigten Ports müssen frei sein.
+
+4. Optional für klassisches DNS die Zeile auf `COMPOSE_FILE=compose.yaml:compose.tls.yaml:compose.dns.yaml` ändern und `DNS_BIND_IP` auf eine direkt am Server konfigurierte IPv4 setzen. TCP und UDP 53 nur für erlaubte Clients freigeben. Der Port bleibt sonst geschlossen. Bei NAT oder einem Proxy die sichtbare Quelladresse kontrollieren.
+
+5. Nach Änderungen an .env ausführen.
+
+```sh
+docker compose config --quiet
+docker compose up -d --wait
+docker compose ps
+```
+
+Die Oberfläche ist jetzt unter der eingestellten HTTPS-Adresse erreichbar. Im Menü **Geräte verbinden** DoH-Adressen erzeugen. Das Paket beschafft oder erneuert keine Zertifikate. Nach jeder Erneuerung die PEM-Dateien aktualisieren und `docker compose restart resolvia` ausführen. Die Zustandsprüfung im TLS-Modus erwartet ein öffentlich vertrauenswürdiges Zertifikat für ADMIN_DOMAIN.
+
+## Vorhandener Reverse-Proxy auf dem Host
+
+Bei einem bereits belegten Port 443 die Basisvariante mit `COMPOSE_FILE=compose.yaml` behalten und `PUBLIC_ORIGIN=https://dns.tl-systems.eu` anpassen. Den Proxy über HTTPS auf `http://127.0.0.1:3300` weiterleiten und den Authorization-Header durchreichen. DoH-Pfade enthalten Schlüssel und sollten aus Zugriffsprotokollen ausgenommen werden. In diesem Betrieb übernimmt der Proxy HTTP/3. DoT und DoQ sind ausgeschaltet.
+
+## Cluster und Hetzner
+
+Pro Knoten eine eigene .env erzeugen und einen festen ADMIN_DOMAIN wie `dns-1.tl-systems.eu` wählen. Bei Pangolin stattdessen PUBLIC_ORIGIN auf die vollständige externe HTTPS-Adresse des Knotens setzen. In **Cluster** auf dem Hauptserver den Cluster mit der gemeinsamen DoH-Adresse anlegen und für jeden weiteren Knoten eine gesonderte Einladung erstellen. Das Zertifikat jedes Knotens muss beide Namen abdecken. Auf jedem Replikat **Cluster beitreten** wählen, die feste Adresse des Hauptservers, den eingeladenen Namen und den Einmalcode eintragen und mit dem lokalen Admin-Passwort bestätigen. Alte Installationen mit CLUSTER_TOKEN oder CLUSTER_PRIMARY bleiben umgebungsgesteuert.
+
+Pro Domain genau einen Beobachter einrichten, möglichst auf einem unabhängigen Host. In **DNS-Failover** die Hetzner-Zone, gemeinsame Domain, den Projekt-Token und die öffentlichen IPs hinterlegen. Auf einem unabhängigen Beobachter unter **DoH-Anmeldung** einen eigenen Geräteschlüssel vom Hauptserver wählen. Zuerst **Vorschau** prüfen, dann **Automatik** bestätigen. Ein auf dem Hauptserver laufender Beobachter pausiert bei dessen Ausfall.
+
+## Daten und Wartung
+
+Die .env und das Volume `resolvia_vserver_data` getrennt sichern. FAILOVER_SECRET wird zum Entschlüsseln des Hetzner-Tokens benötigt. Bei einer Migration vor dem ersten Start RESOLVIA_VOLUME auf den bisherigen Volume-Namen setzen und die bisherigen Schlüssel übernehmen. Pro Volume nur eine Instanz betreiben. Mit `docker compose logs --tail=80 resolvia` Fehler ansehen. Mit `docker compose down` stoppen. Der Zusatz `-v` löscht das Volume.

@@ -48,7 +48,8 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const file = join(dir, 'config.json')
   const replicaFile = join(dir, 'replica.json')
-  let installed = false
+  let installed = false,
+    access = null
   let config = !replica && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { ...defaults }
   config.devices ??= []
   const cache = new Map()
@@ -72,11 +73,17 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     rebuild()
   }
   for (const list of config.lists) cache.set(list.id, JSON.parse(readFileSync(path(list.id), 'utf8')))
-  function install(snapshot) {
+  function install(snapshot, beforeApply) {
     const { version, config: next, entries } = snapshot
     if (
       version !== 1 ||
       !Array.isArray(next.devices) ||
+      next.devices.length > 100 ||
+      next.devices.some(
+        (d) => typeof d.name !== 'string' || typeof d.id !== 'string' || !/^[a-f0-9-]{36}$/i.test(d.id),
+      ) ||
+      !Array.isArray(next.lists) ||
+      !Array.isArray(next.upstreams) ||
       !next.upstreams.length ||
       next.upstreams.length > 4 ||
       next.lists.length > 16 ||
@@ -91,6 +98,8 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     for (const list of next.lists) {
       const values = entries[list.id]
       if (
+        typeof list.id !== 'string' ||
+        !/^[a-f0-9-]{36}$/i.test(list.id) ||
         !Array.isArray(values) ||
         values.length !== list.count ||
         (count += values.length) > 500000 ||
@@ -98,7 +107,9 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
       )
         throw Error('Ungültige Blockliste')
     }
-    if (installed || !existsSync(replicaFile)) store(replicaFile, snapshot)
+    if (beforeApply || installed || !existsSync(replicaFile)) store(replicaFile, snapshot)
+    beforeApply?.()
+    access = snapshot.access ?? null
     cache.clear()
     for (const list of next.lists) cache.set(list.id, entries[list.id])
     config = next
@@ -208,6 +219,12 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     }
   }
   return {
+    get busy() {
+      return busy.size > 0
+    },
+    get access() {
+      return access
+    },
     get value() {
       return config
     },

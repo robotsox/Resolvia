@@ -1,0 +1,64 @@
+import { startWeb, webOptions } from './http.mjs'
+import { settings } from './settings.mjs'
+import { resolver } from './resolver.mjs'
+import { listeners } from './listeners.mjs'
+import { membership, manageCluster } from './cluster-admin.mjs'
+import { failoverAdmin } from './failover-admin.mjs'
+import { web } from './web.mjs'
+
+export async function start(env, updates, restart) {
+  const { hosted, origin, h3 } = webOptions(env)
+  const stored = membership(env)
+  const dir = env.DATA_DIR || 'data'
+  const config = settings(dir, env.ALLOW_PRIVATE_UPSTREAMS === '1', undefined, stored.replica)
+  const dns = resolver(config)
+  const cluster = manageCluster({ ...env, PUBLIC_ORIGIN: origin }, config, dns, stored, {
+    canJoin: () => !failover.state().config && !failover.state().loadFailed && !failover.editing,
+    onJoin: () => failover.close(),
+  })
+  const failover = stored.replica
+    ? null
+    : failoverAdmin({
+        dir,
+        secret: env.FAILOVER_SECRET,
+        dohToken: env.DOH_TOKEN,
+        signingKey: () => (cluster.state().managed ? cluster.probeSecret : env.DOH_TOKEN),
+      })
+  const poll = () => cluster.sync?.().catch((e) => console.warn(e.message))
+  if (cluster.sync && !config.ready) await cluster.sync()
+  else void poll()
+  setInterval(poll, 30000).unref()
+  if (env.DOH_ORIGIN && !new URL(env.DOH_ORIGIN).origin.startsWith('https://'))
+    throw Error('DOH_ORIGIN benötigt HTTPS')
+  const services = {
+    get dohOrigin() {
+      return new URL(cluster.dohOrigin).origin
+    },
+    hosted,
+    h3,
+    doq: env.DOQ_PORT || null,
+    secure: origin.startsWith('https://'),
+    dns: env.DNS_PORT || null,
+    dot: env.DOT_PORT || null,
+  }
+  const app = web({
+    failover,
+    cluster,
+    settings: config,
+    dns,
+    origin,
+    password: env.ADMIN_PASSWORD,
+    token: env.DOH_TOKEN,
+    services,
+    updates,
+    restart,
+  })
+  const http = await startWeb(env, app)
+  const servers = await listeners(env, dns.answer)
+  const refresh = () => {
+    if (!cluster.sync && !cluster.joining) void config.refreshDue()
+  }
+  setInterval(refresh, 3600000).unref()
+  refresh()
+  return { http, servers }
+}

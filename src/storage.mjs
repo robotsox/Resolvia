@@ -1,0 +1,38 @@
+import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
+import { existsSync, readFileSync, renameSync, writeFileSync, unlinkSync } from 'node:fs'
+import { join } from 'node:path'
+// This file is local to the observer and excluded from every cluster snapshot.
+export function storage(dir, secret, name = 'failover') {
+  const file = join(dir, name + '.enc')
+  const keyFile = join(dir, name + '.key')
+  function key() {
+    if (secret) {
+      if (!/^[a-f\d]{64}$/i.test(secret))
+        throw Error('Der Speicherschlüssel muss aus 64 Hex-Zeichen bestehen.')
+      return Buffer.from(secret, 'hex')
+    }
+    if (!existsSync(keyFile) && !existsSync(file))
+      writeFileSync(keyFile, randomBytes(32), { mode: 0o600, flag: 'wx' })
+    return readFileSync(keyFile)
+  }
+  return {
+    load() {
+      if (!existsSync(file)) return null
+      const data = readFileSync(file)
+      const cipher = createDecipheriv('aes-256-gcm', key(), data.subarray(0, 12))
+      cipher.setAuthTag(data.subarray(12, 28))
+      return JSON.parse(Buffer.concat([cipher.update(data.subarray(28)), cipher.final()]).toString())
+    },
+    save(value) {
+      const iv = randomBytes(12)
+      const cipher = createCipheriv('aes-256-gcm', key(), iv)
+      const encrypted = Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()])
+      const tmp = file + '.tmp'
+      writeFileSync(tmp, Buffer.concat([iv, cipher.getAuthTag(), encrypted]), { mode: 0o600 })
+      renameSync(tmp, file)
+    },
+    remove() {
+      if (existsSync(file)) unlinkSync(file)
+    },
+  }
+}

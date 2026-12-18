@@ -1,43 +1,6 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
-import { existsSync, readFileSync, renameSync, writeFileSync, unlinkSync } from 'node:fs'
-import { join } from 'node:path'
+import { storage } from './storage.mjs'
 import { failoverSettings, hetzner, monitor, probeNode, probeSignature } from './failover.mjs'
 import { publicIP } from './upstream.mjs'
-
-// This file is local to the observer and excluded from every cluster snapshot.
-function storage(dir, secret) {
-  const file = join(dir, 'failover.enc')
-  const keyFile = join(dir, 'failover.key')
-  function key() {
-    if (secret) {
-      if (!/^[a-f\d]{64}$/i.test(secret)) throw Error('FAILOVER_SECRET muss aus 64 Hex-Zeichen bestehen.')
-      return Buffer.from(secret, 'hex')
-    }
-    if (!existsSync(keyFile) && !existsSync(file))
-      writeFileSync(keyFile, randomBytes(32), { mode: 0o600, flag: 'wx' })
-    return readFileSync(keyFile)
-  }
-  return {
-    load() {
-      if (!existsSync(file)) return null
-      const data = readFileSync(file)
-      const cipher = createDecipheriv('aes-256-gcm', key(), data.subarray(0, 12))
-      cipher.setAuthTag(data.subarray(12, 28))
-      return JSON.parse(Buffer.concat([cipher.update(data.subarray(28)), cipher.final()]).toString())
-    },
-    save(value) {
-      const iv = randomBytes(12)
-      const cipher = createCipheriv('aes-256-gcm', key(), iv)
-      const encrypted = Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()])
-      const tmp = file + '.tmp'
-      writeFileSync(tmp, Buffer.concat([iv, cipher.getAuthTag(), encrypted]), { mode: 0o600 })
-      renameSync(tmp, file)
-    },
-    remove() {
-      if (existsSync(file)) unlinkSync(file)
-    },
-  }
-}
 
 function providerMessage(error) {
   if (error.message === 'Zone nicht als Primärzone verfügbar') return error.message
@@ -54,6 +17,7 @@ export function failoverAdmin({
   dir,
   secret,
   dohToken,
+  signingKey = () => dohToken,
   provider = hetzner,
   probe = probeNode,
   log = console.log,
@@ -115,7 +79,7 @@ export function failoverAdmin({
     service = null
     if (value) {
       const { config, token, probeKey } = value
-      const auth = probeKey || ((packet) => probeSignature(dohToken, packet))
+      const auth = probeKey || ((packet) => probeSignature(signingKey(), packet))
       const client = provider(config, token)
       service = monitor(config, client, (address) => probe(config, address, auth), log)
     }
@@ -199,6 +163,9 @@ export function failoverAdmin({
   }
   return {
     state,
+    get editing() {
+      return editing
+    },
     update,
     close: () => {
       editing = true

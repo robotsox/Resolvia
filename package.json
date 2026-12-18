@@ -1,6 +1,6 @@
 {
   "name": "resolvia",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -9,6 +9,7 @@
   "scripts": {
     "setup": "node scripts/setup.mjs",
     "start": "node server.mjs",
+    "release": "node scripts/release.mjs",
     "failover": "node failover.mjs",
     "edge": "node edge.mjs",
     "gateway": "node gateway.mjs",

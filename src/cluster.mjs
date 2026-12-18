@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { httpsData, endpoint } from './upstream.mjs'
 
 const limit = 48 * 1024 * 1024
-export function cluster(env, settings, dns, download = httpsData) {
+export function cluster(env, settings, dns, download = httpsData, options = {}) {
   const token = env.CLUSTER_TOKEN
   const name = env.NODE_NAME || 'dns-1'
   const role = env.CLUSTER_PRIMARY ? 'replica' : token ? 'primary' : 'single'
@@ -18,7 +18,7 @@ export function cluster(env, settings, dns, download = httpsData) {
     function snapshot(node, known) {
       if (!valid(node || '') || node === name) throw Error('NODE_NAME muss eindeutig sein')
       if (revision !== settings.revision) {
-        json = JSON.stringify(settings.exportData())
+        json = JSON.stringify({ ...settings.exportData(), access: options.access?.() })
         if (Buffer.byteLength(json) > limit) throw Error('Cluster-Konfiguration zu groß')
         hash = createHash('sha256').update(json).digest('hex')
         revision = settings.revision
@@ -27,7 +27,12 @@ export function cluster(env, settings, dns, download = httpsData) {
       peers.set(node, { name: node, seen: Date.now(), current: known === hash })
       return known === hash ? Buffer.from('null') : Buffer.from(json)
     }
-    return { token, snapshot, state: () => ({ name, role, peers: [...peers.values()] }) }
+    return {
+      token,
+      snapshot,
+      forget: (node) => peers.delete(node),
+      state: () => ({ name, role, peers: [...peers.values()] }),
+    }
   }
   const url = endpoint(env.CLUSTER_PRIMARY, false, env.CLUSTER_PRIVATE === '1')
   if (
@@ -54,7 +59,9 @@ export function cluster(env, settings, dns, download = httpsData) {
       })
       const snapshot = JSON.parse(data)
       if (snapshot) {
-        settings.install(snapshot)
+        options.validate?.(snapshot)
+        settings.install(snapshot, options.beforeApply)
+        options.beforeApply = undefined
         hash = createHash('sha256').update(data).digest('hex')
         dns.clearCache()
         if (!settings.value.logging) dns.clearLog()

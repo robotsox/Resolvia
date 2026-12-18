@@ -11,6 +11,7 @@ const paths = {
   upstreams:
     'M5 3h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2V5q0-2 2-2z M5 14h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2v-3q0-2 2-2z M7 6.5h1 M7 17.5h1',
   failover: 'M3 7h15l-4-4 M21 17H6l4 4 M18 7l-4 4 M6 17l4-4',
+  updates: 'M12 3v12 M6 9l6 6 6-6 M4 15v5h16v-5',
   cluster: 'M9 2h6v6H9z M2 16h6v6H2z M16 16h6v6h-6z M12 8v4 M5 16v-4h14v4',
   clients: 'M4 3h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V5q0-2 2-2z M12 17v4 M8 21h8',
   menu: 'M3 6h18 M3 12h12 M3 18h18',
@@ -41,6 +42,7 @@ const pages = {
   clients: 'Geräte verbinden',
   cluster: 'Cluster',
   failover: 'DNS-Failover',
+  updates: 'Updates',
 }
 $('nav').innerHTML = Object.entries(pages)
   .map(
@@ -55,7 +57,7 @@ const roles = { primary: 'Hauptserver', replica: 'Replikat', single: 'Einzelserv
 const kinds = { forward: 'Weitergeleitet', blocked: 'Blockiert', cached: 'Cache', errors: 'Fehler' }
 const badge = (text, color = '') => `<span class="badge ${color}">${esc(text)}</span>`
 const button = (action, label, symbol = '', style = '', id = '') =>
-  `<button data-click="${action}" data-id="${id}" class="${style}">${symbol ? icon(symbol) : ''}${label}</button>`
+  `<button data-click="${action}" data-id="${esc(id)}" class="${style}">${symbol ? icon(symbol) : ''}${label}</button>`
 const card = (title, body, action = '') =>
   `<section class="card"><div class="row"><h2>${title}</h2>${action}</div>${body}</section>`
 const empty = (text) => `<div class="empty">${text}</div>`
@@ -277,6 +279,11 @@ function upstreams() {
   )
 }
 function clients() {
+  if (readonly() && state.cluster.managed)
+    return card(
+      'Geräte verbinden',
+      '<p>DoH-Adressen erhältst du auf dem Hauptserver. Dieser Knoten prüft Gerätezugänge anhand synchronisierter Prüfwerte.</p>',
+    )
   const { secure, dns, dot, hosted, h3, doq } = state.services
   return (
     card(
@@ -420,35 +427,165 @@ function failover() {
   </form>`
 }
 
+const confirmPassword =
+  '<label>Lokales Admin-Passwort<input type="password" name="password" autocomplete="current-password" required></label>'
+const nodeField = (value = '') =>
+  `<label>Knotenname<input name="name" maxlength="60" required value="${esc(value)}" placeholder="dns-2" autocomplete="off"></label>`
+function managementForm(action, fields, label, disabled = false) {
+  return `<form class="manage" data-manage="${action}" autocomplete="off">
+    ${fields}${confirmPassword}<button type="submit" class="primary" ${disabled ? 'disabled' : ''}>${label}</button>
+    <p class="danger" role="alert"></p></form>`
+}
+function clusterStatus() {
+  const c = state.cluster
+  if (c.role === 'replica')
+    return card(
+      'Synchronisierung',
+      `<h3>${esc(c.primary)}</h3><p>Letzte erfolgreiche Prüfung · ${c.last ? date(c.last) : 'Noch keine seit dem Start'}</p><p>Automatisch alle 30 Sekunden.</p><p class="danger">${esc(c.error)}</p>`,
+      button('sync', 'Jetzt prüfen', 'refresh'),
+    )
+  if (c.role !== 'primary') return ''
+  const revoke = (name) => (c.managed ? button('removePeer', 'Widerrufen', 'trash', 'danger', esc(name)) : '')
+  const peers = c.peers
+    .map(
+      (p) =>
+        `<div class="item"><div><h3>${esc(p.name)}</h3><p>${p.seen ? 'Letzter Kontakt · ' + date(p.seen) : 'Wartet auf Kontakt'}</p></div><div class="toolbar">${Date.now() - p.seen > 90000 ? badge('Kein Kontakt', 'errors') : p.current ? badge('Synchron', 'forward') : badge('Übertragung', 'cached')}${revoke(p.name)}</div></div>`,
+    )
+    .join('')
+  const pending = (c.invites ?? [])
+    .map(
+      (i) =>
+        `<div class="item"><div><h3>${esc(i.name)}</h3><p>Gültig bis ${date(i.until)}</p></div><div class="toolbar">${badge('Eingeladen', 'cached')}${revoke(i.name)}</div></div>`,
+    )
+    .join('')
+  return card(
+    'Replikate',
+    peers + pending || empty('Noch keine Replikate verbunden.'),
+    badge(c.peers.length + ' registriert', 'cached'),
+  )
+}
 function cluster() {
   const c = state.cluster
-  return (
-    card(
-      'Dieser Server',
-      `<div class="item"><h3>${esc(c.name)}</h3>${badge(roles[c.role], 'cached')}</div>
-    <p>Blocklisten, eigene Regeln, Filterstatus, Protokollierung und Upstreams werden zentral verwaltet. Abfragen, Statistiken und Zugangsdaten bleiben lokal.</p>`,
-    ) +
-    (c.role === 'single'
-      ? card(
-          'Cluster einrichten',
-          '<p>Setze auf allen Servern einen eigenen NODE_NAME, PUBLIC_ORIGIN und denselben geheimen CLUSTER_TOKEN. Auf Replikaten gibst du zusätzlich unter CLUSTER_PRIMARY die HTTPS-Adresse des Hauptservers an. Starte die Server danach neu.</p>',
-        )
-      : c.role === 'primary'
-        ? card(
-            'Replikate',
-            c.peers
-              .map(
-                (p) =>
-                  `<div class="item"><div><h3>${esc(p.name)}</h3><p>Letzter Kontakt · ${date(p.seen)}</p></div>${Date.now() - p.seen > 90000 ? badge('Kein Kontakt', 'errors') : p.current ? badge('Synchron', 'forward') : badge('Übertragung', 'cached')}</div>`,
-              )
-              .join('') || empty('Noch keine Replikate verbunden.'),
-          )
-        : card(
-            'Synchronisierung',
-            `<h3>${esc(c.primary)}</h3><p>Letzte erfolgreiche Prüfung · ${c.last ? date(c.last) : 'Noch keine seit dem Start'}</p><p>Automatisch alle 30 Sekunden.</p><p class="danger">${esc(c.error)}</p>`,
-            button('sync', 'Jetzt prüfen', 'refresh'),
-          ))
+  const head = card(
+    'Dieser Server',
+    `<div class="item"><div><h3>${esc(c.name)}</h3><p>${esc(c.origin ?? location.origin)}</p></div>${badge(roles[c.role], 'cached')}</div>
+    <p>Der Hauptserver verteilt Blocklisten, Regeln, Geräte und Upstreams. Admin-Passwörter, Protokolle und die Hetzner-Konfiguration bleiben lokal.</p>
+    ${c.legacy ? '<p class="notice">Dieser Cluster wird über Umgebungsvariablen verwaltet.</p>' : ''}`,
   )
+  const status = '<div id="clusterStatus">' + clusterStatus() + '</div>'
+  if (c.role === 'single') {
+    return (
+      head +
+      (!c.secure
+        ? '<p class="notice">Für die Cluster-Einrichtung braucht jeder Server eine feste HTTPS-Adresse. Setze PUBLIC_ORIGIN auf die externe Adresse und öffne die Oberfläche über HTTPS.</p>'
+        : '') +
+      `<div class="manage-grid">${card('Cluster erstellen', '<p>Dieser Server übernimmt die Verwaltung. Bestehende Regeln und Geräte bleiben erhalten.</p>' + managementForm('create', nodeField(c.name) + `<label>Gemeinsame DoH-Adresse<input name="dohOrigin" type="url" required value="${esc(c.secure ? state.services.dohOrigin : '')}" placeholder="https://dns.tl-systems.eu"></label>`, 'Cluster erstellen', !c.secure))}
+    ${card('Cluster beitreten', '<p>Verwende den Namen und den Einmalcode aus der Einladung des Hauptservers.</p>' + managementForm('join', nodeField() + '<label>Feste Adresse des Hauptservers<input type="url" name="primary" required placeholder="https://dns-1.tl-systems.eu"></label><label>Einmalcode<input name="code" type="password" required autocomplete="off" maxlength="64"></label><label class="accept"><input type="checkbox" name="confirmed" required>Die Einstellungen und DoH-Zugänge des Hauptservers auf diesem Knoten verwenden. Die lokale Konfiguration bleibt auf der Festplatte.</label>', 'Cluster beitreten', !c.secure))}</div>`
+    )
+  }
+  return (
+    head +
+    status +
+    (c.role === 'primary' && c.managed
+      ? card(
+          'Replikat einladen',
+          '<p>Der Code gilt zehn Minuten für genau einen Knoten. Gib ihn nur an dessen Administrator weiter.</p>' +
+            managementForm('invite', nodeField(), 'Einladung erstellen') +
+            '<div id="invitation" hidden></div><div id="withdraw"></div>',
+        )
+      : '')
+  )
+}
+function updates() {
+  const u = state.updates
+  if (!u) return card('Updates', empty('Updates sind hier nicht verfügbar.'))
+  const summary = card(
+    'Installierte Version',
+    `<div class="item"><h3>Resolvia ${esc(u.version)}</h3>${badge(u.docker ? 'Container' : u.hosted ? 'konsoleH' : 'Node.js', 'cached')}</div>
+    ${u.failed ? '<p class="notice danger">Die neue Version konnte nicht starten. Die vorherige Version wurde wieder geladen.</p>' : ''}`,
+  )
+  if (u.docker)
+    return (
+      summary +
+      card(
+        'Über Docker aktualisieren',
+        '<p>Wähle die neue Image-Version in der Compose-Datei. Lade das Image mit docker compose pull und starte den Dienst mit docker compose up -d neu.</p>',
+      )
+    )
+  if (u.pending)
+    return (
+      summary +
+      card(
+        'Update vorbereitet',
+        u.hosted
+          ? 'Starte die Anwendung in konsoleH neu.'
+          : 'Der Dienst startet neu. Bitte anschließend erneut anmelden.',
+      )
+    )
+  return (
+    summary +
+    card(
+      'Update prüfen',
+      `<p>Wähle ein signiertes Resolvia-Paket bis 4 MB.${u.feed ? ' Ohne Datei prüft Resolvia die eingerichtete HTTPS-Quelle.' : ''} Einstellungen und Gerätedaten bleiben erhalten.</p>
+    <form class="manage" id="checkRelease"><label>Updatepaket<input type="file" name="bundle" accept=".resolvia" ${u.feed ? '' : 'required'}></label>
+    <button class="primary" type="submit">Update prüfen</button><p class="danger" role="alert"></p></form>
+    <div id="releasePreview" aria-live="polite"></div>`,
+    )
+  )
+}
+async function submitManagement(form, data) {
+  const action = form.dataset.manage
+  if (form.id === 'checkRelease') {
+    const result = $('#releasePreview')
+    result.replaceChildren()
+    const file = data.bundle
+    if (file.size > 4194304) throw Error('Das Paket darf maximal 4 MB groß sein.')
+    let encoded
+    if (file.name)
+      encoded = await new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(reader.result.split(',')[1])
+        reader.onerror = () => reject(Error('Datei nicht lesbar.'))
+        reader.readAsDataURL(file)
+      })
+    const info = await api('updates', { action: 'check', file: encoded })
+    result.innerHTML =
+      `<div class="item"><h3>Resolvia ${esc(info.version)}</h3>${badge('Signatur gültig', 'forward')}</div><p>SHA-256 · ${esc(info.hash)}</p>
+    <p class="notice">${state.updates.hosted ? 'Bitte nach der Installation in konsoleH neu starten.' : 'Der Neustart unterbricht DNS kurzzeitig und beendet deine Sitzung.'}</p>` +
+      managementForm(
+        'install',
+        `<input type="hidden" name="hash" value="${esc(info.hash)}">`,
+        'Update installieren',
+      )
+    return
+  }
+  if (action === 'install') {
+    const result = await api('updates', { action, ...data })
+    if (!result.restart) return load()
+    $('#releasePreview').textContent = 'Neustart läuft …'
+    setTimeout(() => location.reload(), 3500)
+    return
+  }
+  const result = await api('cluster', {
+    ...data,
+    action,
+    confirmed: data.confirmed === 'on',
+    code: data.code?.trim(),
+  })
+  await load()
+  if (action === 'invite' && $('#invitation')) {
+    const box = $('#invitation')
+    box.hidden = false
+    box.dataset.node = result.name
+    box.innerHTML = `<p>Einladung für <b>${esc(result.name)}</b> · ${esc(result.primary)} · gültig bis ${date(result.until)}</p><div class="toolbar"><input id="joinCode" readonly aria-label="Einmalcode" value="${esc(result.code)}">${button('copyCode', 'Code kopieren', 'copy')}</div><p>Nach Verlassen der Seite wird der Code nicht mehr angezeigt.</p>`
+  } else
+    notify(
+      {
+        create: 'Cluster erstellt',
+        join: 'Beitritt und erste Synchronisierung abgeschlossen',
+        revoke: 'Zugang widerrufen',
+      }[action],
+    )
 }
 function render() {
   if (!state) return
@@ -465,7 +602,7 @@ function render() {
   $('#content').innerHTML =
     `<div class="row heading"><h1>${pages[page]}</h1>${button('test', 'DNS testen', 'pulse', 'primary')}</div>
   ${locked ? '<p class="notice">Dieses Replikat übernimmt seine Einstellungen vom Hauptserver.</p>' : ''}
-  ${{ dashboard, log: logs, filters, upstreams, clients, cluster, failover }[page]()}`
+  ${{ dashboard, log: logs, filters, upstreams, clients, cluster, failover, updates }[page]()}`
   if (locked)
     $('#content')
       .querySelectorAll(
@@ -483,7 +620,12 @@ async function load(auto = false) {
   if (auto && page === 'log' && $('#records')) $('#records').innerHTML = records()
   else if (auto && page === 'failover' && $('#failoverStatus'))
     $('#failoverStatus').innerHTML = failoverStatus()
-  else if (!auto || ['dashboard', 'cluster'].includes(page)) render()
+  else if (auto && page === 'cluster' && $('#clusterStatus')) {
+    $('#clusterStatus').innerHTML = clusterStatus()
+    const invite = $('#invitation')
+    if (invite && !state.cluster.invites?.some((i) => i.name === invite.dataset.node))
+      invite.replaceChildren()
+  } else if (!auto || page === 'dashboard') render()
 }
 async function save(data) {
   await api('settings', data)
@@ -497,7 +639,10 @@ document.addEventListener('submit', async (e) => {
   const submit = form.querySelector('button[type="submit"]') ?? form.querySelector('button')
   submit.disabled = true
   try {
-    if (form.id === 'auth') {
+    if (form.classList.contains('manage')) {
+      form.querySelector('[role=alert]').textContent = ''
+      await submitManagement(form, data)
+    } else if (form.id === 'auth') {
       $('#loginError').textContent = ''
       await api('login', data)
       form.reset()
@@ -542,12 +687,14 @@ document.addEventListener('submit', async (e) => {
       })
     else await save({ action: form.id, ...data })
   } catch (error) {
-    if (form.id === 'auth') $('#loginError').textContent = error.message
+    if (form.classList.contains('manage')) form.querySelector('[role=alert]').textContent = error.message
+    else if (form.id === 'auth') $('#loginError').textContent = error.message
     else if (form.id === 'test') $('#result').textContent = error.message
     else if (form.id === 'failoverForm' && $('#failoverError'))
       $('#failoverError').textContent = error.message
     else notify(error.message)
   } finally {
+    if (form.classList.contains('manage') && form.elements.password) form.elements.password.value = ''
     submit.disabled = false
   }
 })
@@ -563,6 +710,22 @@ document.addEventListener('click', async (e) => {
   btn.disabled = true
   try {
     switch (action) {
+      case 'copyCode':
+        await navigator.clipboard.writeText($('#joinCode').value)
+        notify('Einmalcode kopiert')
+        break
+      case 'removePeer':
+        $('#withdraw').innerHTML =
+          '<p class="notice">Zugang von ' +
+          esc(id) +
+          ' sperren? Bereits übertragene Daten bleiben auf dem Knoten.</p>' +
+          managementForm(
+            'revoke',
+            '<input type="hidden" name="name" value="' + esc(id) + '">',
+            'Zugang widerrufen',
+          )
+        $('#withdraw input[type=password]').focus()
+        break
       case 'menu':
         if (matchMedia('(max-width: 1000px)').matches) {
           $('aside').classList.toggle('open')

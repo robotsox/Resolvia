@@ -1,0 +1,55 @@
+name: resolvia
+services:
+  resolvia:
+    image: robotsox/resolvia:0.3.0
+    platform: linux/amd64
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      HOST_IP: "0.0.0.0"
+      PORT: "3300"
+      DATA_DIR: /app/data
+      PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:-http://127.0.0.1:3300}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?Zuerst sh setup.sh ausführen}"
+      DOH_TOKEN: "${DOH_TOKEN:?DOH_TOKEN fehlt}"
+      FAILOVER_SECRET: "${FAILOVER_SECRET:?FAILOVER_SECRET fehlt}"
+      NODE_NAME: "${NODE_NAME:-dns-1}"
+      DOH_ORIGIN: "${DOH_ORIGIN:-}"
+      CLUSTER_STORAGE_SECRET: "${CLUSTER_STORAGE_SECRET:-}"
+      CLUSTER_PRIVATE: "${CLUSTER_PRIVATE:-0}"
+      CLUSTER_TOKEN: "${CLUSTER_TOKEN:-}"
+      CLUSTER_PRIMARY: "${CLUSTER_PRIMARY:-}"
+    ports:
+      - "127.0.0.1:3300:3300/tcp"
+    volumes:
+      - settings:/app/data
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          const tls = process.env.HTTP3 === '1';
+          const client = require(tls ? 'node:https' : 'node:http');
+          const origin = new URL(process.env.PUBLIC_ORIGIN);
+          client.get({host:'127.0.0.1', port:process.env.PORT,
+          headers:{Host:origin.host}, servername:origin.hostname,
+          signal:AbortSignal.timeout(4000)}, res => {
+          res.resume(); res.on('end', () => process.exit(res.statusCode === 200 ? 0 : 1))
+          }).on('error', () => process.exit(1))
+      interval: 30s
+      timeout: 6s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+volumes:
+  settings:
+    name: "${RESOLVIA_VOLUME:-resolvia_vserver_data}"
