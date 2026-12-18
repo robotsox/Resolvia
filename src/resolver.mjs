@@ -1,3 +1,4 @@
+import { cacheStore } from './cache-store.mjs'
 import { upstreamPool } from './upstream-pool.mjs'
 import { queryLog } from './query-log.mjs'
 import { historyStore, interval } from './history.mjs'
@@ -36,13 +37,28 @@ export function resolver(settings, exchange = forward, now = () => performance.n
   }
   const currentRevision = () => settings.cacheRevision ?? settings.revision
   const limit = () => (settings.value.cache === false ? 0 : (settings.value.cacheLimit ?? 2048))
+  const transfer = cacheStore(dir, cache, settings, now, limit)
   let generation = 0
+  let upstreams = JSON.stringify(settings.value.upstreams)
+  function revalidateCache() {
+    generation++
+    const next = JSON.stringify(settings.value.upstreams)
+    if (next !== upstreams) cache.clear()
+    else
+      for (const [key, item] of cache)
+        if (settings.blocked(item.name) || item.aliases.some(settings.blocked)) cache.delete(key)
+    upstreams = next
+    revision = currentRevision()
+    prune()
+  }
   function clearCache(name) {
     // Responses already in flight must not repopulate entries after a purge.
     generation++
+    transfer?.discard()
     const before = cache.size
     if (name === undefined) cache.clear()
     else for (const [key, item] of cache) if (item.name === name) cache.delete(key)
+    upstreams = JSON.stringify(settings.value.upstreams)
     return before - cache.size
   }
   function reconcile() {
@@ -143,7 +159,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       ...(details && { details }),
       shared: totals.shared,
       daily,
-      storageError: storageError || queries.failed,
+      storageError: storageError || queries.failed || !!transfer?.failed,
       upstreamTimings: timings(),
       log: queries.latest().slice(0, logLimit),
       cacheSize: cache.size,
@@ -271,11 +287,17 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       stats.clearNames()
     },
     queryPage: queries.page,
+    relations: queries.relations,
+    revalidateCache,
     flushQueries: queries.flush,
     closePool,
     closeQueries: queries.close,
     dayRanks: stats.dayRanks,
-    checkpoint() {
+    checkpoint(includeCache = true) {
+      if (includeCache && transfer) {
+        prune()
+        transfer.save()
+      }
       queries.checkpoint()
       stats.checkpoint()
     },

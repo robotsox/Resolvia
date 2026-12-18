@@ -112,6 +112,7 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) void offerPasskeys()
 })
 function login() {
+  hideTip()
   scope = ''
   query = filter = ''
   logSeq++
@@ -150,6 +151,91 @@ async function api(route, body) {
   if (!response.ok) throw Error(data.error || 'Anfrage fehlgeschlagen')
   return data
 }
+const chartTip = document.createElement('div')
+chartTip.id = 'chart-tip'
+chartTip.setAttribute('role', 'tooltip')
+chartTip.hidden = true
+document.body.append(chartTip)
+let activeTip, tipX, tipY
+function tipAttr(title, items) {
+  return `data-tip="${esc(JSON.stringify([title, items]))}"`
+}
+function hideTip() {
+  activeTip?.classList.remove('tip-active')
+  activeTip = null
+  chartTip.hidden = true
+}
+function showTip(target, x, y) {
+  if (!target) return hideTip()
+  if (activeTip !== target) {
+    hideTip()
+    activeTip = target
+    target.classList.add('tip-active')
+    const [title, items] = JSON.parse(target.dataset.tip)
+    chartTip.innerHTML =
+      `<strong>${esc(title)}</strong>` +
+      items
+        .map(
+          ([color, label, value]) =>
+            `<div><i class="swatch-${color}"></i>${esc(label)}<b>${esc(value)}</b></div>`,
+        )
+        .join('')
+    chartTip.hidden = false
+  }
+  tipX = x
+  tipY = y
+  const w = chartTip.offsetWidth,
+    h = chartTip.offsetHeight
+  const clamp = (v, max) => Math.max(8, Math.min(v, max - 8))
+  chartTip.style.left = clamp(x + 16 + w > innerWidth ? x - w - 16 : x + 16, innerWidth - w) + 'px'
+  chartTip.style.top = clamp(y - h - 14 > 8 ? y - h - 14 : y + 22, innerHeight - h) + 'px'
+}
+function pointTip(event) {
+  const target = event.target.closest('[data-tip]')
+  if (target || activeTip) showTip(target, event.clientX, event.clientY)
+}
+document.addEventListener('pointermove', (e) => {
+  if (e.pointerType !== 'touch') pointTip(e)
+})
+document.addEventListener('pointerdown', pointTip)
+document.addEventListener('pointerout', (e) => {
+  if (!e.relatedTarget && e.pointerType !== 'touch') hideTip()
+})
+window.addEventListener(
+  'scroll',
+  () => {
+    if (activeTip && document.elementFromPoint(tipX, tipY)?.closest('[data-tip]') !== activeTip) hideTip()
+  },
+  true,
+)
+window.addEventListener('resize', hideTip)
+window.addEventListener('blur', hideTip)
+document.addEventListener('focusout', (e) => {
+  if (e.target.contains(activeTip)) hideTip()
+})
+document.addEventListener('click', (e) => {
+  if (e.target.closest('[data-tip]')) pointTip(e)
+})
+document.addEventListener('focusin', (e) => {
+  if (e.target.matches('[data-plot]:focus-visible')) navigatePlot(e.target, 0)
+})
+function navigatePlot(plot, step) {
+  const targets = plot.hasAttribute('data-tip') ? [plot] : [...plot.querySelectorAll('[data-tip]')]
+  const i = targets.indexOf(activeTip)
+  const target = targets[Math.min(targets.length - 1, Math.max(0, i < 0 ? targets.length - 1 : i + step))]
+  if (!target) return
+  const rect = target.getBoundingClientRect()
+  showTip(target, rect.left + rect.width / 2, rect.top + rect.height / 2)
+}
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') hideTip()
+  if (e.target.matches('[data-plot]') && ['ArrowLeft', 'ArrowRight'].includes(e.key)) {
+    e.preventDefault()
+    navigatePlot(e.target, e.key === 'ArrowRight' ? 1 : -1)
+  }
+})
+const plotAttr = 'data-plot tabindex="0" aria-describedby="chart-tip"'
+const intervalTitle = (time) => date(time) + ' – ' + clock(time + 900000)
 function chart(points) {
   const top = Math.max(4, Math.ceil(Math.max(...points.map((p) => p.total)) / 4) * 4)
   const x = (i) => 44 + (630 * i) / (points.length - 1)
@@ -172,7 +258,19 @@ function chart(points) {
       return `<linearGradient id="area${i}" x2="0" y2="1"><stop stop-color="${color}" stop-opacity=".22"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient><path d="${line}V194H44Z" fill="url(#area${i})"/><path d="${line}" stroke="${color}" stroke-width="2.5" stroke-linejoin="round" fill="none"/>`
     })
     .join('')
-  return `<svg class="chart" role="img" aria-label="Alle Anfragen, blockierte Anfragen und Cache-Treffer pro Viertelstunde" viewBox="0 0 700 234">${lines}${labels}${paths}${points.map((p, i) => `<rect x="${x(i) - 315 / (points.length - 1)}" width="${630 / (points.length - 1)}" y="12" height="185"><title>${clock(p.time)} · ${num(p.total)} Anfragen · ${num(p.blocked)} blockiert · ${num(p.cached)} Cache-Treffer</title></rect>`).join('')}</svg>`
+  return `<svg class="chart" ${plotAttr} role="img" aria-label="Alle Anfragen, blockierte Anfragen und Cache-Treffer pro Viertelstunde" viewBox="0 0 700 234">${lines}${labels}${paths}${points
+    .map(
+      (p, i) =>
+        `<rect x="${x(i) - 315 / (points.length - 1)}" width="${630 / (points.length - 1)}" y="12" height="185" ${tipAttr(
+          intervalTitle(p.time),
+          [
+            ['blue', 'Alle Anfragen', num(p.total)],
+            ['red', 'Blockiert', num(p.blocked)],
+            ['green', 'Cache-Treffer', num(p.cached)],
+          ],
+        )}></rect>`,
+    )
+    .join('')}</svg>`
 }
 const publicMarker =
   '<span class="badge cached public-name" title="Frei gewählter Name aus der öffentlichen DoH-Adresse">Öffentlich</span>'
@@ -180,6 +278,12 @@ const groups = ['Top Clients', 'Top Upstreams', 'Top-Domains']
 const groupHours = (i) =>
   Math.min(24, state.config[['clientHours', 'retentionHours', 'domainHours'][i]] ?? 24)
 const inspectButton = (id, label = 'Details') => button('inspect', label + icon('arrow'), '', 'inspect', id)
+function relationAttrs(field, name, alias = false, range = 'dashboard') {
+  return `data-relation="${field}" data-name="${esc(name)}" data-alias="${!!alias}" data-range="${range}"`
+}
+function relationLink(field, name, alias, range) {
+  return `<button type="button" class="relation-link" ${relationAttrs(field, name, alias, range)}><bdi>${esc(name)}</bdi></button>`
+}
 function leaderCards(leaders, day) {
   return leaders
     .map((rows, i) =>
@@ -189,6 +293,8 @@ function leaderCards(leaders, day) {
           ? rows
               .map(([name, count, publicName], index) => {
                 const row = `<small>${index + 1}</small><span title="${esc(name)}">${esc(name)}</span>${publicName ? publicMarker : ''}<b>${num(count)}</b>`
+                if (i !== 1)
+                  return `<button class="rank" ${relationAttrs(i === 0 ? 'client' : 'domain', name, publicName, day ?? 'dashboard')}>${row}</button>`
                 return day
                   ? `<div class="rank">${row}</div>`
                   : `<button class="rank" data-click="inspect" data-id="${i}" data-name="${esc(name)}">${row}</button>`
@@ -196,7 +302,7 @@ function leaderCards(leaders, day) {
               .join('')
           : empty(state.config.logging ? 'Noch keine Daten' : 'Protokollierung deaktiviert')) +
           (!day && rows.length ? inspectButton(i, 'Alle ansehen') : ''),
-        '<small>' + (day || groupHours(i) + ' Std.') + '</small>',
+        '<small>' + (day ? 'UTC' : groupHours(i) + ' Std.') + '</small>',
       ),
     )
     .join('')
@@ -231,39 +337,85 @@ function timingRows(data) {
     })
     .sort((a, b) => (a.latest ?? Infinity) - (b.latest ?? Infinity))
 }
-async function explore(id, search = '', initialSort) {
-  const index = Number(id)
+const drillStack = []
+insight.addEventListener('close', () => (drillStack.length = 0))
+async function openRelation(link) {
+  const { relation: field, name, alias, range } = link.dataset
+  const filter = {
+    field,
+    name,
+    alias: alias === 'true',
+    range: /^\d+$/.test(range) ? Number(range) : range,
+    view: page === 'dashboard' ? scope : '',
+  }
+  if (insight.open) {
+    const table = $('.detail-table')
+    drillStack.push({ children: [...insight.childNodes], scroll: table?.scrollTop || 0, focus: link })
+    if (drillStack.length > 6) drillStack.shift()
+  }
+  await explore('relation', '', null, filter)
+}
+async function explore(id, search = '', initialSort, relation) {
+  const index = relation ? (relation.field === 'client' ? 2 : 0) : Number(id)
   const ranked = Number.isInteger(index)
   const timings = id === 'timings'
   const minutes = id === 'minutes'
-  const title = ranked
-    ? groups[index]
-    : timings
-      ? 'Upstream-Antwortzeiten'
-      : minutes
-        ? 'Abfragen pro Minute'
-        : 'Abfrageverlauf'
-  const data = scope ? state.dashboard?.data : state
+  const title = relation
+    ? (index === 2 ? 'Domains von ' : 'Clients für ') +
+      `<bdi>${esc(relation.name)}</bdi>` +
+      (relation.alias ? ' ' + publicMarker : '')
+    : ranked
+      ? groups[index]
+      : timings
+        ? 'Upstream-Antwortzeiten'
+        : minutes
+          ? 'Abfragen pro Minute'
+          : 'Abfrageverlauf'
+  const selected = relation ? relation.view : scope
+  const data = selected ? state.dashboard?.data : state
   if (!data) return
-  const subtitle = ranked
-    ? groupHours(index) + ' Std.'
-    : timings
-      ? 'Letzte 50 erfolgreiche Messungen je Server'
-      : minutes
-        ? 'Letzte Stunde'
-        : period / 4 + ' Std. · je 15 Minuten'
-  insight.innerHTML = `<div class="row"><div><h2 id="detailTitle">${title}</h2><p>${esc(scopeName())} · ${subtitle} · Stand ${clock(Date.now())}</p></div><button aria-label="Schließen" autofocus>${icon('close')}</button></div><div id="detailView">Wird geladen …</div>`
+  const hours = Math.min(...['domainHours', 'clientHours', 'queryHours'].map((k) => state.config[k] ?? 24))
+  const subtitle = relation
+    ? typeof relation.range === 'number'
+      ? new Date(relation.range).toLocaleDateString('de-AT', { timeZone: 'UTC' }) + ' UTC'
+      : (relation.range === 'dashboard' ? Math.min(24, hours) : hours) + ' Std. · Abfrageprotokoll'
+    : ranked
+      ? groupHours(index) + ' Std.'
+      : timings
+        ? 'Letzte 50 erfolgreiche Messungen je Server'
+        : minutes
+          ? 'Letzte Stunde'
+          : period / 4 + ' Std. · je 15 Minuten'
+  insight.innerHTML = `<div class="row"><div><h2 id="detailTitle">${title}</h2><p>${esc(selected ? scopeName() : state.cluster.name)} · ${subtitle} · Stand ${clock(Date.now())}</p></div><button aria-label="Schließen" autofocus>${icon('close')}</button></div><div id="detailView">Wird geladen …</div>`
   insight.querySelector('button').onclick = () => insight.close()
   const view = $('#detailView')
-  insight.showModal()
+  if (!insight.open) insight.showModal()
+  insight.scrollTop = 0
+  if (drillStack.length) {
+    const back = document.createElement('button')
+    back.className = 'detail-back'
+    back.innerHTML = icon('arrow') + 'Zurück'
+    back.onclick = () => {
+      const previous = drillStack.pop()
+      insight.replaceChildren(...previous.children)
+      previous.focus.focus({ preventScroll: true })
+      $('.detail-table').scrollTop = previous.scroll
+    }
+    insight.prepend(back)
+    back.focus()
+  }
+  if (relation && selected)
+    view.textContent = 'Warte auf die ausgewählten Knoten … Das kann bis zu 25 Sekunden dauern.'
   let rows,
     columns,
     notes = []
-  let missing = scope && state.dashboard.missing
+  let missing = selected && state.dashboard?.missing
   if (ranked) {
     let report
     try {
-      report = await api('rankings?view=' + encodeURIComponent(scope))
+      report = relation
+        ? await api('relations', relation)
+        : await api('rankings?view=' + encodeURIComponent(scope))
     } catch (e) {
       view.textContent = e.message
       return
@@ -278,23 +430,38 @@ async function explore(id, search = '', initialSort) {
       avg: 'Ø Antwortzeit',
       last: 'Zuletzt',
     }
-    rows = report.leaders[index].map(([name, total, alias], j) => {
-      const [n, blocked, cached, errors, elapsed, last] = report.details?.[index]?.[j] ?? []
-      return {
-        name,
-        total,
-        alias,
-        last: last || null,
-        ...(n === total && n > 0 && { blocked, cached, errors, avg: elapsed / 10 / n }),
-      }
-    })
-    if (report.truncated)
-      notes.push('Ranglisten sind auf die häufigsten 500 Einträge je Host und insgesamt begrenzt.')
-    if (rows.some((r) => r.avg == null)) notes.push('Für ältere Daten liegen teilweise nur Summen vor.')
-    if (index === 1)
-      notes.push(
-        'Nach Hostname zusammengefasst. Ø Antwortzeit misst die gesamte DNS-Auflösung ohne Cache-Treffer.',
-      )
+    if (relation) {
+      rows = report.rows.map((r) => ({ ...r, avg: r.total ? r.elapsed / 10 / r.total : null }))
+      if (report.truncated)
+        notes.push(
+          selected
+            ? 'Begrenzt auf 500 Einträge je Knoten und insgesamt.'
+            : 'Die Auswertung ist auf 20.000 verschiedene Einträge begrenzt.',
+        )
+      if (!state.config.logging) notes.push('Protokollierung deaktiviert.')
+      else
+        notes.push(
+          'Nur noch gespeicherte Einzelabfragen sind enthalten. Wähle einen Namen, um die Gegenrichtung zu öffnen.',
+        )
+    } else {
+      rows = report.leaders[index].map(([name, total, alias], j) => {
+        const [n, blocked, cached, errors, elapsed, last] = report.details?.[index]?.[j] ?? []
+        return {
+          name,
+          total,
+          alias,
+          last: last || null,
+          ...(n === total && n > 0 && { blocked, cached, errors, avg: elapsed / 10 / n }),
+        }
+      })
+      if (report.truncated)
+        notes.push('Ranglisten sind auf die häufigsten 500 Einträge je Host und insgesamt begrenzt.')
+      if (rows.some((r) => r.avg == null)) notes.push('Für ältere Daten liegen teilweise nur Summen vor.')
+      if (index === 1)
+        notes.push(
+          'Nach Hostname zusammengefasst. Ø Antwortzeit misst die gesamte DNS-Auflösung ohne Cache-Treffer.',
+        )
+    }
   } else if (timings) {
     columns = {
       name: 'Server',
@@ -337,6 +504,11 @@ async function explore(id, search = '', initialSort) {
     if (k === 'last' || k === 'time') return date(v)
     if (typeof v === 'number')
       return num(v) + (['avg', 'latest', 'median', 'p95'].includes(k) ? ' ms' : k === 'rate' ? ' %' : '')
+    if (k === 'name' && ranked && index !== 1)
+      return (
+        relationLink(index === 2 ? 'domain' : 'client', v, row.alias, relation?.range) +
+        (row.alias ? ' ' + publicMarker : '')
+      )
     return esc(v) + (k === 'name' && row.alias ? ' ' + publicMarker : '')
   }
   let sort = ranked ? 'total' : timings ? 'latest' : initialSort || 'time',
@@ -420,14 +592,14 @@ function analytics(state) {
   const bars = state.perMinute
     .map(
       ({ time, total }, i) =>
-        `<rect x="${i * 10 + 1}" width="7" y="${99 - (96 * total) / max}" height="${1 + (96 * total) / max}" rx="1"><title>${clock(time)} · ${num(total)}</title></rect>`,
+        `<g><rect x="${i * 10 + 1}" width="7" y="${99 - (96 * total) / max}" height="${1 + (96 * total) / max}" rx="1"/><rect x="${i * 10}" width="10" height="100" fill="transparent" ${tipAttr(date(time), [['blue', 'Anfragen pro Minute', num(total)]])}/></g>`,
     )
     .join('')
   const lists = leaderCards(state.leaders)
   return (
     card(
       'Abfragen pro Minute',
-      `<svg class="bars" viewBox="0 0 600 100" preserveAspectRatio="none">${bars}</svg><div class="axis">${[0, 15, 30, 45, 59].map((i) => '<small>' + clock(state.perMinute[i].time) + '</small>').join('')}</div>`,
+      `<svg class="bars" ${plotAttr} aria-label="Abfragen pro Minute" viewBox="0 0 600 100" preserveAspectRatio="none">${bars}</svg><div class="axis">${[0, 15, 30, 45, 59].map((i) => '<small>' + clock(state.perMinute[i].time) + '</small>').join('')}</div>`,
       '<div class="chart-tools">' +
         badge(num(state.perMinute.at(-1).total) + ' aktuell', 'cached') +
         inspectButton('minutes') +
@@ -452,7 +624,7 @@ function cache() {
     ) +
     card(
       'Cache-Größe',
-      `<p>Ein Eintrag entspricht einer DNS-Antwort. Beim Verkleinern entfallen die am längsten ungenutzten Antworten zuerst. Mit 0 deaktivierst du den Cache.</p>
+      `<p>Beim regulären Neustart und Update übernimmt dieser Server noch gültige Antworten mit ihrer Restlaufzeit. Ein Eintrag entspricht einer DNS-Antwort. Beim Verkleinern entfallen die am längsten ungenutzten Antworten zuerst. Mit 0 deaktivierst du den Cache.</p>
     ${
       readonly()
         ? '<p class="notice">Das Größenlimit legt der Hauptserver fest.</p>'
@@ -523,10 +695,22 @@ function trend(series, field, unit, color) {
   const bars = values
     .map((v, i) => {
       const h = v === null ? 0 : Math.max(1, (90 * v) / peak)
-      return `<g><rect x="${w * i + w * 0.1}" width="${w * 0.8}" y="${94 - h}" height="${h}" rx="2" fill="${color}"/><rect x="${w * i}" width="${w}" height="95" fill="transparent"><title>${clock(series[i].time)} · ${v === null ? 'Keine Messung' : num(v) + ' ' + unit}</title></rect></g>`
+      return `<g><rect x="${w * i + w * 0.1}" width="${w * 0.8}" y="${94 - h}" height="${h}" rx="2" fill="${color}"/><rect x="${w * i}" width="${w}" height="95" fill="transparent" ${tipAttr(
+        intervalTitle(series[i].time),
+        field === 'ratio'
+          ? [
+              ['green', 'Trefferquote', v === null ? '–' : num(v) + ' %'],
+              ['green', 'Cache-Treffer', num(series[i].cached)],
+              ['blue', 'Cachefähig', num(series[i].eligible)],
+            ]
+          : [
+              ['blue', 'Ø Antwortzeit', v === null ? '–' : num(v) + ' ms'],
+              ['blue', 'Alle Anfragen', num(series[i].total)],
+            ],
+      )}/></g>`
     })
     .join('')
-  return `<div class="trend"><small>${num(peak)} ${unit}</small><svg role="img" aria-label="${field === 'ratio' ? 'Cache-Trefferquote' : 'Mittlere Antwortzeit'} pro Viertelstunde" viewBox="0 0 600 96" preserveAspectRatio="none"><path d="M0 4H600M0 49H600M0 94H600" stroke="var(--line)" stroke-dasharray="4 4"/>${bars}</svg>
+  return `<div class="trend"><small>${num(peak)} ${unit}</small><svg ${plotAttr} role="img" aria-label="${field === 'ratio' ? 'Cache-Trefferquote' : 'Mittlere Antwortzeit'} pro Viertelstunde" viewBox="0 0 600 96" preserveAspectRatio="none"><path d="M0 4H600M0 49H600M0 94H600" stroke="var(--line)" stroke-dasharray="4 4"/>${bars}</svg>
   <div class="axis">${[0, 0.33, 0.66, 1].map((f) => '<small>' + clock(series[Math.round((series.length - 1) * f)].time) + '</small>').join('')}</div></div>`
 }
 function upstreamBars(data) {
@@ -541,13 +725,21 @@ function upstreamBars(data) {
   <div class="latency-range"><div class="latency-row scale"><span>Server / Protokoll</span><div>${axis}</div><span>Zuletzt</span></div>
   ${rows
     .map(
-      (m) => `<div class="latency-row">
+      (m) => `<div class="latency-row" ${plotAttr} ${tipAttr(
+        m.name + ' · ' + m.protocol + (scope ? ' · ' + m.node : ''),
+        [
+          ['blue', 'Letzte Antwort', m.latest == null ? m.result : num(m.latest) + ' ms'],
+          ['range', 'Median', m.median == null ? '–' : num(m.median) + ' ms'],
+          ['range', 'P95', m.p95 == null ? '–' : num(m.p95) + ' ms'],
+          ['gray', 'Messungen', m.samples ?? '–'],
+        ],
+      )}>
     <div><b>${esc(m.name)}</b><small>${esc(m.protocol)}${scope ? ' · ' + esc(m.node) : ''}</small></div>
     <svg height="28" width="100%" role="img" aria-label="${m.samples ? 'Median ' + num(m.median) + ' ms, P95 ' + num(m.p95) + ' ms' : 'Keine Verteilung'}">
       <line x2="100%" y1="14" y2="14" stroke="var(--line)"/>
       ${[0, 25, 50, 75, 100].map((x) => `<line x1="${x}%" x2="${x}%" y1="3" y2="25" stroke="var(--line)"/>`).join('')}
-      ${m.samples ? `<g><title>Median ${num(m.median)} ms · P95 ${num(m.p95)} ms · ${m.samples} Messungen</title><line x1="${pct(m.median)}" x2="${pct(m.p95)}" y1="14" y2="14" stroke="#9cb9ff" stroke-width="9" stroke-linecap="round"/></g>` : ''}
-      ${m.latest != null ? `<circle cx="${pct(m.latest)}" cy="14" r="6" fill="var(--blue)" stroke="var(--panel)" stroke-width="2"><title>${num(m.latest)} ms</title></circle>` : ''}
+      ${m.samples ? `<g><line x1="${pct(m.median)}" x2="${pct(m.p95)}" y1="14" y2="14" stroke="#9cb9ff" stroke-width="9" stroke-linecap="round"/></g>` : ''}
+      ${m.latest != null ? `<circle cx="${pct(m.latest)}" cy="14" r="6" fill="var(--blue)" stroke="var(--panel)" stroke-width="2"></circle>` : ''}
     </svg>
     ${m.latest != null ? '<b>' + num(m.latest) + ' ms</b>' : badge(m.result, m.result === 'Ausstehend' ? '' : 'errors')}
   </div>`,
@@ -763,7 +955,14 @@ function dashboardBody(state, detail) {
     ${card('Abfrageverlauf', `<div class="legend"><span>Alle Anfragen</span><span>Blockiert</span><span>Cache-Treffer</span>${inspectButton('series')}</div>${chart(series)}`, `<select id="period" aria-label="Zeitraum">${[4, 24, 96].map((n) => `<option value="${n}" ${period === n ? 'selected' : ''}>${n === 4 ? 'Letzte Stunde' : 'Letzte ' + n / 4 + ' Stunden'}</option>`).join('')}</select>`)}
     ${card(
       'Antworten',
-      `<div class="ring"><svg viewBox="0 0 104 104" stroke-width="12" fill="none"><circle cx="52" cy="52" r="42" stroke="var(--soft)"/>${ring}</svg><div><strong>${total ? num((blocked / total) * 100) + ' %' : '–'}</strong>Blockquote</div></div>
+      `<div class="ring" ${plotAttr} aria-label="Antwortverteilung" ${tipAttr(
+        num(total) + ' Anfragen · ' + period / 4 + ' Std.',
+        Object.values(kinds).map((text, i) => [
+          ['blue', 'red', 'green', 'yellow'][i],
+          text,
+          num(values[i]) + (total ? ' · ' + num((values[i] * 100) / total) + ' %' : ''),
+        ]),
+      )}><svg viewBox="0 0 104 104" stroke-width="12" fill="none"><circle cx="52" cy="52" r="42" stroke="var(--soft)"/>${ring}</svg><div><strong>${total ? num((blocked / total) * 100) + ' %' : '–'}</strong>Blockquote</div></div>
     <div class="distribution">${Object.values(kinds)
       .map((text, i) => `<span>${text} <b>${num(values[i])}</b></span>`)
       .join('')}</div>`,
@@ -792,8 +991,8 @@ const queryDate = new Intl.DateTimeFormat('de-AT', { day: '2-digit', month: '2-d
 function queryRow(e) {
   const status = e.status === 'NXDOMAIN' && e.kind !== 'blocked' ? 'NXDOMAIN' : kinds[e.kind]
   return `<tr>
-    <td class="query-domain"><bdi>${esc(e.domain)}</bdi><small>${esc(e.source || e.status)}</small></td>
-    <td class="query-client">${icon('clients')}<bdi>${esc(e.client)}</bdi>${e.publicName ? publicMarker : ''}</td>
+    <td class="query-domain">${relationLink('domain', e.domain, false, 'log')}<small>${esc(e.source || e.status)}</small></td>
+    <td class="query-client">${icon('clients')}${relationLink('client', e.client, e.publicName, 'log')}${e.publicName ? publicMarker : ''}</td>
     <td class="query-type">${esc(e.type)}<small>${esc(e.protocol)}</small></td>
     <td class="query-status">${badge(status, e.kind)}<small>${num(e.ms)} ms</small></td>
     <td class="query-time">${queryTime.format(e.time)}<small>${queryDate.format(e.time)}</small></td>
@@ -1069,7 +1268,7 @@ function deviceKeys() {
     return card(
       'Geräte verbinden',
       `<p>Persönliche DoH-Adressen und Schlüssel verwaltest du auf dem Hauptserver.</p>
-      ${state.config.devices.map((d) => `<div class="item"><h3>${esc(d.name)}</h3>${badge('Synchronisiert', 'forward')}</div>`).join('') || empty('Noch keine Geräte eingerichtet.')}`,
+      ${state.config.devices.map((d) => `<div class="item"><h3>${relationLink('client', d.name, false, 'log')}</h3>${badge('Synchronisiert', 'forward')}</div>`).join('') || empty('Noch keine Geräte eingerichtet.')}`,
     )
   const { secure } = state.services
   const { DoH, DoH3 } = state.protocols.modes
@@ -1087,7 +1286,7 @@ function deviceKeys() {
     card(
       'Geräteschlüssel',
       `<p>Verwende pro Gerät eine eigene DoH-Adresse, um es in „Top Clients“ zu erkennen. Der Standardzugang fasst alle Geräte mit demselben Hauptschlüssel zusammen.</p>
-    ${state.config.devices.map((d) => `<div class="item"><h3>${esc(d.name)}</h3><div class="toolbar">${button('copy', 'Adresse kopieren', 'copy', '', d.id)}${readonly() ? '' : button('revoke', 'Widerrufen', 'trash', '', d.id)}</div></div>`).join('')}
+    ${state.config.devices.map((d) => `<div class="item"><h3>${relationLink('client', d.name, false, 'log')}</h3><div class="toolbar">${button('copy', 'Adresse kopieren', 'copy', '', d.id)}${readonly() ? '' : button('revoke', 'Widerrufen', 'trash', '', d.id)}</div></div>`).join('')}
     ${readonly() ? '<p>Geräte werden auf dem Hauptserver verwaltet.</p>' : '<form id="device"><label>Gerätename<input name="name" required maxlength="50" placeholder="Laptop"></label><button class="primary">Gerät hinzufügen</button></form>'}`,
     )
   )
@@ -1508,6 +1707,7 @@ async function submitManagement(form, data) {
 }
 function render() {
   if (!state) return
+  hideTip()
   const hash = location.hash.slice(1)
   page = Object.hasOwn(pages, hash) ? hash : 'dashboard'
   document.title = pages[page] + ' · Resolvia'
@@ -1585,7 +1785,10 @@ async function load(auto = false) {
     const invite = $('#invitation')
     if (invite && !state.cluster.invites?.some((i) => i.name === invite.dataset.node))
       invite.replaceChildren()
-  } else if (!auto || (page === 'dashboard' && !$('#scope[open]') && !insight.open && !$('#period:focus')))
+  } else if (
+    !auto ||
+    (page === 'dashboard' && !$('#scope[open]') && !insight.open && !activeTip && !$('#period:focus'))
+  )
     render()
 }
 async function save(data) {
@@ -1810,6 +2013,11 @@ document.addEventListener('submit', async (e) => {
   }
 })
 document.addEventListener('click', async (e) => {
+  const relation = e.target.closest('button[data-relation]')
+  if (relation) {
+    await openRelation(relation)
+    return
+  }
   const picker = $('#scope[open]')
   if (picker && !picker.contains(e.target)) picker.open = false
   const btn = e.target.closest('button[data-click]')
@@ -2088,7 +2296,7 @@ document.addEventListener('change', (e) => {
     api('history?day=' + day)
       .then((rows) => {
         if (field.isConnected && field.valueAsNumber === day)
-          box.innerHTML = '<div class="leaders">' + leaderCards(rows, 'UTC') + '</div>'
+          box.innerHTML = '<div class="leaders">' + leaderCards(rows, day) + '</div>'
       })
       .catch((e) => notify(e.message))
   }

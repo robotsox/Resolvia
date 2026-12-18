@@ -32,6 +32,7 @@ export async function createApplication(env, updates, restart) {
   let failover,
     protocols,
     cancelGithub,
+    stats,
     stopped = false
   const timers = [],
     jobs = new Set()
@@ -57,6 +58,7 @@ export async function createApplication(env, updates, restart) {
     for (const timer of timers) clearInterval(timer)
     cancelGithub?.()
     await Promise.allSettled([...jobs])
+    stats?.reset()
     await failover?.close()
     await protocols?.close()
     dns.closePool()
@@ -90,7 +92,7 @@ export async function createApplication(env, updates, restart) {
       },
     })
     failover = stored.replica ? null : observer()
-    const stats = statistics(cluster, dns, config)
+    stats = statistics(cluster, dns, config)
     const poll = () => cluster.sync?.().catch((e) => console.warn(e.message))
     if (cluster.sync && !config.ready) await cluster.sync()
 
@@ -125,7 +127,7 @@ export async function createApplication(env, updates, restart) {
     })
     const servers = await protocols.start()
     process.once('exit', flush)
-    periodic(dns.checkpoint, 30000)
+    periodic(() => dns.checkpoint(false), 30000)
     periodic(dns.flushQueries, 1000)
     periodic(poll, 30000, true)
     periodic(stats.publish, 20000, true)

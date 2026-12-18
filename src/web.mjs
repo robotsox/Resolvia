@@ -91,6 +91,7 @@ export function web({
   const canBenchmark = limiter(10, 60000),
     canChallenge = limiter(50, 60000),
     canReport = limiter(600, 60000),
+    canPoll = limiter(3500, 60000),
     canRedeem = limiter(60, 60000),
     canManage = limiter(20, 60000),
     canLogin = limiter(15, 60000),
@@ -134,9 +135,24 @@ export function web({
         const node = url.searchParams.get('node')
         const authorized = () => cluster.authorize?.(node, req.headers.authorization || '')
         if (!authorized()) return error(403, 'Kein Zugriff')
+        if (url.searchParams.get('operation') === 'poll') {
+          if (!canPoll()) return error(429, 'Zu viele Anfragen')
+          await read(req, 128)
+          if (!authorized()) return error(403, 'Kein Zugriff')
+          return send(200, { jobs: stats.tasks(node) })
+        }
         if (!canReport()) return error(429, 'Zu viele Anfragen')
         const data = await read(req, 1024 * 1024)
         if (!authorized()) return error(403, 'Kein Zugriff')
+        const operation = url.searchParams.get('operation')
+        if (operation === 'result') return send(200, stats.deliver(node, JSON.parse(data)))
+        if (operation === 'lookup') {
+          const filter = JSON.parse(data)
+          if (!filter.view || filter.range !== 'dashboard') return error(400, 'Ungültige Ansicht')
+          const result = await stats.lookup(filter)
+          if (!authorized()) return error(403, 'Kein Zugriff')
+          return send(200, result)
+        }
         return send(
           200,
           stats.receive(
@@ -320,6 +336,14 @@ export function web({
           return error(400, 'Passkey konnte nicht gespeichert werden. Adresse und Speicher prüfen.')
         }
       }
+      if (path === '/api/relations' && post) {
+        const membership = cluster.identity
+        const input = await json()
+        if (!authenticated() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
+        const result = await (stats ? stats.lookup(input) : dns.relations(input))
+        if (!authenticated() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
+        return send(200, result)
+      }
       if (path === '/api/queries' && post) {
         const membership = cluster.identity
         const rows = await dns.queryPage(await json())
@@ -467,7 +491,7 @@ export function web({
           if (cluster.sync || cluster.joining) return error(403, 'Einstellungen am Hauptserver ändern')
           if (data.action === 'retention') await confirmAction(data)
           await settings.update(data)
-          if (data.action === 'retention') dns.checkpoint()
+          if (data.action === 'retention') dns.checkpoint(false)
           else if (data.action === 'cacheLimit') dns.reconcile()
           else if (data.action !== 'listInterval') dns.clearCache()
           if (!settings.value.logging) dns.clearLog()

@@ -167,10 +167,13 @@ export function cluster(env, settings, dns, download = httpsData, options = {}) 
         stage = 'protocols'
         if (options.protocols) await options.protocols.inherit(snapshot.protocols, install)
         else install()
+        // The first pull after a restart can be identical to replica.json.
+        // Recheck stored aliases and upstreams instead of purging valid replies.
+        if (options.beforeApply || !dns.revalidateCache) dns.clearCache()
+        else dns.revalidateCache()
         options.beforeApply = undefined
-        dns.clearCache()
         if (!settings.value.logging) dns.clearLog()
-        else dns.checkpoint?.()
+        else dns.checkpoint?.(false)
         hash = createHash('sha256').update(data).digest('hex')
       } else if (!hash) throw Error('Konfiguration fehlt')
       last = now()
@@ -187,15 +190,16 @@ export function cluster(env, settings, dns, download = httpsData, options = {}) 
       busy = false
     }
   }
-  async function stats(json, view, detailed) {
+  async function stats(json, view, detailed, operation) {
     const target = new URL('/cluster/v1/stats', url)
     target.searchParams.set('node', name)
     if (view) target.searchParams.set('view', view)
     if (detailed) target.searchParams.set('details', '1')
+    if (operation) target.searchParams.set('operation', operation)
     const { data } = await download(target, {
       token,
       json,
-      timeout: 4000,
+      timeout: operation === 'lookup' ? 30000 : 4000,
       limit: 1024 * 1024,
       allowPrivate: env.CLUSTER_PRIVATE === '1',
     })

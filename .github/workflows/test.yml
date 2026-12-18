@@ -15,11 +15,13 @@ jobs:
       - name: Container starten und Weboberfläche prüfen
         run: |
           npm run setup > /dev/null
+          # Enable only the loopback DNS fixture in this isolated test environment.
+          echo 'ALLOW_PRIVATE_UPSTREAMS=1' >> .env
           docker compose up --build --detach
           curl --fail --silent --show-error --retry 15 --retry-all-errors --retry-delay 2 \
             --connect-timeout 2 --max-time 5 http://127.0.0.1:3000/ -o "$RUNNER_TEMP/index.html"
           grep -Fq '<title>Resolvia</title>' "$RUNNER_TEMP/index.html"
-      - name: Statistiken nach Container-Neustart prüfen
+      - name: DNS-Cache und Statistiken nach Container-Neustart prüfen
         run: |
           node --env-file=.env scripts/test-restart.mjs before
           docker compose restart resolvia

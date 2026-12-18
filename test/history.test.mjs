@@ -5,25 +5,25 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { settings } from '../src/settings.mjs'
 import { resolver } from '../src/resolver.mjs'
-import { makeQuery, localReply } from '../src/wire.mjs'
+import { makeQuery, localReply, inspectReply } from '../src/wire.mjs'
 import { historyStore } from '../src/history.mjs'
 function setup(t) {
   const dir = mkdtempSync(join(tmpdir(), 'resolvia-stats-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   return { dir, cfg: settings(dir), folder: join(dir, 'statistics') }
 }
-test('Neustart erhält Cache-Zähler, Minuten, Verlauf und Ranglisten sowie Einzelabfragen ohne DNS-Antworten', async (t) => {
+test('Neustart erhält Cache-Zähler, Minuten, Verlauf und Ranglisten sowie Einzelabfragen und gültige DNS-Antworten', async (t) => {
   const { dir, cfg, folder } = setup(t)
   const dns = resolver(
     cfg,
-    async (s, p, q) => ({
-      data: localReply(p, q, 0),
-      addresses: [],
-      aliases: [],
-      ttl: 60,
-      offsets: [],
-      code: 0,
-    }),
+    async (s, p, q) => {
+      const data = Buffer.concat([
+        localReply(p, q, 0),
+        Buffer.from('c00c000100010000003c000401020304', 'hex'),
+      ])
+      data.writeUInt16BE(1, 6)
+      return { data, ...inspectReply(data, q) }
+    },
     undefined,
     dir,
   )
@@ -43,7 +43,7 @@ test('Neustart erhält Cache-Zähler, Minuten, Verlauf und Ranglisten sowie Einz
   assert.equal(snap.daily[0].cached, 1)
   assert.equal(snap.log.length, 2)
   assert.equal(snap.log[0].client, 'iphone')
-  assert.equal(snap.cacheSize, 0)
+  assert.equal(snap.cacheSize, 1)
   const counts = restored.inspect({ action: 'inspect' })
   assert.equal(counts.hits, 1)
   assert.equal(counts.misses, 1)

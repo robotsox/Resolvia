@@ -1,3 +1,4 @@
+import { relationFilter, relationRows } from './relations.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { randomBytes, createCipheriv, createDecipheriv } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
@@ -145,6 +146,54 @@ export function queryLog(settings, dir, clock = Date.now) {
     if (pending.length >= 128 && !failed) flush()
     if (pending.length < 128) pending.push(row)
   }
+  async function relations(input, max = 20000) {
+    const filter = relationFilter(input),
+      summary = relationRows()
+    const config = settings.value,
+      version = epoch
+    if (!config.logging) return summary.result()
+    if (readers >= 2) throw Error('Weitere Suche läuft bereits.')
+    const end = typeof filter.range === 'number' ? filter.range + 86400000 : Infinity
+    const first = Math.max(
+      trim(),
+      filter.range === 'dashboard'
+        ? (Math.floor(clock() / 900000) - 95) * 900000
+        : filter.range === 'log'
+          ? 0
+          : filter.range,
+    )
+    const accept = (event) => {
+      if (event.time >= first && event.time < end) summary.record(event, filter)
+    }
+    if (!db) {
+      if (failed) throw Error('Abfrageprotokoll nicht verfügbar.')
+      recent.forEach(accept)
+      return summary.result(max)
+    }
+    flush()
+    if (pending.length) throw Error('Abfrageprotokoll konnte nicht gespeichert werden.')
+    let id = serial
+    readers++
+    try {
+      const scan = db.prepare(
+        'SELECT id,data FROM batches WHERE id<=? AND last>=? AND first<? ORDER BY id DESC LIMIT 8',
+      )
+      while (id > 0) {
+        const batches = scan.all(id, first, Number.isFinite(end) ? end : Number.MAX_SAFE_INTEGER)
+        if (!batches.length) break
+        for (const batch of batches) {
+          for (const row of decode(batch.data)) accept(row)
+          id = batch.id - 1
+        }
+        await setImmediate()
+        if (version !== epoch || config !== settings.value || !db)
+          throw Error('Protokoll geändert. Bitte erneut suchen.')
+      }
+      return summary.result(max)
+    } finally {
+      readers--
+    }
+  }
   async function page({ before = 0, search = '', kind = '' }) {
     if (
       !Number.isSafeInteger(before) ||
@@ -207,6 +256,7 @@ export function queryLog(settings, dir, clock = Date.now) {
     checkpoint,
     clear,
     page,
+    relations,
     latest() {
       trim()
       return settings.value.logging ? recent : []

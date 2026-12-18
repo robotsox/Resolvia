@@ -1,3 +1,4 @@
+import { relationBroker } from './relations.mjs'
 const fields = ['total', 'blocked', 'cached', 'eligible', 'errors', 'ms']
 const maxRanks = 500
 // Separate user-chosen aliases from authenticated names even when the text matches.
@@ -179,7 +180,12 @@ export function statistics(cluster, dns, config, now = Date.now) {
       ? [...new Set([c.name, ...remote])]
       : [c.name, ...(c.peers ?? []).map((p) => p.name)]
   }
+  const broker = relationBroker(cluster, dns, hosts, (node) => {
+    const item = peers.get(node)
+    return item?.relations && now() - item.seen <= 90000
+  })
   function forget(node) {
+    broker.forget(node)
     peers.delete(node)
   }
   function primary(view, detailed) {
@@ -212,14 +218,18 @@ export function statistics(cluster, dns, config, now = Date.now) {
   function receive(node, input, view, detailed = false) {
     const all = hosts()
     check(node !== all[0] && all.includes(node))
-    peers.set(node, { seen: now(), data: report(input) })
-    return primary(view, detailed)
+    const relations = input.relations === 1
+    peers.set(node, { seen: now(), data: report(input), relations })
+    const response = primary(view, detailed)
+    if (relations) response.jobs = broker.tasks(node)
+    return response
   }
   async function exchange(view, detailed) {
     const exchangeStats = cluster.stats
-    const result = await exchangeStats(local(), view, detailed)
+    const result = await exchangeStats({ ...local(), relations: 1 }, view, detailed)
     check(cluster.stats === exchangeStats)
     remote = list(result.hosts, 101, name)
+    if (result.jobs?.length) void broker.runJobs(exchangeStats, result.jobs).catch(() => {})
     if (!view) return
     return {
       missing: list(result.missing, 101, name),
@@ -258,7 +268,11 @@ export function statistics(cluster, dns, config, now = Date.now) {
     receive,
     view,
     forget,
+    lookup: broker.lookup,
+    tasks: broker.tasks,
+    deliver: broker.deliver,
     reset() {
+      broker.stop()
       peers.clear()
       remote = []
     },
