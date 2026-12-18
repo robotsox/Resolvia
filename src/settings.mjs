@@ -2,9 +2,9 @@ import { strategies } from './upstream-pool.mjs'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { isIP } from 'node:net'
-import { domain } from './wire.mjs'
+import { listLimits, listURL, downloadList, parseList, storedBytes } from './blocklists.mjs'
 import { endpoint, httpsData } from './upstream.mjs'
+export { parseList }
 
 const defaults = {
   upstreams: ['https://cloudflare-dns.com/dns-query'],
@@ -19,29 +19,6 @@ const defaults = {
 }
 
 const validLimit = (n) => Number.isInteger(n) && n >= 0 && n <= 65536
-
-export function parseList(text, strict = false) {
-  const values = new Set()
-  for (let line of text.split('\n')) {
-    line = line.split('#', 1)[0].trim()
-    if (!line || line.startsWith('!')) continue
-    const parts = line.split(/\s+/)
-    const hosts = isIP(parts[0]) && parts.length > 1
-    if (!hosts && parts.length !== 1) {
-      if (strict) throw Error('Bitte eine Domain pro Zeile angeben.')
-      continue
-    }
-    for (const word of hosts ? parts.slice(1) : parts) {
-      const name = domain(word.replace(/^\|\|([^\^]+)\^$/, '$1').replace(/^\*\./, ''))
-      if (!name || isIP(name) || !name.includes('.') || name.endsWith('.localhost')) {
-        if (strict) throw Error('Ungültige Domain: ' + word.slice(0, 80))
-        continue
-      }
-      values.add(name)
-    }
-  }
-  return [...values]
-}
 
 function store(path, value) {
   const tmp = path + '.tmp'
@@ -60,7 +37,8 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
   config.cacheLimit ??= defaults.cacheLimit
   config.strategy ??= 'priority'
   if (!validLimit(config.cacheLimit)) throw Error('Ungültiges Cache-Limit')
-  const cache = new Map()
+  const cache = new Map(),
+    sizes = new Map()
   const path = (id) => join(dir, id + '.json')
   const busy = new Set()
   let denied,
@@ -76,14 +54,24 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     revision++
     cacheRevision++
   }
-  function save(changes) {
+  function save(
+    changes,
+    filtersChanged = ['lists', 'deny', 'allow'].some((key) => Object.hasOwn(changes, key)),
+  ) {
     const next = { ...config, ...changes }
     store(file, next)
     config = next
-    if (Object.hasOwn(changes, 'cacheLimit')) revision++
-    else rebuild()
+    if (filtersChanged) rebuild()
+    else {
+      revision++
+      if (!Object.hasOwn(changes, 'cacheLimit')) cacheRevision++
+    }
   }
-  for (const list of config.lists) cache.set(list.id, JSON.parse(readFileSync(path(list.id), 'utf8')))
+  function remember(id, entries, bytes = storedBytes(entries)) {
+    cache.set(id, entries)
+    sizes.set(id, bytes)
+  }
+  for (const list of config.lists) remember(list.id, JSON.parse(readFileSync(path(list.id), 'utf8')))
   function install(snapshot, beforeApply) {
     const { version, config: next, entries } = snapshot
     if (
@@ -99,7 +87,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
       !Array.isArray(next.upstreams) ||
       !next.upstreams.length ||
       next.upstreams.length > 4 ||
-      next.lists.length > 16 ||
+      next.lists.length > listLimits.sources ||
       !Array.isArray(next.deny) ||
       !Array.isArray(next.allow) ||
       typeof next.logging !== 'boolean' ||
@@ -115,7 +103,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
         !/^[a-f0-9-]{36}$/i.test(list.id) ||
         !Array.isArray(values) ||
         values.length !== list.count ||
-        (count += values.length) > 500000 ||
+        (count += values.length) > listLimits.entries ||
         !values.every((v) => typeof v === 'string')
       )
         throw Error('Ungültige Blockliste')
@@ -126,7 +114,8 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     next.strategy ??= 'priority'
     access = snapshot.access ?? null
     cache.clear()
-    for (const list of next.lists) cache.set(list.id, entries[list.id])
+    sizes.clear()
+    for (const list of next.lists) remember(list.id, entries[list.id])
     config = next
     installed = true
     rebuild()
@@ -136,25 +125,36 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
 
   async function refresh(id, addition) {
     const current = config.lists.find((item) => item.id === id) ?? addition
-    if (!current || busy.has(id)) throw Error('Liste fehlt oder wird gerade aktualisiert.')
+    if (!current) throw Error('Liste fehlt.')
+    if (busy.size) throw Error('Eine Blockliste wird bereits geladen. Bitte kurz warten.')
     busy.add(id)
     try {
-      const url = endpoint(current.url, true)
-      const { data } = await download(url, { limit: 12 * 1024 * 1024, timeout: 20000 })
-      const text = data.toString('utf8')
-      if (text.trimStart().startsWith('<')) throw Error('HTML statt einer Blockliste erhalten.')
-      const entries = parseList(text)
-      if (!entries.length) throw Error('Keine gültigen Domains gefunden.')
+      const url = listURL(current.url)
       const others = config.lists.filter((l) => l.id !== id)
-      if (others.reduce((sum, l) => sum + l.count, entries.length) > 500000)
-        throw Error('Maximal 500.000 Listeneinträge insgesamt.')
-      const item = { ...current, count: entries.length, updated: Date.now(), error: null }
+      if (others.some((l) => l.url === url.href)) throw Error('Liste bereits vorhanden.')
+      const remaining = listLimits.entries - others.reduce((sum, l) => sum + l.count, 0)
+      const available =
+        listLimits.storedMiB * 1024 * 1024 - others.reduce((sum, l) => sum + sizes.get(l.id), 0)
+      const { entries, bytes } = await downloadList(download, url, remaining, available)
+      const item = { ...current, url: url.href, count: entries.length, updated: Date.now(), error: null }
+      const lists = addition ? [...config.lists, item] : config.lists.map((l) => (l.id === id ? item : l))
       store(path(id), entries)
-      cache.set(id, entries)
-      save({ lists: addition ? [...others, item] : config.lists.map((l) => (l.id === id ? item : l)) })
+      try {
+        store(file, { ...config, lists })
+      } catch (error) {
+        if (addition) unlinkSync(path(id))
+        else store(path(id), cache.get(id))
+        throw error
+      }
+      remember(id, entries, bytes)
+      config = { ...config, lists }
+      rebuild()
     } catch (error) {
-      const message = 'Abruf fehlgeschlagen: ' + error.message
-      if (!addition) save({ lists: config.lists.map((l) => (l.id === id ? { ...l, error: message } : l)) })
+      const message =
+        'Abruf fehlgeschlagen: ' +
+        (error.name === 'AbortError' ? 'Zeitlimit von 90 Sekunden überschritten.' : error.message)
+      if (!addition)
+        save({ lists: config.lists.map((l) => (l.id === id ? { ...l, error: message } : l)) }, false)
       throw Error(message)
     } finally {
       busy.delete(id)
@@ -220,12 +220,12 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
         save({ [action]: enabled })
         break
       case 'add': {
-        const href = endpoint(url, true).href
+        const href = listURL(url).href
         if (
           !name?.trim() ||
           name.length > 70 ||
-          config.lists.length + busy.size >= 16 ||
-          config.lists.some((l) => l.url === href)
+          config.lists.length >= listLimits.sources ||
+          config.lists.some((l) => listURL(l.url).href === href)
         )
           throw Error('Name fehlt, Liste bereits vorhanden oder Limit erreicht.')
         const key = randomUUID()
@@ -243,6 +243,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
         else {
           save({ lists: config.lists.filter((l) => l.id !== id) })
           cache.delete(id)
+          sizes.delete(id)
           unlinkSync(path(id))
         }
         break
@@ -251,6 +252,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     }
   }
   return {
+    listLimits,
     get busy() {
       return busy.size > 0
     },

@@ -354,7 +354,7 @@ function protocolSettings() {
     ${[modes.DoH, modes.DoH3].includes('public') ? `<div class="toolbar"><input id="publicUrl" aria-label="Öffentliche DoH-Adresse" readonly value="${url}">${button('publicCopy', 'Kopieren', 'copy')}</div>` : ''}
     <form class="manage" id="protocolForm"><div class="modes">${rows}</div>
     <p>Clientnetze · ${esc(networks)}<br>Öffentlich gelten 60 Anfragen pro Sekunde je Gegenstelle und 300 je Host. Hinter Pangolin teilen sich Geräte das Proxy-Limit. Der Proxy steuert externes HTTP/3.</p>
-    ${confirmPassword}<button type="submit" class="primary">Zugriff speichern</button><p class="danger" role="alert"></p></form>`,
+    ${confirmation()}<button type="submit" class="primary">Zugriff speichern</button><p class="danger" role="alert"></p></form>`,
     badge(state.cluster.name, 'cached'),
   )
 }
@@ -371,7 +371,9 @@ async function usePasskey(input, signal) {
     throw Error('Für Passkeys einen aktuellen Browser und HTTPS oder localhost verwenden.')
   if (!signal) stopAutofill()
   const route = input ? 'passkey' : 'passkey/login'
-  const options = await api(route, { ...input, action: 'begin' })
+  const options = input
+    ? await securedApi(route, { ...input, action: 'begin' })
+    : await api(route, { action: 'begin' })
   if (signal?.aborted) return
   if (signal)
     renewKey = setTimeout(() => {
@@ -398,7 +400,7 @@ async function usePasskey(input, signal) {
 function passkeys() {
   const { keys, failed, origin } = state.passkeys
   const form = (id, fields, submit) =>
-    `<form class="manage" id="${id}">${fields}${confirmPassword}<button class="primary" type="submit">${submit}</button><p class="danger" role="alert"></p></form>`
+    `<form class="manage" id="${id}">${fields}${confirmation()}<button class="primary" type="submit">${submit}</button><p class="danger" role="alert"></p></form>`
   if (failed)
     return card(
       'Passkeys',
@@ -407,7 +409,7 @@ function passkeys() {
   const canAdd = passkeySupported() && origin === location.origin && keys.length < 16
   return `<div class="manage-grid">${card(
     'Passkey hinzufügen',
-    `<p>Melde dich mit Fingerabdruck, Gesichtserkennung oder Geräte-PIN an. Der Passkey gilt für ${esc(origin)}. Das Admin-Passwort bleibt für die Wiederherstellung und für geschützte Änderungen erforderlich.</p>` +
+    `<p>Melde dich mit Fingerabdruck, Gesichtserkennung oder Geräte-PIN an. Der Passkey gilt für ${esc(origin)}. Geschützte Änderungen kannst du mit Passkey oder Passwort bestätigen. Bewahre das Admin-Passwort für die Wiederherstellung auf.</p>` +
       (canAdd
         ? form(
             'registerKey',
@@ -552,6 +554,8 @@ const toggle = (action) =>
   )
 function filters() {
   const { lists, deny, allow } = state.config
+  const { sources, mib, entries, storedMiB } = state.listLimits
+  const used = lists.reduce((total, list) => total + list.count, 0)
   return (
     card(
       'DNS-Filter',
@@ -562,7 +566,9 @@ function filters() {
       'Abonnierte Listen',
       `${lists.map((l) => `<div class="item"><div><h3>${esc(l.name)} ${badge(l.enabled ? 'Aktiv' : 'Pausiert', l.enabled ? 'forward' : '')}</h3><p>${esc(l.url)}</p><p>${num(l.count)} Domains · ${date(l.updated)}</p>${l.error ? `<p class="danger">${esc(l.error)}</p>` : ''}</div><div class="toolbar">${button('toggle', l.enabled ? 'Pausieren' : 'Aktivieren', '', '', l.id)}${button('refreshList', 'Aktualisieren', 'refresh', '', l.id)}${button('remove', 'Entfernen', 'trash', '', l.id)}</div></div>`).join('') || empty('Noch keine Blockliste abonniert.')}
   <form id="add"><label>Name<input name="name" maxlength="70" required placeholder="Meine Blockliste"></label><label>HTTPS-Adresse<input type="url" name="url" required placeholder="https://example.org/hosts.txt"></label><button class="primary">${icon('plus')}Hinzufügen</button></form>
-  <p>Domains, Hosts-Dateien und einfache ||domain.tld^ Regeln. Aktualisierung täglich.</p>`,
+  <p id="listFeedback" role="status" aria-live="polite"></p>
+  <p>${num(used)} von ${num(entries)} Einträgen · ${lists.length} von ${sources} Listen · bis ${mib} MiB pro Download und ${storedMiB} MiB gespeichert.</p>
+  <p>Domains, Hosts-Dateien und einfache ||domain.tld^ Regeln. Aktualisierung täglich. Pausierte Listen zählen zum Limit.</p>`,
     ) +
     card(
       'Eigene Regeln',
@@ -821,13 +827,40 @@ function failover() {
   </form>`
 }
 
-const confirmPassword =
-  '<label>Lokales Admin-Passwort<input type="password" name="password" autocomplete="current-password" required></label>'
+function confirmation() {
+  const canUse = passkeySupported() && state.passkeys?.keys.some((k) => k.origin === location.origin)
+  const choice = canUse
+    ? '<label>Bestätigen mit<select name="verifyWith"><option value="key">Passkey</option><option value="password">Admin-Passwort</option></select></label>'
+    : ''
+  return (
+    choice +
+    `<label ${canUse ? 'hidden' : ''}>Lokales Admin-Passwort<input type="password" name="password" autocomplete="current-password" required ${canUse ? 'disabled' : ''}></label>`
+  )
+}
+async function securedApi(route, { verifyWith, password, ...values }) {
+  if (verifyWith !== 'key') return api(route, { ...values, password })
+  const bytes = new TextEncoder().encode(JSON.stringify(['/api/' + route, values]))
+  const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (b) =>
+    b.toString(16).padStart(2, '0'),
+  ).join('')
+  const options = await api('passkey/confirm', { digest })
+  let credential
+  try {
+    credential = await navigator.credentials.get({
+      publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options),
+    })
+  } catch {
+    throw Error(
+      'Bestätigung abgebrochen oder Passkey nicht verfügbar. Du kannst auch dein Passwort verwenden.',
+    )
+  }
+  return api(route, { ...values, approval: { challenge: options.challenge, response: credential.toJSON() } })
+}
 const nodeField = (value = '') =>
   `<label>Knotenname<input name="name" maxlength="60" required value="${esc(value)}" placeholder="dns-2" autocomplete="off"></label>`
 function managementForm(action, fields, label, disabled = false) {
   return `<form class="manage" data-manage="${action}" autocomplete="off">
-    ${fields}${confirmPassword}<button type="submit" class="primary" ${disabled ? 'disabled' : ''}>${label}</button>
+    ${fields}${confirmation()}<button type="submit" class="primary" ${disabled ? 'disabled' : ''}>${label}</button>
     <p class="danger" role="alert"></p></form>`
 }
 function clusterStatus() {
@@ -954,13 +987,13 @@ async function submitManagement(form, data) {
     return
   }
   if (action === 'install') {
-    const result = await api('updates', { action, ...data })
+    const result = await securedApi('updates', { action, ...data })
     if (!result.restart) return load()
     $('#releasePreview').textContent = 'Neustart läuft …'
     setTimeout(() => location.reload(), 3500)
     return
   }
-  const result = await api('cluster', {
+  const result = await securedApi('cluster', {
     ...data,
     action,
     confirmed: data.confirmed === 'on',
@@ -1031,7 +1064,20 @@ async function load(auto = false) {
   } else if (!auto || page === 'dashboard') render()
 }
 async function save(data) {
-  await api('settings', data)
+  const feedback = ['add', 'refresh'].includes(data.action) && $('#listFeedback')
+  if (feedback) {
+    feedback.className = ''
+    feedback.textContent = 'Blockliste wird geladen und geprüft …'
+  }
+  try {
+    await api('settings', data)
+  } catch (error) {
+    if (feedback) {
+      feedback.className = 'danger'
+      feedback.textContent = error.message
+    }
+    throw error
+  }
   await load()
   notify(data.action === 'sync' ? 'Synchronisierung abgeschlossen' : 'Änderungen übernommen')
 }
@@ -1069,7 +1115,12 @@ document.addEventListener('submit', async (e) => {
         )
       )
         return
-      await api('protocols', { modes, password: data.password, confirmed: !!opened.length })
+      await securedApi('protocols', {
+        modes,
+        verifyWith: data.verifyWith,
+        password: data.password,
+        confirmed: !!opened.length,
+      })
       await load()
       notify('DNS-Zugriff aktualisiert')
     } else if (form.id === 'registerKey') {
@@ -1077,7 +1128,12 @@ document.addEventListener('submit', async (e) => {
       await load()
       notify('Passkey gespeichert')
     } else if (form.id === 'deleteKey') {
-      await api('passkey', { action: 'remove', password: data.password, id: data.keyId })
+      await securedApi('passkey', {
+        action: 'remove',
+        verifyWith: data.verifyWith,
+        password: data.password,
+        id: data.keyId,
+      })
       await load()
       notify('Passkey entfernt')
     } else if (form.id === 'cacheLookup') {
@@ -1179,8 +1235,8 @@ document.addEventListener('click', async (e) => {
         break
       case 'removeKey':
         $('#removeArea').innerHTML =
-          `<form id="deleteKey" class="manage"><input type="hidden" name="keyId" value="${esc(id)}"><p>${esc(state.passkeys.keys.find((k) => k.id === id).name)} entfernen? Die damit angemeldeten Sitzungen enden sofort.</p>${confirmPassword}<button type="submit" class="primary">Entfernen bestätigen</button><p role="alert" class="danger"></p></form>`
-        $('#deleteKey input[type=password]').focus()
+          `<form id="deleteKey" class="manage"><input type="hidden" name="keyId" value="${esc(id)}"><p>${esc(state.passkeys.keys.find((k) => k.id === id).name)} entfernen? Die damit angemeldeten Sitzungen enden sofort.</p>${confirmation()}<button type="submit" class="primary">Entfernen bestätigen</button><p role="alert" class="danger"></p></form>`
+        $('#deleteKey select, #deleteKey input[type=password]:enabled').focus()
         break
       case 'cacheAll':
         $('#cacheLookup input').value = ''
@@ -1224,7 +1280,7 @@ document.addEventListener('click', async (e) => {
             '<input type="hidden" name="name" value="' + esc(id) + '">',
             'Zugang widerrufen',
           )
-        $('#withdraw input[type=password]').focus()
+        $('#withdraw select, #withdraw input[type=password]:enabled').focus()
         break
       case 'menu':
         if (matchMedia('(max-width: 1000px)').matches) {
@@ -1349,6 +1405,13 @@ document.addEventListener('click', async (e) => {
   }
 })
 document.addEventListener('change', (e) => {
+  if (e.target.name === 'verifyWith') {
+    const input = e.target.form.elements.password
+    input.value = ''
+    input.disabled = e.target.value === 'key'
+    input.closest('label').hidden = input.disabled
+    if (!input.disabled) input.focus()
+  }
   if (e.target.name === 'strategy') $('#strategyInfo').textContent = strategies[e.target.value][1]
   const row = e.target.closest('.upstream-row')
   if (row && e.target.name === 'scheme') {

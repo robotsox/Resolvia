@@ -1,0 +1,61 @@
+# Resolvia 0.4.1 auf einem Hetzner Managed Server
+
+Dieses Paket startet das Adminportal und DNS-over-HTTPS (DoH) als Node.js-Webanwendung. HTTPS übernimmt Hetzner. Für dieses Beispiel bleibt der vServer unter `dns-01.tl-systems.eu` der Hauptserver. Der Managed Server bekommt die separate Adresse `dns-02.tl-systems.eu`. Für einen Einzelserver dieselben Schritte ohne Clusterbeitritt durchführen. Die Beispielnamen an die eigene Installation anpassen.
+
+## 1. Hosting vorbereiten
+
+1. In der Hetzner Console die neue Subdomain mit den für das Managed Hosting angegebenen DNS-Einträgen verbinden. Die gemeinsame Domain `dns.tl-systems.eu` und das bestehende Failover zunächst unverändert lassen.
+2. In konsoleH unter **Produktübersicht → Managed Server → Hosting-Typen** Node.js für den passenden Hosting-Typ freischalten. Danach beim gewünschten Hosting die **eigene Domain → Node.js** wählen. Die Aktivierung ersetzt die bisherige Webanwendung dieser Domain. Vorher Zertifikat und HTTPS-Weiterleitung einrichten. [Node.js bei Hetzner](https://docs.hetzner.com/de/managed/administration-on-konsoleh/nodejs/)
+3. Das Archiv lokal entpacken und den gesamten Ordner `resolvia` per SFTP direkt ins Home-Verzeichnis des Hosting-Benutzers laden. Der Pfad ist `~/resolvia/server.mjs`, außerhalb von `public_html`. Keine vorhandene Installation überschreiben. Für den Standardbetrieb sind keine npm-Downloads nötig.
+
+## 2. Erstinstallation
+
+Per SSH als Hosting-Benutzer anmelden. `node -v` muss mindestens Version 24 anzeigen. Bei älterer Version zuerst die SSH-Version nach der verlinkten Hetzner-Anleitung für dieses Hosting wählen.
+
+```sh
+cd ~/resolvia
+node -v
+node scripts/setup.mjs
+```
+
+Der letzte Befehl erzeugt einmalig die geschützte Datei `.env` mit ADMIN_PASSWORD und DOH_TOKEN. Das ausgegebene Passwort im Passwortmanager speichern. Alternativ ohne SSH beide Werte direkt als Umgebungsvariablen in konsoleH setzen. Zwei unterschiedliche, zufällige Werte verwenden, beispielsweise jeweils 64 zufällige Hex-Zeichen. Keine Zugangsdaten vom vServer kopieren.
+
+## 3. Node.js konfigurieren
+
+| Feld in konsoleH | Wert |
+| --- | --- |
+| Arbeitsverzeichnis | `resolvia` |
+| Skriptpfad | `server.mjs` |
+| Version | Node.js 24 |
+| Argumente | leer |
+| Speicherlimit | als Startwert für die drei großen HaGeZi-Listen 1.024 MiB, sofern verfügbar. Die tatsächliche Auslastung prüfen. |
+| Logdatei | optional `resolvia/server.log` |
+
+Unter **Umgebungsvariablen** jeden Wert einzeln setzen.
+
+```dotenv
+KONSOLEH=1
+PUBLIC_ORIGIN=https://dns-02.tl-systems.eu
+NODE_NAME=dns-02
+DATA_DIR=data
+```
+
+PORT, DNS_PORT, DOT_PORT, DOQ_PORT, WEB_TLS und HTTP3 nicht selbst setzen. Für die Cluster-Einrichtung im Webinterface CLUSTER_TOKEN und CLUSTER_PRIMARY freilassen. Speichern und aktivieren. Nur eine Instanz mit diesem Datenverzeichnis betreiben. Kein zusätzliches `npm start` in der SSH-Sitzung ausführen.
+
+## 4. Zugriff testen
+
+1. Die feste Adminadresse `https://dns-02.tl-systems.eu` öffnen und mit dem neuen Passwort anmelden. Unter **Passkeys** den ersten Passkey für diesen Host registrieren. Die folgenden geschützten Änderungen können mit einem Passkey oder dem lokalen Passwort bestätigt werden.
+2. Unter **Upstream-Server** HTTPS verwenden und über **DNS testen** eine A-Abfrage für `example.org` ausführen. Für Anfragen, Updates und Clusterzugriffe muss ausgehendes HTTPS möglich sein.
+3. Ohne Schlüssel sollte `curl -i https://dns-02.tl-systems.eu/dns-query` im Standardmodus HTTP 403 liefern. Unter **Geräte verbinden** eine persönliche DoH-Adresse einrichten. Öffentlichen DoH-Zugriff nur bei Bedarf aktivieren. Hinter Proxys können Clients das Anfragelimit einer gemeinsamen Quelladresse teilen.
+
+## 5. Optional dem Cluster beitreten
+
+Auf dem Hauptserver die Replikat-Einladung für `dns-02` erstellen. Auf dem Managed Server **Cluster → Cluster beitreten** öffnen, den Knotennamen, die feste Hauptserveradresse und den Einmalcode eingeben. Die Übernahme mit Passkey oder Passwort bestätigen. Prüfen, ob die Einstellungen und die Dashboardberichte ankommen. Bei Pangolin am Hauptserver die Pfade `/cluster/v1/join`, `/cluster/v1/settings` und `/cluster/v1/stats` für die authentifizierte Serverkommunikation erreichbar machen. Die Admin-API geschützt lassen.
+
+Die gemeinsame DoH-Adresse kommt beim Beitritt vom Hauptserver. Einen neuen Host erst in die DNS-Verteilung aufnehmen, wenn der gemeinsame Name über genau diese IP mit gültigem TLS-Zertifikat und funktionierendem DoH bedient wird. Ein A- oder AAAA-Eintrag gilt auch für andere Dienste unter demselben Namen. Wenn Geräte diese Domain für Port 53 oder 853 nutzen, gehören dort nur Knoten hinein, die diese Dienste ebenfalls anbieten.
+
+## Ports und Wartung
+
+Der konsoleH-Modus stellt HTTP für den vorgeschalteten Webserver bereit. Klassisches DNS auf TCP/UDP 53, DoT auf TCP 853 und DoQ auf UDP 853 auf dem vServer belassen. Eingehende Firewalländerungen für Managed Server erfordern laut [Hetzner](https://docs.hetzner.com/de/managed/administration-on-konsoleh/managed-firewall/) eine autorisierte Supportanfrage. Eine Portfreigabe alleine startet keinen Listener. Externes HTTP/3 hängt vom HTTPS-Frontend ab. Für die optionalen QUIC-Upstreams sind zusätzlich das native npm-Modul und passende ausgehende UDP-Freigaben nötig.
+
+Vor Updates `.env`, `data/` und `.resolvia-updates/` sichern, soweit vorhanden. Das signierte Webupdate unter **Updates** prüfen und bestätigen. Anschließend die Anwendung in konsoleH neu starten.

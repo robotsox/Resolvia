@@ -36,9 +36,9 @@ export function passkeys(dir, origin, now = Date.now) {
         : data.keys.map(({ id, name, created, last, origin }) => ({ id, name, created, last, origin })),
     }
   }
-  async function begin(requestOrigin, sid, name) {
+  async function begin(requestOrigin, sid, name, approval) {
     if (failed || requestOrigin !== site.origin) throw Error()
-    const register = sid !== undefined
+    const register = sid !== undefined && approval === undefined
     if (register && (typeof name !== 'string' || !name.trim() || name.length > 60 || data.keys.length >= 16))
       throw Error()
     const options = register
@@ -54,12 +54,13 @@ export function passkeys(dir, origin, now = Date.now) {
       : await generateAuthenticationOptions({ rpID, userVerification: 'required', timeout })
     for (const [key, c] of challenges) if (c.until <= now()) challenges.delete(key)
     if (challenges.size >= 128) throw Error()
-    challenges.set(options.challenge, { sid, name, until: now() + timeout })
+    challenges.set(options.challenge, { sid, name, approval, until: now() + timeout })
     return options
   }
-  async function finish(requestOrigin, { challenge, response }, sid, active = () => true) {
+  async function finish(requestOrigin, { challenge, response }, sid, active = () => true, approval) {
     const c = challenges.get(challenge)
-    if (!c || failed || c.sid !== sid || requestOrigin !== site.origin) throw Error()
+    if (!c || failed || c.sid !== sid || c.approval !== approval || requestOrigin !== site.origin)
+      throw Error()
     challenges.delete(challenge)
     if (c.until <= now()) throw Error()
     const opts = {
@@ -69,7 +70,7 @@ export function passkeys(dir, origin, now = Date.now) {
       expectedRPID: rpID,
       requireUserVerification: true,
     }
-    if (sid !== undefined) {
+    if (sid !== undefined && approval === undefined) {
       const result = await verifyRegistrationResponse(opts)
       if (!result.verified || !active() || data.keys.length >= 16) throw Error()
       const { id, publicKey, counter } = result.registrationInfo.credential
@@ -94,7 +95,7 @@ export function passkeys(dir, origin, now = Date.now) {
       ...opts,
       credential: { id: key.id, counter: key.counter, publicKey: Buffer.from(key.publicKey, 'base64url') },
     })
-    if (!verified || !data.keys.includes(key)) throw Error()
+    if (!verified || !active() || !data.keys.includes(key)) throw Error()
     save(
       data.keys.map((k) => (k === key ? { ...k, counter: authenticationInfo.newCounter, last: now() } : k)),
     )

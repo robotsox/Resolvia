@@ -224,12 +224,36 @@ export function web({
         return error(401, 'Passkey-Anmeldung fehlgeschlagen. Bitte erneut versuchen oder Passwort verwenden.')
       }
       if (!authenticated()) return error(401, 'Bitte anmelden')
+      // Bind the single-use assertion to the active session, API path and exact submitted values.
+      if (path === '/api/passkey/confirm' && post && passkeys) {
+        if (!canChallenge()) return error(429, 'Zu viele Versuche.')
+        const { digest } = await json()
+        if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest))
+          return error(400, 'Ungültige Bestätigung.')
+        try {
+          return send(200, await passkeys.begin(incomingOrigin, sid, undefined, digest))
+        } catch {
+          return error(400, 'Passkey nicht verfügbar. Bitte Passwort verwenden.')
+        }
+      }
+      async function confirmAction(input) {
+        if (!authenticated()) throw bad(401, 'Bitte anmelden')
+        if (!canLogin()) throw bad(429, 'Zu viele Versuche. Bitte eine Minute warten.')
+        if (input?.approval && passkeys) {
+          const { approval, ...values } = input
+          const digest = hash(JSON.stringify([path, values])).toString('hex')
+          try {
+            await passkeys.finish(incomingOrigin, approval, sid, authenticated, digest)
+          } catch {
+            throw bad(403, 'Passkey-Bestätigung fehlgeschlagen. Bitte erneut bestätigen.')
+          }
+        } else if (!equal(input?.password, password)) throw bad(403, 'Lokales Admin-Passwort prüfen.')
+      }
       if (path === '/api/passkey' && post && passkeys) {
         if (!canManage()) return error(429, 'Zu viele Versuche.')
         const input = await json()
         if (!authenticated()) return error(401, 'Bitte anmelden')
-        if (input.action !== 'finish' && (!canLogin() || !equal(input.password, password)))
-          return error(403, 'Lokales Admin-Passwort prüfen.')
+        if (input.action !== 'finish') await confirmAction(input)
         try {
           if (input.action === 'begin')
             return send(200, await passkeys.begin(incomingOrigin, sid, input.name))
@@ -254,6 +278,7 @@ export function web({
           updates: updates?.state() ?? null,
           config: settings.value,
           count: settings.count,
+          listLimits: settings.listLimits,
           services,
           uptime: Math.floor(process.uptime()),
           ...dns.snapshot(),
@@ -266,14 +291,11 @@ export function web({
         if (!canManage()) return error(429, 'Zu viele Versuche. Bitte eine Minute warten.')
         let input
         try {
-          input = JSON.parse((await read(req, update ? 6 * 1024 * 1024 : 8192)).toString())
+          input = JSON.parse((await read(req, update ? 6 * 1024 * 1024 : 32768)).toString())
         } catch {
           return error(400, 'Ungültige Eingabe oder Paket zu groß.')
         }
-        if (!update || input?.action !== 'check') {
-          if (!canLogin()) return error(429, 'Zu viele Versuche. Bitte eine Minute warten.')
-          if (!equal(input?.password, password)) return error(403, 'Lokales Admin-Passwort prüfen.')
-        }
+        if (!update || input?.action !== 'check') await confirmAction(input)
         try {
           if (updates?.state().pending || cluster.joining)
             return error(409, 'Bitte den laufenden Vorgang abwarten.')
@@ -297,9 +319,8 @@ export function web({
         }
       }
       if (path === '/api/protocols' && protocols) {
-        if (!canLogin()) return error(429, 'Zu viele Versuche.')
         const input = await json()
-        if (!equal(input.password, password)) return error(403, 'Lokales Admin-Passwort prüfen.')
+        await confirmAction(input)
         try {
           await protocols.update(input)
         } catch (e) {

@@ -72,7 +72,7 @@ async function destination(url, allowPrivate) {
 
 export async function httpsData(
   url,
-  { body, limit, timeout, allowPrivate = false, token, ca, pinnedAddress, method, json },
+  { body, limit, timeout, allowPrivate = false, token, ca, pinnedAddress, method, json, consume },
 ) {
   const signal = AbortSignal.timeout(timeout)
   const target = pinnedAddress
@@ -80,6 +80,7 @@ export async function httpsData(
     : await destination(url, allowPrivate)
   return new Promise((resolve, reject) => {
     const headers = body ? { 'content-type': media, accept: media } : { 'user-agent': 'Resolvia/0.4' }
+    if (consume) headers['accept-encoding'] = 'gzip'
     if (json) headers['content-type'] = 'application/json'
     if (token) headers.authorization = 'Bearer ' + token
     const req = request(
@@ -94,7 +95,7 @@ export async function httpsData(
         agent: allowPrivate || pinnedAddress ? false : undefined,
       },
       (res) => {
-        res.on('error', reject)
+        if (!consume) res.on('error', reject)
         if (
           res.statusCode !== 200 ||
           (body && res.headers['content-type']?.split(';')[0].trim().toLowerCase() !== media)
@@ -102,6 +103,7 @@ export async function httpsData(
           res.destroy()
           return reject(Error('Unerwartete HTTPS-Antwort (' + res.statusCode + ')'))
         }
+        if (consume) return resolve(consume(res))
         const chunks = []
         let size = 0
         res.on('data', (chunk) => {

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { httpsData, endpoint } from './upstream.mjs'
+import { snapshotLimit as limit } from './blocklists.mjs'
 
-const limit = 48 * 1024 * 1024
 export function cluster(env, settings, dns, download = httpsData, options = {}) {
   const token = env.CLUSTER_TOKEN
   const name = env.NODE_NAME || 'dns-1'
@@ -18,14 +18,14 @@ export function cluster(env, settings, dns, download = httpsData, options = {}) 
     function snapshot(node, known) {
       if (!valid(node || '') || node === name) throw Error('NODE_NAME muss eindeutig sein')
       if (revision !== settings.revision) {
-        json = JSON.stringify({ ...settings.exportData(), access: options.access?.() })
+        json = Buffer.from(JSON.stringify({ ...settings.exportData(), access: options.access?.() }))
         if (Buffer.byteLength(json) > limit) throw Error('Cluster-Konfiguration zu groß')
         hash = createHash('sha256').update(json).digest('hex')
         revision = settings.revision
       }
       if (!peers.has(node) && peers.size >= 100) peers.delete(peers.keys().next().value)
       peers.set(node, { name: node, seen: Date.now(), current: known === hash })
-      return known === hash ? Buffer.from('null') : Buffer.from(json)
+      return known === hash ? Buffer.from('null') : json
     }
     return {
       token,
@@ -53,7 +53,7 @@ export function cluster(env, settings, dns, download = httpsData, options = {}) 
       const target = new URL('/cluster/v1/settings?node=' + name + '&known=' + hash, url)
       const { data } = await download(target, {
         token,
-        timeout: 25000,
+        timeout: 90000,
         limit,
         allowPrivate: env.CLUSTER_PRIVATE === '1',
       })
