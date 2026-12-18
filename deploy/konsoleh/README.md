@@ -1,4 +1,4 @@
-# Resolvia 0.4.1 auf einem Hetzner Managed Server
+# Resolvia 0.4.2 auf einem Hetzner Managed Server
 
 Dieses Paket startet das Adminportal und DNS-over-HTTPS (DoH) als Node.js-Webanwendung. HTTPS übernimmt Hetzner. Für dieses Beispiel bleibt der vServer unter `dns-01.tl-systems.eu` der Hauptserver. Der Managed Server bekommt die separate Adresse `dns-02.tl-systems.eu`. Für einen Einzelserver dieselben Schritte ohne Clusterbeitritt durchführen. Die Beispielnamen an die eigene Installation anpassen.
 
@@ -50,9 +50,11 @@ PORT, DNS_PORT, DOT_PORT, DOQ_PORT, WEB_TLS und HTTP3 nicht selbst setzen. Für 
 
 ## 5. Optional dem Cluster beitreten
 
-Auf dem Hauptserver die Replikat-Einladung für `dns-02` erstellen. Auf dem Managed Server **Cluster → Cluster beitreten** öffnen, den Knotennamen, die feste Hauptserveradresse und den Einmalcode eingeben. Die Übernahme mit Passkey oder Passwort bestätigen. Prüfen, ob die Einstellungen und die Dashboardberichte ankommen. Bei Pangolin am Hauptserver die Pfade `/cluster/v1/join`, `/cluster/v1/settings` und `/cluster/v1/stats` für die authentifizierte Serverkommunikation erreichbar machen. Die Admin-API geschützt lassen.
+Auf dem Hauptserver die Replikat-Einladung für `dns-02` erstellen. Auf dem Managed Server **Cluster → Cluster beitreten** öffnen, den Knotennamen, die feste Hauptserveradresse und den Einmalcode eingeben. Die Übernahme mit Passkey oder Passwort bestätigen. Prüfen, ob die Einstellungen und die Dashboardberichte ankommen. Bei Pangolin am Hauptserver die Pfade `/cluster/v1/join`, `/cluster/v1/settings`, `/cluster/v1/stats` und `/cluster/v1/leave` für die authentifizierte Serverkommunikation erreichbar machen. Die Admin-API geschützt lassen.
 
 Die gemeinsame DoH-Adresse kommt beim Beitritt vom Hauptserver. Einen neuen Host erst in die DNS-Verteilung aufnehmen, wenn der gemeinsame Name über genau diese IP mit gültigem TLS-Zertifikat und funktionierendem DoH bedient wird. Ein A- oder AAAA-Eintrag gilt auch für andere Dienste unter demselben Namen. Wenn Geräte diese Domain für Port 53 oder 853 nutzen, gehören dort nur Knoten hinein, die diese Dienste ebenfalls anbieten.
+
+Unter **Cluster → Cluster verlassen** kann sich der Knoten mit dem bisherigen lokalen Stand selbstständig machen. Den Knotennamen eingeben und mit Passkey oder Passwort bestätigen. Bei ausbleibender Bestätigung durch den Hauptserver den Zugang dort manuell widerrufen. Vor der Auflösung des gesamten Clusters alle Knoten auf mindestens 0.4.2 aktualisieren und die Verteilung sowie das Failover prüfen.
 
 ## Ports und Wartung
 

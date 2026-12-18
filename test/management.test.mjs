@@ -187,6 +187,7 @@ test('Admin-API verlangt Sitzung, passende Origin und erneutes Passwort, Docker 
     })
   const create = { password, name: 'alpha', action: 'create' }
   assert.equal((await send('/api/cluster', create)).status, 401)
+  assert.equal((await send('/api/cluster', { action: 'dissolve', confirmed: true, password })).status, 401)
   const session = await send('/api/login', { password })
   headers.cookie = session.headers.get('set-cookie').split(';')[0]
   assert.equal((await send('/api/cluster', create, { origin: 'https://other.example.org' })).status, 403)
@@ -198,4 +199,147 @@ test('Admin-API verlangt Sitzung, passende Origin und erneutes Passwort, Docker 
   assert.equal((await send('/cluster/v1/join?node=beta', {}, auth)).status, 200)
   assert.equal((await send('/cluster/v1/join?node=beta', {}, auth)).status, 403)
   assert.equal((await send('/api/cluster', { action: 'revoke', name: 'beta' })).status, 403)
+  const dissolve = { action: 'dissolve', name: 'alpha', confirmed: true, instance: service.state().instance }
+  assert.equal((await send('/api/cluster', dissolve)).status, 403)
+  assert.equal((await send('/api/cluster', { ...dissolve, password, confirmed: false })).status, 400)
+  assert.equal((await send('/api/cluster', { ...dissolve, password })).status, 200)
+  assert.equal(service.state().role, 'single')
+})
+
+async function linkedNodes(t) {
+  const env = (name, token) => ({
+    DATA_DIR: folder(t),
+    NODE_NAME: name,
+    PUBLIC_ORIGIN: 'https://' + name + '.example.org',
+    DOH_TOKEN: token.repeat(43),
+  })
+  const a = env('one', 'x'),
+    b = env('two', 'y')
+  let main = node(a)
+  await main.service.admin({ action: 'create', name: 'one', dohOrigin: 'https://dns.example.org' })
+  await main.cfg.update({ action: 'rules', allow: '', deny: 'primary.test' })
+  const control = { offline: false, delayed: null }
+  const download = async (url, { token }) => {
+    if (control.offline) throw Error('offline')
+    const name = url.searchParams.get('node'),
+      bearer = 'Bearer ' + token
+    const reply = (value) => ({ data: Buffer.from(JSON.stringify(value)) })
+    const m = main.service
+    if (url.pathname === '/cluster/v1/join') return reply(m.redeem(name, token))
+    if (url.pathname === '/cluster/v1/leave') return reply({ left: m.withdraw(name, bearer) })
+    if (control.invalid) return reply({ dissolved: 'x'.repeat(43) })
+    if (!m.authorize(name, bearer)) {
+      const dissolved = m.retiredReceipt(name, bearer)
+      if (!dissolved) throw Error('denied')
+      return reply({ dissolved })
+    }
+    const data = m.snapshot(name, url.searchParams.get('known'))
+    if (control.delayed) await control.delayed
+    return { data }
+  }
+  let peer = node(b, { download })
+  await peer.cfg.update({ action: 'rules', allow: '', deny: 'local.test' })
+  await peer.cfg.update({ action: 'device', name: 'Tablet' })
+  const invite = await main.service.admin({ action: 'invite', name: 'two' })
+  await peer.service.admin({
+    action: 'join',
+    name: 'two',
+    primary: a.PUBLIC_ORIGIN,
+    confirmed: true,
+    code: invite.code,
+  })
+  const bearer = 'Bearer ' + membership(b).saved.token
+  return {
+    a,
+    b,
+    control,
+    bearer,
+    get main() {
+      return main
+    },
+    get peer() {
+      return peer
+    },
+    restart() {
+      main = node(a)
+      peer = node(b, { download })
+    },
+    dissolve: { action: 'dissolve', name: 'one', instance: main.service.state().instance, confirmed: true },
+    leave: { action: 'leave', name: 'two', instance: peer.service.state().instance, confirmed: true },
+  }
+}
+test('Cluster löschen widerruft Einladungen und Zugänge, späterer Abgleich stellt lokale Daten wieder her', async (t) => {
+  const pair = await linkedNodes(t)
+  const { a, b, control, dissolve, bearer } = pair
+  const master = pair.main.service,
+    oldProbe = master.probeSecret
+  const { code } = await master.admin({ action: 'invite', name: 'pending' })
+  for (const change of [{ confirmed: false }, { name: 'wrong' }, { action: 'leave' }, { instance: 'old' }]) {
+    await assert.rejects(master.admin({ ...dissolve, ...change }))
+    assert.equal(master.state().role, 'primary')
+  }
+  await master.admin(dissolve)
+  assert.equal(master.redeem('pending', code), null)
+  assert(!master.authorize('two', bearer))
+  assert(!master.snapshot)
+  assert(!master.retiredReceipt('wrong', bearer))
+  assert(!master.retiredReceipt('two', 'Bearer ' + 'q'.repeat(43)))
+  assert(!existsSync(join(a.DATA_DIR, 'cluster.enc')))
+  assert(pair.main.cfg.blocked('primary.test'))
+  control.offline = true
+  await assert.rejects(pair.peer.service.sync())
+  assert(pair.peer.cfg.blocked('primary.test'))
+  control.offline = false
+  control.invalid = true
+  await assert.rejects(pair.peer.service.sync())
+  assert.equal(pair.peer.service.state().role, 'replica')
+  control.invalid = false
+  pair.restart()
+  assert.equal(pair.main.service.state().role, 'single')
+  assert(!pair.main.service.authorize('two', bearer))
+  await pair.main.service.admin({ action: 'create', name: 'one' })
+  assert.notEqual(pair.main.service.probeSecret, oldProbe)
+  await assert.rejects(pair.main.service.admin(dissolve))
+  await pair.peer.service.sync()
+  assert.equal(pair.peer.service.state().role, 'single')
+  assert.equal(pair.peer.service.sync, undefined)
+  assert.equal(pair.peer.service.authenticateDoh(a.DOH_TOKEN), null)
+  assert.equal(pair.peer.service.dohOrigin, b.PUBLIC_ORIGIN)
+  assert(!pair.peer.cfg.access)
+  assert(!pair.peer.cfg.blocked('primary.test'))
+  assert(pair.peer.cfg.blocked('local.test'))
+  assert.equal(pair.peer.cfg.value.devices[0].name, 'Tablet')
+  assert(!existsSync(join(b.DATA_DIR, 'replica.json')))
+  assert(!existsSync(join(b.DATA_DIR, 'cluster.enc')))
+  pair.restart()
+  assert.equal(pair.peer.service.state().role, 'single')
+  assert(pair.peer.cfg.blocked('local.test'))
+})
+test('Austritt sperrt nur den eigenen Zugang und ignoriert ausstehende Synchronisierung', async (t) => {
+  const { main, peer, leave, control, bearer } = await linkedNodes(t)
+  assert.equal(main.service.withdraw('two', 'Bearer ' + 'x'.repeat(43)), false)
+  assert.equal(main.service.withdraw('other', bearer), false)
+  await main.cfg.update({ action: 'rules', allow: '', deny: 'delayed.test' })
+  const deferred = Promise.withResolvers()
+  control.delayed = deferred.promise
+  const sync = peer.service.sync()
+  const result = await peer.service.admin(leave)
+  assert(result.notified)
+  deferred.resolve()
+  await sync
+  assert(peer.cfg.blocked('local.test'))
+  assert(!peer.cfg.blocked('delayed.test'))
+  assert.equal(main.service.state().peers.length, 0)
+  assert(!main.service.authorize('two', bearer))
+  assert.equal(main.service.state().role, 'primary')
+  assert((await main.service.admin({ action: 'invite', name: 'two' })).code)
+})
+test('Offline-Austritt funktioniert ohne Hauptserver und weist auf den ausstehenden Widerruf hin', async (t) => {
+  const { main, peer, leave, control, bearer } = await linkedNodes(t)
+  control.offline = true
+  assert(!(await peer.service.admin(leave)).notified)
+  assert.equal(peer.service.state().role, 'single')
+  assert(main.service.authorize('two', bearer))
+  await main.service.admin({ action: 'revoke', name: 'two' })
+  assert(!main.service.authorize('two', bearer))
 })

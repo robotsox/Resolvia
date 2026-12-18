@@ -1277,3 +1277,28 @@ form#protocolForm.manage {
     width: 100%;
   }
 }
+.cluster-removal summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #d92d20;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 10px 14px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+}
+.dark .cluster-removal summary {
+  color: #ff9185;
+}
+.cluster-removal summary::-webkit-details-marker {
+  display: none;
+}
+.cluster-removal button.primary {
+  background: #b42318;
+  color: white;
+  border-color: #b42318;
+}
+.cluster-removal button.primary:hover {
+  background: #912018;
+}

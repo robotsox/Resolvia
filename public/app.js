@@ -891,13 +891,41 @@ function clusterStatus() {
     badge(c.peers.length + ' registriert', 'cached'),
   )
 }
+function clusterRemoval(c) {
+  if (!c.managed) return ''
+  const primary = c.role === 'primary'
+  const title = primary ? 'Cluster löschen' : 'Cluster verlassen'
+  const summary = primary
+    ? 'Alle Einladungen und Replikatzugänge werden ungültig. Dieser Server behält seine Einstellungen.'
+    : 'Dieser Server verwendet wieder die lokalen Einstellungen und Gerätezugänge von vor dem Beitritt.'
+  const details = primary
+    ? 'Replikate ab 0.4.2 wechseln beim nächsten erfolgreichen Abgleich zu ihren früheren lokalen Einstellungen. Offline-Knoten verwenden bis dahin den letzten Stand.'
+    : 'Der synchronisierte Stand, Cache und Abfrageprotokoll dieses Knotens werden entfernt. Falls der Hauptserver nicht erreichbar ist, widerrufe dort den Zugang separat.'
+  return card(
+    title,
+    `<p>${summary}</p>
+    <p>${details}</p>
+    <p class="notice">Prüfe vorher die gemeinsame DNS-Adresse und das Failover. Resolvia lässt die Hetzner-Einträge und die Failover-Konfiguration unverändert. Eine aktive Automatik läuft weiter.</p>
+    <details class="cluster-removal"><summary>${icon('trash')}${title}</summary>
+    ${managementForm(
+      primary ? 'dissolve' : 'leave',
+      `<input type="hidden" name="instance" value="${esc(c.instance)}">
+       <label>Gib zur Bestätigung den Knotennamen „${esc(c.name)}“ ein<input name="name" maxlength="60" required autocomplete="off"></label>
+       <label class="accept"><input type="checkbox" name="confirmed" required>${primary ? 'Ich möchte den gesamten Cluster auflösen.' : 'Ich möchte diesen Knoten vom Cluster trennen.'}</label>`,
+      primary ? 'Cluster endgültig löschen' : 'Austritt bestätigen',
+    )}
+    </details>`,
+  )
+}
 function cluster() {
   const c = state.cluster
   const head = card(
     'Dieser Server',
     `<div class="item"><div><h3>${esc(c.name)}</h3><p>${esc(c.origin ?? location.origin)}</p></div>${badge(roles[c.role], 'cached')}</div>
     <p>Der Hauptserver verteilt Blocklisten, Regeln, Geräte und Upstreams. Admin-Passwörter, Protokolle und die Hetzner-Konfiguration bleiben lokal.</p>
-    ${c.legacy ? '<p class="notice">Dieser Cluster wird über Umgebungsvariablen verwaltet.</p>' : ''}`,
+    ${c.cleanupFailed ? '<p class="notice danger">Lokale Einstellungen sind aktiv. Die veraltete Datei replica.json konnte nicht entfernt werden. Bitte Dateirechte prüfen.</p>' : ''}
+    <p id="clusterNotice" class="notice" role="status" hidden></p>
+    ${c.legacy ? '<p class="notice">Dieser Cluster wird über Umgebungsvariablen verwaltet. Um den Server zu trennen, entferne CLUSTER_PRIMARY und CLUSTER_TOKEN aus der Umgebung und starte den Dienst neu.</p>' : ''}`,
   )
   const status = '<div id="clusterStatus">' + clusterStatus() + '</div>'
   if (c.role === 'single') {
@@ -920,7 +948,8 @@ function cluster() {
             managementForm('invite', nodeField(), 'Einladung erstellen') +
             '<div id="invitation" hidden></div><div id="withdraw"></div>',
         )
-      : '')
+      : '') +
+    clusterRemoval(c)
   )
 }
 function updates() {
@@ -993,6 +1022,8 @@ async function submitManagement(form, data) {
     setTimeout(() => location.reload(), 3500)
     return
   }
+  if (['leave', 'dissolve'].includes(action) && data.name !== state.cluster.name)
+    throw Error('Bitte den Knotennamen exakt eingeben.')
   const result = await securedApi('cluster', {
     ...data,
     action,
@@ -1000,6 +1031,13 @@ async function submitManagement(form, data) {
     code: data.code?.trim(),
   })
   await load()
+  if (action === 'leave' && !result.notified && $('#clusterNotice')) {
+    $('#clusterNotice').hidden = false
+    $('#clusterNotice').textContent =
+      'Lokal ausgetreten. Der Hauptserver hat den Austritt nicht bestätigt. Bitte dort den Zugang von ' +
+      data.name +
+      ' widerrufen, falls er noch vorhanden ist.'
+  }
   if (action === 'invite' && $('#invitation')) {
     const box = $('#invitation')
     box.hidden = false
@@ -1011,6 +1049,8 @@ async function submitManagement(form, data) {
         create: 'Cluster erstellt',
         join: 'Beitritt und erste Synchronisierung abgeschlossen',
         revoke: 'Zugang widerrufen',
+        dissolve: 'Cluster gelöscht. Dieser Server läuft einzeln weiter.',
+        leave: 'Cluster verlassen. Lokale Einstellungen sind aktiv.',
       }[action],
     )
 }
@@ -1047,6 +1087,15 @@ async function load(auto = false) {
         : ''),
   )
   if (seq !== generation) return
+  if (
+    state &&
+    (state.cluster.instance !== data.cluster.instance || state.cluster.role !== data.cluster.role)
+  ) {
+    scope = ''
+    auto = false
+    if (state.cluster.role === 'replica' && data.cluster.role === 'single')
+      notify('Cluster getrennt. Lokale Einstellungen sind aktiv.')
+  }
   state = data
   stopAutofill()
   $('#login').hidden = true
@@ -1404,6 +1453,18 @@ document.addEventListener('click', async (e) => {
     btn.disabled = false
   }
 })
+document.addEventListener(
+  'toggle',
+  (e) => {
+    if (e.target.matches?.('details.cluster-removal') && !e.target.open) {
+      const form = e.target.querySelector('form')
+      form.reset()
+      form.querySelector('[role=alert]').textContent = ''
+      form.elements.verifyWith?.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+  },
+  true,
+)
 document.addEventListener('change', (e) => {
   if (e.target.name === 'verifyWith') {
     const input = e.target.form.elements.password

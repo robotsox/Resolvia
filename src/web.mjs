@@ -100,6 +100,12 @@ export function web({
         if (!result) return error(403, 'Kein Zugriff')
         return send(200, result)
       }
+      if (path === '/cluster/v1/leave' && secure && req.method === 'POST' && cluster.withdraw) {
+        if (!canRedeem()) return error(429, 'Zu viele Anfragen')
+        if (!cluster.withdraw(url.searchParams.get('node'), req.headers.authorization || ''))
+          return error(403, 'Kein Zugriff')
+        return send(200, { left: true })
+      }
       if (path === '/cluster/v1/stats' && req.method === 'POST' && secure && stats && cluster.snapshot) {
         const node = url.searchParams.get('node')
         const authorized = () => cluster.authorize?.(node, req.headers.authorization || '')
@@ -109,15 +115,25 @@ export function web({
         if (!authorized()) return error(403, 'Kein Zugriff')
         return send(200, stats.receive(node, JSON.parse(data), url.searchParams.get('view')))
       }
-      if (path === '/cluster/v1/settings' && cluster.snapshot && req.method === 'GET') {
+      if (
+        path === '/cluster/v1/settings' &&
+        req.method === 'GET' &&
+        (cluster.snapshot || cluster.retiredReceipt)
+      ) {
         const node = url.searchParams.get('node')
-        const allowed = cluster.authorize
-          ? cluster.authorize(node, req.headers.authorization || '')
-          : equal(req.headers.authorization, 'Bearer ' + cluster.token)
-        if (!allowed) return error(403, 'Kein Zugriff')
+        const allowed =
+          cluster.snapshot &&
+          (cluster.authorize
+            ? cluster.authorize(node, req.headers.authorization || '')
+            : equal(req.headers.authorization, 'Bearer ' + cluster.token))
+        if (!allowed) {
+          const proof = secure && cluster.retiredReceipt?.(node, req.headers.authorization || '')
+          return proof ? send(200, { dissolved: proof }) : error(403, 'Kein Zugriff')
+        }
         return send(200, cluster.snapshot(node, url.searchParams.get('known')))
       }
       if (path === '/dns-query' || path.startsWith('/dns-query/')) {
+        const membership = cluster.identity
         const protocol = req.httpVersionMajor === 3 ? 'DoH3' : 'DoH'
         const mode = protocols?.mode(protocol) ?? 'private'
         if (mode === 'off') return error(404, 'DNS-Protokoll ausgeschaltet')
@@ -169,7 +185,8 @@ export function web({
           client = 'Failover-Prüfung'
         }
         const latest = protocols?.mode(protocol) ?? 'private'
-        if (latest === 'off' || (anonymous && latest !== 'public')) return error(403, 'Kein Zugriff')
+        if (latest === 'off' || (anonymous && latest !== 'public') || membership !== cluster.identity)
+          return error(403, 'Kein Zugriff')
         const { data } = await dns.answer(packet, protocol, client)
         return send(200, data, media)
       }
@@ -300,7 +317,6 @@ export function web({
           if (updates?.state().pending || cluster.joining)
             return error(409, 'Bitte den laufenden Vorgang abwarten.')
           const result = await (update ? updates.action(input) : cluster.admin(input))
-          if (!update && input.action === 'revoke') stats?.forget(input.name)
           if (update && result.restart) {
             const timer = setTimeout(restart, 1500)
             res.once('finish', () => {

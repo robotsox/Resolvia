@@ -32,11 +32,15 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
   const replicaFile = join(dir, 'replica.json')
   let installed = false,
     access = null
-  let config = !replica && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { ...defaults }
-  config.devices ??= []
-  config.cacheLimit ??= defaults.cacheLimit
-  config.strategy ??= 'priority'
-  if (!validLimit(config.cacheLimit)) throw Error('Ungültiges Cache-Limit')
+  function localConfig(read) {
+    const value = read && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { ...defaults }
+    value.devices ??= []
+    value.cacheLimit ??= defaults.cacheLimit
+    value.strategy ??= 'priority'
+    if (!validLimit(value.cacheLimit)) throw Error('Ungültiges Cache-Limit')
+    return value
+  }
+  let config = localConfig(!replica)
   const cache = new Map(),
     sizes = new Map()
   const path = (id) => join(dir, id + '.json')
@@ -71,7 +75,36 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     cache.set(id, entries)
     sizes.set(id, bytes)
   }
-  for (const list of config.lists) remember(list.id, JSON.parse(readFileSync(path(list.id), 'utf8')))
+  function localLists(value) {
+    return value.lists.map(({ id }) => [id, JSON.parse(readFileSync(path(id), 'utf8'))])
+  }
+  for (const [id, entries] of localLists(config)) remember(id, entries)
+  function restoreLocal(disconnect) {
+    // Validate the previous local files before committing the role change.
+    const next = localConfig(true)
+    const lists = localLists(next)
+    if (
+      !Array.isArray(next.deny) ||
+      !Array.isArray(next.allow) ||
+      lists.some(([, rows]) => !Array.isArray(rows) || !rows.every((v) => typeof v === 'string'))
+    )
+      throw Error('Lokale Einstellungen prüfen.')
+    disconnect()
+    config = next
+    access = null
+    replica = false
+    installed = false
+    cache.clear()
+    sizes.clear()
+    for (const [id, entries] of lists) remember(id, entries)
+    rebuild()
+    try {
+      if (existsSync(replicaFile)) unlinkSync(replicaFile)
+    } catch {
+      return false
+    }
+    return true
+  }
   function install(snapshot, beforeApply) {
     const { version, config: next, entries } = snapshot
     if (
@@ -275,6 +308,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     blocked,
     update,
     install,
+    restoreLocal,
     get ready() {
       return !replica || installed
     },

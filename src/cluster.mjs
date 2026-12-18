@@ -57,7 +57,12 @@ export function cluster(env, settings, dns, download = httpsData, options = {}) 
         limit,
         allowPrivate: env.CLUSTER_PRIVATE === '1',
       })
+      if (options.current && !options.current()) return
       const snapshot = JSON.parse(data)
+      if (snapshot?.dissolved && options.dissolved) {
+        options.dissolved(snapshot.dissolved)
+        return
+      }
       if (snapshot) {
         options.validate?.(snapshot)
         settings.install(snapshot, options.beforeApply)

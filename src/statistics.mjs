@@ -143,7 +143,9 @@ export function statistics(cluster, dns, config, now = Date.now) {
     return primary(view)
   }
   async function exchange(view) {
-    const result = await cluster.stats(local(), view)
+    const exchangeStats = cluster.stats
+    const result = await exchangeStats(local(), view)
+    check(cluster.stats === exchangeStats)
     remote = list(result.hosts, 101, name)
     if (!view) return
     return {
@@ -177,5 +179,15 @@ export function statistics(cluster, dns, config, now = Date.now) {
       return { error: true }
     }
   }
-  return { publish, hosts, receive, view, forget }
+  return {
+    publish,
+    hosts,
+    receive,
+    view,
+    forget,
+    reset() {
+      peers.clear()
+      remote = []
+    },
+  }
 }

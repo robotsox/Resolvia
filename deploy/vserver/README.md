@@ -1,14 +1,14 @@
-# Resolvia 0.4.1 auf einem vServer
+# Resolvia 0.4.2 auf einem vServer
 
-Für Linux auf x86-64 (AMD64), Docker Engine, Docker Compose ab 2.24.4 und OpenSSL. Das Paket verwendet das öffentliche Image `robotsox/resolvia:0.4.1`. Das Image wird direkt geladen. Auf dem Server werden weder Node.js noch ein GitHub-Zugang benötigt.
+Für Linux auf x86-64 (AMD64), Docker Engine, Docker Compose ab 2.24.4 und OpenSSL. Das Paket verwendet das öffentliche Image `robotsox/resolvia:0.4.2`. Das Image wird direkt geladen. Auf dem Server werden weder Node.js noch ein GitHub-Zugang benötigt.
 
-Für das vorhandene Docker-Netzwerk pangolin siehe [Pangolin](PANGOLIN.md). Bei einem Update von 0.2.0, 0.3.0 oder 0.4.0 die vorhandene .env und das Volume behalten. Die neuen Compose-Dateien übernehmen, dann docker compose pull und docker compose up -d --wait ausführen.
+Für das vorhandene Docker-Netzwerk pangolin siehe [Pangolin](PANGOLIN.md). Bei einem Update von 0.2.0, 0.3.0, 0.4.0 oder 0.4.1 die vorhandene .env und das Volume behalten. Die neuen Compose-Dateien übernehmen, dann docker compose pull und docker compose up -d --wait ausführen.
 
 ## Update mit vorhandenen Daten
 
 Bei einem Cluster zuerst alle Replikate aktualisieren, dann den Hauptserver. Vor dem Import großer Listen die Versionen prüfen. Ab 0.4.1 sind bis zu 64 MiB pro Blockliste und insgesamt 2.000.000 Einträge möglich. Für die HaGeZi-Pro-Liste `https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt` verwenden.
 
-Die bestehende .env, alle Schlüssel und das bisherige Volume sichern und beibehalten. Im bisherigen Compose-Verzeichnis den Image-Tag in compose.yaml auf `robotsox/resolvia:0.4.1` ändern. Kein neues Setup ausführen. Den Volume-Namen im Ergebnis von `docker compose config --volumes` und die Zuordnung in compose.yaml prüfen. Nie `down -v` verwenden.
+Die bestehende .env, alle Schlüssel und das bisherige Volume sichern und beibehalten. Im bisherigen Compose-Verzeichnis den Image-Tag in compose.yaml auf `robotsox/resolvia:0.4.2` ändern. Kein neues Setup ausführen. Den Volume-Namen im Ergebnis von `docker compose config --volumes` und die Zuordnung in compose.yaml prüfen. Nie `down -v` verwenden.
 
 ```sh
 docker compose config --quiet
@@ -81,6 +81,10 @@ Bei einem bereits belegten Port 443 die Basisvariante mit `COMPOSE_FILE=compose.
 Pro Knoten eine eigene .env erzeugen und einen festen ADMIN_DOMAIN wie `dns-1.tl-systems.eu` wählen. Bei Pangolin stattdessen PUBLIC_ORIGIN auf die vollständige externe HTTPS-Adresse des Knotens setzen. In **Cluster** auf dem Hauptserver den Cluster mit der gemeinsamen DoH-Adresse anlegen und für jeden weiteren Knoten eine gesonderte Einladung erstellen. Das Zertifikat jedes Knotens muss beide Namen abdecken. Auf jedem Replikat **Cluster beitreten** wählen, die feste Adresse des Hauptservers, den eingeladenen Namen und den Einmalcode eintragen und mit Passkey oder lokalem Admin-Passwort bestätigen. Alte Installationen mit CLUSTER_TOKEN oder CLUSTER_PRIMARY bleiben umgebungsgesteuert.
 
 Pro Domain genau einen Beobachter einrichten, möglichst auf einem unabhängigen Host. In **DNS-Failover** die Hetzner-Zone, gemeinsame Domain, den Projekt-Token und die öffentlichen IPs hinterlegen. Auf einem unabhängigen Beobachter unter **DoH-Anmeldung** einen eigenen Geräteschlüssel vom Hauptserver wählen. Zuerst **Vorschau** prüfen, dann **Automatik** bestätigen. Ein auf dem Hauptserver laufender Beobachter pausiert bei dessen Ausfall.
+
+## Cluster löschen oder verlassen
+
+Vor dem Löschen alle Knoten auf mindestens 0.4.2 aktualisieren. DNS-Verteilung und Failover separat prüfen, da eine laufende Automatik aktiv bleibt. Am Hauptserver unter **Cluster → Cluster löschen** den Knotennamen eingeben, den Hinweis bestätigen und mit Passkey oder Passwort freigeben. Die lokalen Einstellungen bleiben gespeichert. Replikate laden beim nächsten erfolgreichen Abgleich ihre jeweiligen Einstellungen von vor dem Beitritt. Offline-Knoten bei Bedarf mit **Cluster verlassen** trennen. Falls die Meldung über den Austritt den Hauptserver nicht erreicht, dort den Zugang manuell widerrufen. Für per Umgebung eingerichtete Cluster CLUSTER_PRIMARY und CLUSTER_TOKEN aus der Umgebung entfernen und die Container neu erstellen.
 
 ## Daten und Wartung
 

@@ -14,21 +14,29 @@ export async function start(env, updates, restart) {
   const dir = env.DATA_DIR || 'data'
   const config = settings(dir, env.ALLOW_PRIVATE_UPSTREAMS === '1', undefined, stored.replica)
   const dns = resolver(config)
+  const observer = () =>
+    failoverAdmin({
+      dir,
+      secret: env.FAILOVER_SECRET,
+      dohToken: env.DOH_TOKEN,
+      signingKey: () => (cluster.state().managed ? cluster.probeSecret : env.DOH_TOKEN),
+    })
+  let failover
   const cluster = manageCluster({ ...env, PUBLIC_ORIGIN: origin }, config, dns, stored, {
     canJoin: () => !failover.state().config && !failover.state().loadFailed && !failover.editing,
+    onForget: (name) => stats.forget(name),
+    onDetach: (replica) => {
+      stats.reset()
+      if (replica) failover = observer()
+    },
     onJoin: () => {
       failover.close()
+      failover = null
       void stats.publish()
     },
   })
-  const failover = stored.replica
-    ? null
-    : failoverAdmin({
-        dir,
-        secret: env.FAILOVER_SECRET,
-        dohToken: env.DOH_TOKEN,
-        signingKey: () => (cluster.state().managed ? cluster.probeSecret : env.DOH_TOKEN),
-      })
+  failover = stored.replica ? null : observer()
+  const stats = statistics(cluster, dns, config)
   const poll = () => cluster.sync?.().catch((e) => console.warn(e.message))
   if (cluster.sync && !config.ready) await cluster.sync()
   else void poll()
@@ -46,7 +54,6 @@ export async function start(env, updates, restart) {
     dns: env.DNS_PORT || null,
     dot: env.DOT_PORT || null,
   }
-  const stats = statistics(cluster, dns, config)
   setInterval(stats.publish, 20000).unref()
   void stats.publish()
   const protocols = protocolManager(env, dns.answer)
@@ -54,7 +61,7 @@ export async function start(env, updates, restart) {
     protocols,
     stats,
     passkeys: passkeys(dir, origin),
-    failover,
+    failover: { state: () => failover?.state(), update: (input) => failover.update(input) },
     cluster,
     settings: config,
     dns,
