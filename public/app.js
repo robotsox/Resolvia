@@ -40,6 +40,7 @@ const pages = {
   filters: 'Blocklisten',
   upstreams: 'Upstream-Server',
   clients: 'Geräte verbinden',
+  cache: 'DNS-Cache',
   cluster: 'Cluster',
   failover: 'DNS-Failover',
   updates: 'Updates',
@@ -47,7 +48,7 @@ const pages = {
 $('nav').innerHTML = Object.entries(pages)
   .map(
     ([id, title], i) =>
-      `${['Übersicht', '', 'Konfiguration', '', '', 'System'][i] ? `<small>${['Übersicht', '', 'Konfiguration', '', '', 'System'][i]}</small>` : ''}<a href="#${id}">${icon(id)}<span>${title}</span></a>`,
+      `${['Übersicht', '', 'Konfiguration', '', '', '', 'System'][i] ? `<small>${['Übersicht', '', 'Konfiguration', '', '', '', 'System'][i]}</small>` : ''}<a href="#${id}">${icon(id)}<span>${title}</span></a>`,
   )
   .join('')
 const num = (n) => n.toLocaleString('de-AT', { maximumFractionDigits: 1 })
@@ -81,6 +82,8 @@ function theme(value) {
 }
 theme(localStorage.theme || 'light')
 function login() {
+  cacheName = ''
+  cachePage = 0
   state = null
   generation++
   $('#shell').hidden = true
@@ -156,6 +159,136 @@ function analytics() {
     ) + `<div class="leaders">${lists}</div>`
   )
 }
+let cacheName = '',
+  cachePage = 0,
+  cacheSeq = 0
+function cache() {
+  return (
+    `<div id="cacheMetrics"></div>` +
+    card(
+      'Gespeicherte Antworten',
+      `<p>Durchsuche den Cache von ${esc(state.cluster.name)} ohne eine neue DNS-Abfrage.</p>
+    <form id="cacheLookup"><input name="name" aria-label="Domain im Cache" placeholder="example.org" maxlength="254" value="${esc(cacheName)}" autocomplete="off">
+    <button class="primary" type="submit">${icon('search')}Domain prüfen</button>
+    <button type="button" data-click="cacheAll">Alle anzeigen</button></form>
+    <div id="cacheResults" aria-live="polite">Cache wird geladen …</div>`,
+      button('cachePurge', 'Cache leeren', 'trash', 'danger'),
+    ) +
+    card(
+      'Cache-Größe',
+      `<p>Ein Eintrag entspricht einer DNS-Antwort. Beim Verkleinern entfallen die am längsten ungenutzten Antworten zuerst. Mit 0 deaktivierst du den Cache.</p>
+    ${
+      readonly()
+        ? '<p class="notice">Das Größenlimit legt der Hauptserver fest.</p>'
+        : `<form id="cacheLimit"><label>Maximale Einträge pro Server<input type="number" min="0" max="65536" step="1" name="cacheLimit" required value="${state.config.cacheLimit ?? 2048}"></label>
+    <button class="primary">Größe speichern</button></form>`
+    }
+    <p>Trefferquote und Zähler gelten seit dem Start dieses Servers. Die Datenmenge umfasst die DNS-Antworten ohne Verwaltungsdaten.</p>`,
+    )
+  )
+}
+async function showCache(name = cacheName, index = cachePage) {
+  const seq = ++cacheSeq
+  const results = $('#cacheResults')
+  try {
+    const c = await api('cache', { action: 'inspect', name, page: index })
+    if (seq !== cacheSeq || !results?.isConnected) return
+    cacheName = c.name
+    cachePage = c.page
+    const rate = c.hits + c.misses ? num((100 * c.hits) / (c.hits + c.misses)) + ' %' : '–'
+    const metrics = [
+      ['cache', 'Einträge', num(c.total) + ' / ' + num(c.limit)],
+      ['pulse', 'Trefferquote', rate],
+      ['arrow', 'Treffer', num(c.hits)],
+      ['time', 'Antwortdaten', num(c.bytes / 1024) + ' KiB'],
+    ]
+    $('#cacheMetrics').innerHTML =
+      `<div class="metrics">${metrics.map(([symbol, title, value]) => `<section class="card metric"><i>${icon(symbol)}</i><div><p>${title}</p><strong>${value}</strong></div></section>`).join('')}</div>`
+    const label = c.name
+      ? `<div class="row"><b>${esc(c.name)}</b>${c.matched ? badge('Im Cache', 'forward') : badge('Nicht im Cache', 'warning')}</div>`
+      : ''
+    const rows = c.entries
+      .map(
+        (item) => `<tr>
+      <td data-label="Domain">${esc(item.name)}<small>${esc(item.source)}</small></td>
+      <td data-label="Typ">${badge(item.type, 'cached')}</td>
+      <td data-label="IP-Adressen">${item.addresses.map(esc).join('<br>') || '–'}${item.aliases.map((alias) => '<small>Alias · ' + esc(alias) + '</small>').join('')}</td>
+      <td data-label="Restlaufzeit">${num(item.ttl)} s<small>bis ${new Date(item.expires).toLocaleTimeString('de-AT')}</small></td>
+      <td data-label="Treffer">${num(item.hits)}</td>
+      <td data-label="">${button('cacheRemove', 'Entfernen', 'trash', 'danger', item.name)}</td>
+    </tr>`,
+      )
+      .join('')
+    const table = rows
+      ? `<div class="scroll"><table><thead><tr><th>Domain / Upstream</th><th>Typ</th><th>IP-Adressen</th><th>Restlaufzeit</th><th>Treffer</th><th>Aktion</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      : empty(
+          !c.limit
+            ? 'Cache deaktiviert.'
+            : c.name
+              ? 'Keine gültige Antwort für diese Domain gespeichert.'
+              : 'Der Cache ist leer.',
+        )
+    results.innerHTML =
+      label +
+      table +
+      `<div class="row"><small>${num(c.matched)} Einträge · ${num(c.misses)} ohne Treffer · ${num(c.evictions)} verdrängt</small>
+      ${c.pages > 1 ? `<div class="toolbar">${c.page ? button('cacheBack', 'Zurück') : ''}${c.page + 1} / ${c.pages}${c.page + 1 < c.pages ? button('cacheNext', 'Weiter') : ''}</div>` : ''}</div>`
+  } catch (e) {
+    if (seq === cacheSeq && results?.isConnected) results.textContent = e.message
+  }
+}
+
+function trend(series, field, unit, color) {
+  const values = series.map((p) =>
+    field === 'ratio' ? (p.eligible ? (100 * p.cached) / p.eligible : null) : p.total ? p.ms / p.total : null,
+  )
+  const peak = field === 'ratio' ? 100 : Math.max(1, Math.ceil(Math.max(...values)))
+  const w = 600 / series.length
+  const bars = values
+    .map((v, i) => {
+      const h = v === null ? 0 : Math.max(1, (90 * v) / peak)
+      return `<g><rect x="${w * i + w * 0.1}" width="${w * 0.8}" y="${94 - h}" height="${h}" rx="2" fill="${color}"/><rect x="${w * i}" width="${w}" height="95" fill="transparent"><title>${clock(series[i].time)} · ${v === null ? 'Keine Messung' : num(v) + ' ' + unit}</title></rect></g>`
+    })
+    .join('')
+  return `<div class="trend"><small>${num(peak)} ${unit}</small><svg role="img" aria-label="${field === 'ratio' ? 'Cache-Trefferquote' : 'Mittlere Antwortzeit'} pro Viertelstunde" viewBox="0 0 600 96" preserveAspectRatio="none"><path d="M0 4H600M0 49H600M0 94H600" stroke="var(--line)" stroke-dasharray="4 4"/>${bars}</svg>
+  <div class="axis">${[0, 0.33, 0.66, 1].map((f) => '<small>' + clock(series[Math.round((series.length - 1) * f)].time) + '</small>').join('')}</div></div>`
+}
+function upstreamBars() {
+  const rows = state.upstreamTimings
+  const max = Math.max(1, ...rows.filter((m) => !m.retryAt).map((m) => m.ms || 0))
+  return rows
+    .map((m) => {
+      const url = new URL(m.server)
+      const good = m.checked && !m.retryAt && ['NOERROR', 'NXDOMAIN'].includes(m.result)
+      return `<div class="latency"><div class="row"><b>${esc(url.host)}</b>${badge(protocols[url.protocol.slice(0, -1)][0])}</div>
+    <div class="row"><svg height="9" width="100%" aria-hidden="true"><rect width="100%" height="9" rx="4" fill="var(--soft)"/><rect height="9" rx="4" width="${good ? Math.max(1, (100 * m.ms) / max) : 0}%" fill="#465fff"/></svg>
+    ${m.checked ? badge(m.retryAt ? 'Pausiert' : good ? num(m.ms) + ' ms' : m.result, good ? 'forward' : 'errors') : badge('Ausstehend')}</div></div>`
+    })
+    .join('')
+}
+function performanceCharts(series) {
+  const eligible = series.reduce((a, p) => a + p.eligible, 0)
+  const hits = series.reduce((a, p) => a + p.cached, 0)
+  const count = series.reduce((a, p) => a + p.total, 0)
+  const sum = series.reduce((a, p) => a + p.ms, 0)
+  const f = state.failover
+  const health = f?.nodes?.length
+    ? card(
+        'DNS-Failover',
+        f.nodes
+          .map(
+            (n) =>
+              `<div class="item"><div><h3>${esc(n.address)}</h3><p>${n.published === null ? 'DNS unbekannt' : n.published ? 'Im DNS' : 'Aus dem DNS entfernt'}</p></div>${badge(!n.checked ? 'Ausstehend' : n.failed ? 'Fehler' : num(n.ms) + ' ms', !n.checked ? '' : n.failed ? 'errors' : 'forward')}</div>`,
+          )
+          .join(''),
+        '<a class="button" href="#failover">Details</a>',
+      )
+    : ''
+  return `<div class="manage-grid">${card('Cache-Trefferquote', trend(series, 'ratio', '%', '#12b76a') + `<p>${num(state.cacheSize)} von ${num(state.config.cacheLimit)} Einträgen · ${num(state.shared)} Anfragen seit Start gebündelt</p>`, badge(eligible ? num((100 * hits) / eligible) + ' %' : 'Keine Daten', 'forward'))}
+  ${card('Antwortzeit im Verlauf', trend(series, 'latency', 'ms', '#465fff') + '<p>Durchschnitt je 15 Minuten, einschließlich Cache-Treffern.</p>', badge(count ? num(sum / count) + ' ms' : 'Keine Daten', 'cached'))}</div>
+  <div class="manage-grid">${card('Upstream-Antwortzeiten', upstreamBars(), '<a class="button" href="#upstreams">Server prüfen</a>')}${health}</div>`
+}
+
 function dashboard() {
   const series = state.series.slice(-period)
   const sum = (key) => series.reduce((a, b) => a + b[key], 0)
@@ -191,6 +324,7 @@ function dashboard() {
       .join('')}</div>`,
     )}
     </div>
+    ${performanceCharts(series)}
     ${analytics()}
     ${card('Letzte Abfragen', table(state.log.slice(0, 6)), '<a class="button" href="#log">Alle ansehen ' + icon('arrow') + '</a>')}`
 }
@@ -252,29 +386,101 @@ function filters() {
     )
   )
 }
+const strategies = {
+  latency: [
+    'Niedrigste Latenz',
+    'Bevorzugt den Server mit der kürzesten geglätteten Antwortzeit. Neue Server werden zunächst ausprobiert.',
+  ],
+  priority: ['Priorität', 'Beginnt beim ersten verfügbaren Server der Liste.'],
+  roundRobin: ['Round Robin', 'Wechselt mit jeder neuen Anfrage zum nächsten verfügbaren Server.'],
+  parallel: [
+    'Schnellste Antwort',
+    'Sendet die Domain gleichzeitig an alle verfügbaren Server. Die erste gültige Antwort zählt. Das erhöht Datenverkehr und die Zahl der Empfänger.',
+  ],
+}
+const protocols = {
+  udp: ['DNS · UDP', '1.1.1.1', '9.9.9.9', '8.8.8.8'],
+  tcp: ['DNS · TCP', '1.1.1.1', '9.9.9.9', '8.8.8.8'],
+  https: ['DoH · HTTPS', 'cloudflare-dns.com/dns-query', 'dns.quad9.net/dns-query', 'dns.google/dns-query'],
+  tls: ['DoT · TLS', 'one.one.one.one', 'dns.quad9.net', 'dns.google'],
+  quic: ['DoQ · QUIC', 'unfiltered.adguard-dns.com', 'dns.adguard-dns.com'],
+  h3: ['DoH · HTTP/3', 'cloudflare-dns.com/dns-query', 'dns.google/dns-query'],
+}
+function timeBadge(url) {
+  const m = state.upstreamTimings.find((t) => t.server === url)
+  if (!m) return badge('Ungespeichert')
+  if (!m.checked) return badge('Noch ungemessen')
+  if (m.retryAt)
+    return (
+      badge('Pausiert', 'errors') +
+      '<small>' +
+      esc(m.result) +
+      ' · ' +
+      num(m.ms) +
+      ' ms</small><small>Prüfung ' +
+      new Date(m.retryAt).toLocaleTimeString('de-AT') +
+      '</small>'
+    )
+  const good = m.result === 'NOERROR' || m.result === 'NXDOMAIN'
+  return (
+    badge((good ? '' : m.result + ' · ') + num(m.ms) + ' ms', good ? 'forward' : 'errors') +
+    `<small>${m.test ? 'Test' : 'Anfrage'} · ${new Date(m.checked).toLocaleTimeString('de-AT')}</small>`
+  )
+}
+function upstreamRow(url) {
+  const scheme = url.split('://')[0]
+  const target = url.slice(scheme.length + 3)
+  const presets = protocols[scheme].slice(1)
+  const options = Object.entries(protocols)
+    .map(([key, [label]]) => `<option value="${key}" ${key === scheme ? 'selected' : ''}>${label}</option>`)
+    .join('')
+  return `<div class="upstream-row">
+    <label>Protokoll<select name="scheme">${options}</select></label>
+    <div><label>Server<select name="preset">${presets.map((v) => `<option ${v === target ? 'selected' : ''}>${v}</option>`).join('')}<option value="" ${presets.includes(target) ? '' : 'selected'}>Eigene Adresse</option></select></label>
+    <input name="target" aria-label="Eigene Serveradresse ohne Protokoll" placeholder="${esc(presets[0])}" maxlength="2000" value="${esc(target)}" ${presets.includes(target) ? 'hidden' : ''} required></div>
+    <div class="speed">${timeBadge(url)}</div>
+    <div class="toolbar"><button type="button" aria-label="Priorität erhöhen" data-click="upPriority">↑</button><button type="button" aria-label="Priorität senken" data-click="downPriority">↓</button><button type="button" aria-label="Server entfernen" data-click="removeUpstream">${icon('trash')}</button></div>
+    </div>`
+}
+function selectedUpstream(row) {
+  const scheme = row.querySelector('[name=scheme]').value
+  const host = row.querySelector('[name=target]').value.trim()
+  const url = scheme + '://' + host
+  try {
+    return new URL(url).href
+  } catch {
+    return url
+  }
+}
+function displayTimes() {
+  for (const row of document.querySelectorAll('.upstream-row')) {
+    row.querySelector('.speed').innerHTML = timeBadge(selectedUpstream(row))
+  }
+}
 function upstreams() {
-  const options = [
-    'https://cloudflare-dns.com/dns-query',
-    'https://dns.quad9.net/dns-query',
-    'https://dns.google/dns-query',
-    'tls://one.one.one.one',
-    'tls://dns.quad9.net',
-    'tls://dns.google',
-    'udp://1.1.1.1',
-    'tcp://9.9.9.9',
-  ]
   return (
     card(
       'Upstream-Server auswählen',
-      `<p>Die Reihenfolge bestimmt die Priorität. Bei einem Ausfall wird der nächste Server verwendet. UDP und TCP sind unverschlüsselt.</p>
-    <div class="toolbar"><select id="provider">${options.map((o) => `<option>${o}</option>`).join('')}</select>${button('provider', 'Ergänzen', 'plus')}</div>
-    <form id="upstreams"><label>Bis zu vier Adressen, eine pro Zeile<textarea name="servers" required>${esc(state.config.upstreams.join('\n'))}</textarea></label><button class="primary">Speichern</button></form>
-    <p>Eigene Server mit https://, h3://, quic://, tls://, udp:// oder tcp:// eintragen. Im Webhosting empfiehlt sich HTTPS auf Port 443.</p>`,
+      `<p>Unerreichbare Server pausieren bis zur nächsten erfolgreichen Prüfung. Ohne Antwort startet nach 100 ms der nächste Server, im Parallelmodus starten alle sofort. UDP und TCP sind unverschlüsselt.</p>
+    <form id="upstreams">
+    <label>Auswahlstrategie<select name="strategy">${Object.entries(strategies)
+      .map(
+        ([key, [label]]) =>
+          `<option value="${key}" ${key === state.config.strategy ? 'selected' : ''}>${label}</option>`,
+      )
+      .join('')}</select></label>
+    <p id="strategyInfo" class="notice">${strategies[state.config.strategy][1]}</p>
+    <div id="serverRows">${state.config.upstreams.map(upstreamRow).join('')}</div>
+    ${readonly() ? '' : `<div class="row"><button type="button" data-click="addUpstream">${icon('plus')}Server hinzufügen</button><button class="primary" type="submit">Speichern</button></div>`}
+    </form>
+    <p>Bis zu vier Server. Eigene Adressen ohne Protokoll eintragen, bei DoH mit Pfad. Die Dauer enthält den Verbindungsaufbau, falls eine neue Verbindung nötig war.</p>
+    <p>„Zeiten messen“ fragt example.org (A) parallel bei allen gespeicherten Servern ab. Lokaler Cache und Statistiken bleiben unverändert.</p>`,
+      button('measure', 'Zeiten messen', 'time'),
     ) +
     card(
       'Lokaler DNS-Cache',
-      `<p>${num(state.cacheSize)} gespeicherte Antworten. Die Gültigkeit richtet sich nach der TTL der Einträge.</p>`,
-      button('clearCache', 'Cache leeren', 'trash'),
+      `<p>${num(state.cacheSize)} gespeicherte Antworten auf diesem Server.</p>`,
+      '<a class="button" href="#cache">Cache öffnen ' + icon('arrow') + '</a>',
     )
   )
 }
@@ -602,11 +808,12 @@ function render() {
   $('#content').innerHTML =
     `<div class="row heading"><h1>${pages[page]}</h1>${button('test', 'DNS testen', 'pulse', 'primary')}</div>
   ${locked ? '<p class="notice">Dieses Replikat übernimmt seine Einstellungen vom Hauptserver.</p>' : ''}
-  ${{ dashboard, log: logs, filters, upstreams, clients, cluster, failover, updates }[page]()}`
+  ${{ dashboard, log: logs, filters, upstreams, clients, cache, cluster, failover, updates }[page]()}`
+  if (page === 'cache') void showCache()
   if (locked)
     $('#content')
       .querySelectorAll(
-        'form input,textarea,form button,button[data-click]:not([data-click="test"],[data-click="clearLog"],[data-click="clearCache"])',
+        'form input,textarea,form button,form select,button[data-click]:not([data-click="measure"],[data-click="test"],[data-click="clearLog"],[data-click="clearCache"])',
       )
       .forEach((el) => (el.disabled = true))
 }
@@ -617,7 +824,9 @@ async function load(auto = false) {
   state = data
   $('#login').hidden = true
   $('#shell').hidden = false
-  if (auto && page === 'log' && $('#records')) $('#records').innerHTML = records()
+  if (auto && page === 'upstreams') displayTimes()
+  else if (auto && page === 'cache' && $('#cacheResults')) await showCache()
+  else if (auto && page === 'log' && $('#records')) $('#records').innerHTML = records()
   else if (auto && page === 'failover' && $('#failoverStatus'))
     $('#failoverStatus').innerHTML = failoverStatus()
   else if (auto && page === 'cluster' && $('#clusterStatus')) {
@@ -639,7 +848,17 @@ document.addEventListener('submit', async (e) => {
   const submit = form.querySelector('button[type="submit"]') ?? form.querySelector('button')
   submit.disabled = true
   try {
-    if (form.classList.contains('manage')) {
+    if (form.id === 'cacheLookup') {
+      await showCache(data.name.trim(), 0)
+    } else if (form.id === 'cacheLimit') {
+      const limit = Number(data.cacheLimit)
+      if (
+        limit < state.cacheSize &&
+        !confirm('Das neue Limit kann gespeicherte Antworten entfernen. Fortfahren?')
+      )
+        return
+      await save({ action: 'cacheLimit', cacheLimit: limit })
+    } else if (form.classList.contains('manage')) {
       form.querySelector('[role=alert]').textContent = ''
       await submitManagement(form, data)
     } else if (form.id === 'auth') {
@@ -677,15 +896,15 @@ document.addEventListener('submit', async (e) => {
       form.elements.probeKey.value = ''
       await load()
       notify('Failover-Konfiguration gespeichert')
-    } else if (form.id === 'upstreams')
-      await save({
-        action: 'upstreams',
-        upstreams: data.servers
-          .split('\n')
-          .map((s) => s.trim())
-          .filter(Boolean),
-      })
-    else await save({ action: form.id, ...data })
+    } else if (form.id === 'upstreams') {
+      const rows = Array.from(form.querySelectorAll('.upstream-row'))
+      if (rows.some((row) => row.querySelector('[name=target]').value.includes('://')))
+        throw Error('Adresse ohne Protokoll angeben.')
+      const upstreams = rows.map(selectedUpstream)
+      if (new Set(upstreams).size !== rows.length)
+        throw Error('Jeden Server pro Protokoll nur einmal auswählen.')
+      await save({ action: 'upstreams', upstreams, strategy: data.strategy })
+    } else await save({ action: form.id, ...data })
   } catch (error) {
     if (form.classList.contains('manage')) form.querySelector('[role=alert]').textContent = error.message
     else if (form.id === 'auth') $('#loginError').textContent = error.message
@@ -710,6 +929,34 @@ document.addEventListener('click', async (e) => {
   btn.disabled = true
   try {
     switch (action) {
+      case 'cacheAll':
+        $('#cacheLookup input').value = ''
+        await showCache('', 0)
+        break
+      case 'cacheBack':
+      case 'cacheNext':
+        await showCache(cacheName, Math.max(0, cachePage + (action === 'cacheNext' ? 1 : -1)))
+        break
+      case 'cachePurge':
+      case 'cacheRemove': {
+        const all = action === 'cachePurge'
+        if (
+          !confirm(
+            all
+              ? 'Alle Cache-Einträge auf diesem Server löschen?'
+              : 'Alle Antworttypen für ' + id + ' aus dem Cache dieses Servers entfernen?',
+          )
+        )
+          break
+        const { removed } = await api('cache', {
+          action: all ? 'clear' : 'remove',
+          name: all ? '' : id,
+          confirmed: true,
+        })
+        await load(true)
+        notify(removed === 1 ? 'Ein Eintrag entfernt' : num(removed) + ' Einträge entfernt')
+        break
+      }
       case 'copyCode':
         await navigator.clipboard.writeText($('#joinCode').value)
         notify('Einmalcode kopiert')
@@ -743,7 +990,7 @@ document.addEventListener('click', async (e) => {
         login()
         break
       case 'refresh':
-        await load(page === 'failover')
+        await load(page === 'failover' || page === 'cache')
         notify('Ansicht aktualisiert')
         break
       case 'test':
@@ -779,10 +1026,39 @@ document.addEventListener('click', async (e) => {
           await load()
         }
         break
-      case 'provider': {
-        const input = $('#upstreams textarea')
-        const urls = input.value.trim().split('\n').filter(Boolean)
-        input.value = [...new Set([...urls, $('#provider').value])].join('\n')
+      case 'measure': {
+        const prev = btn.innerHTML
+        btn.textContent = 'Messung läuft …'
+        try {
+          const measured = await api('upstream-test', {})
+          if (!state || page !== 'upstreams') break
+          state.upstreamTimings = measured.timings
+          displayTimes()
+          notify('Gespeicherte Server geprüft')
+        } finally {
+          btn.innerHTML = prev
+        }
+        break
+      }
+      case 'addUpstream': {
+        const list = $('#serverRows')
+        if (list.children.length >= 4) return notify('Maximal vier Server')
+        const used = Array.from(list.children).map(selectedUpstream)
+        const next = Object.entries(protocols)
+          .flatMap(([scheme, items]) => items.slice(1).map((host) => scheme + '://' + host))
+          .find((url) => !used.includes(url))
+        list.insertAdjacentHTML('beforeend', upstreamRow(next))
+        break
+      }
+      case 'removeUpstream':
+      case 'upPriority':
+      case 'downPriority': {
+        const row = btn.closest('.upstream-row')
+        if (action === 'removeUpstream') {
+          if ($('#serverRows').children.length === 1) return notify('Mindestens ein Server ist erforderlich.')
+          row.remove()
+        } else if (action === 'upPriority') row.previousElementSibling?.before(row)
+        else row.nextElementSibling?.after(row)
         break
       }
       case 'copy':
@@ -820,6 +1096,17 @@ document.addEventListener('click', async (e) => {
   }
 })
 document.addEventListener('change', (e) => {
+  if (e.target.name === 'strategy') $('#strategyInfo').textContent = strategies[e.target.value][1]
+  const row = e.target.closest('.upstream-row')
+  if (row && e.target.name === 'scheme') {
+    row.outerHTML = upstreamRow(e.target.value + '://' + protocols[e.target.value][1])
+  } else if (row && e.target.name === 'preset') {
+    const target = row.querySelector('[name=target]')
+    target.hidden = !!e.target.value
+    target.value = e.target.value
+    if (!target.hidden) target.focus()
+    displayTimes()
+  }
   if (e.target.name === 'auth' && $('#probeKey')) $('#probeKey').hidden = e.target.value === 'auto'
   if (e.target.id === 'period') {
     period = Number(e.target.value)
@@ -831,6 +1118,7 @@ document.addEventListener('change', (e) => {
   }
 })
 document.addEventListener('input', (e) => {
+  if (e.target.name === 'target') displayTimes()
   if (e.target.id === 'search') {
     query = e.target.value
     $('#records').innerHTML = records()

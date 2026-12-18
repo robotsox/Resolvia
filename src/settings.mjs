@@ -1,3 +1,4 @@
+import { strategies } from './upstream-pool.mjs'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -13,7 +14,11 @@ const defaults = {
   allow: [],
   filtering: true,
   logging: true,
+  cacheLimit: 2048,
+  strategy: 'latency',
 }
+
+const validLimit = (n) => Number.isInteger(n) && n >= 0 && n <= 65536
 
 export function parseList(text, strict = false) {
   const values = new Set()
@@ -52,12 +57,16 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     access = null
   let config = !replica && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { ...defaults }
   config.devices ??= []
+  config.cacheLimit ??= defaults.cacheLimit
+  config.strategy ??= 'priority'
+  if (!validLimit(config.cacheLimit)) throw Error('Ungültiges Cache-Limit')
   const cache = new Map()
   const path = (id) => join(dir, id + '.json')
   const busy = new Set()
   let denied,
     allowed,
-    revision = 0
+    revision = 0,
+    cacheRevision = 0
   function rebuild() {
     denied = new Set(config.deny)
     allowed = new Set(config.allow)
@@ -65,18 +74,22 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
       if (list.enabled) for (const entry of cache.get(list.id)) denied.add(entry)
     }
     revision++
+    cacheRevision++
   }
   function save(changes) {
     const next = { ...config, ...changes }
     store(file, next)
     config = next
-    rebuild()
+    if (Object.hasOwn(changes, 'cacheLimit')) revision++
+    else rebuild()
   }
   for (const list of config.lists) cache.set(list.id, JSON.parse(readFileSync(path(list.id), 'utf8')))
   function install(snapshot, beforeApply) {
     const { version, config: next, entries } = snapshot
     if (
       version !== 1 ||
+      (next.strategy !== undefined && !strategies.includes(next.strategy)) ||
+      (next.cacheLimit !== undefined && !validLimit(next.cacheLimit)) ||
       !Array.isArray(next.devices) ||
       next.devices.length > 100 ||
       next.devices.some(
@@ -109,6 +122,8 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     }
     if (beforeApply || installed || !existsSync(replicaFile)) store(replicaFile, snapshot)
     beforeApply?.()
+    next.cacheLimit ??= defaults.cacheLimit
+    next.strategy ??= 'priority'
     access = snapshot.access ?? null
     cache.clear()
     for (const list of next.lists) cache.set(list.id, entries[list.id])
@@ -157,8 +172,24 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     }
     return hit
   }
-  async function update({ action, id, url, name, upstreams, deny, allow, enabled }) {
+  async function update({
+    action,
+    id,
+    url,
+    name,
+    upstreams,
+    deny,
+    allow,
+    enabled,
+    cacheLimit,
+    strategy = config.strategy,
+  }) {
     switch (action) {
+      case 'cacheLimit':
+        if (!validLimit(cacheLimit))
+          throw Error('Cache-Limit muss eine ganze Zahl zwischen 0 und 65.536 sein.')
+        save({ cacheLimit })
+        break
       case 'device':
         if (
           !name?.trim() ||
@@ -176,7 +207,8 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
         if (!Array.isArray(upstreams) || !upstreams.length || upstreams.length > 4)
           throw Error('Bitte 1 bis 4 Upstreams wählen.')
         const values = upstreams.map((s) => endpoint(s, false, allowPrivate).href)
-        save({ upstreams: [...new Set(values)] })
+        if (!strategies.includes(strategy)) throw Error('Ungültige Upstream-Strategie.')
+        save({ upstreams: [...new Set(values)], strategy })
         break
       }
       case 'rules':
@@ -230,6 +262,9 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     },
     get count() {
       return denied.size
+    },
+    get cacheRevision() {
+      return cacheRevision
     },
     get revision() {
       return revision

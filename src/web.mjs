@@ -62,7 +62,8 @@ export function web({
   const secure = origin.startsWith('https://')
   const cookie = (secure ? '__Host-' : '') + 'resolvia'
   const sessions = new Map()
-  const canRedeem = limiter(60, 60000),
+  const canBenchmark = limiter(10, 60000),
+    canRedeem = limiter(60, 60000),
     canManage = limiter(20, 60000),
     canLogin = limiter(15, 60000),
     canQuery = limiter(300, 1000)
@@ -252,6 +253,15 @@ export function web({
             e.code || e instanceof TypeError ? 'Eingaben und Datenspeicher prüfen.' : e.message,
           )
         }
+      } else if (path === '/api/upstream-test') {
+        if (!canBenchmark()) return error(429, 'Bitte kurz warten und erneut messen.')
+        await json()
+        return send(200, { timings: await dns.benchmark() })
+      } else if (path === '/api/cache') {
+        const data = await json()
+        if (['clear', 'remove'].includes(data.action) && data.confirmed !== true)
+          return error(400, 'Löschen bestätigen.')
+        return send(200, dns.inspect(data))
       } else if (path === '/api/endpoint') {
         if (cluster.managedReplica) return error(403, 'Geräteadressen am Hauptserver abrufen.')
         const { id } = await json()
@@ -271,7 +281,8 @@ export function web({
         else {
           if (cluster.sync || cluster.joining) return error(403, 'Einstellungen am Hauptserver ändern')
           await settings.update(data)
-          dns.clearCache()
+          if (data.action === 'cacheLimit') dns.reconcile()
+          else dns.clearCache()
           if (!settings.value.logging) dns.clearLog()
         }
       } else return error(404, 'Unbekannte Adresse')

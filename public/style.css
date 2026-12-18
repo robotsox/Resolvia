@@ -1014,26 +1014,26 @@ form#failoverForm {
 }
 
 @media (max-width: 760px) {
-  #failoverStatus thead {
+  :is(#failoverStatus, #cacheResults) thead {
     position: absolute;
     clip-path: inset(50%);
   }
-  #failoverStatus :is(table, tbody, tr, td) {
+  :is(#failoverStatus, #cacheResults) :is(table, tbody, tr, td) {
     display: block;
     width: 100%;
     white-space: normal;
     overflow-wrap: anywhere;
   }
-  #failoverStatus tr {
+  :is(#failoverStatus, #cacheResults) tr {
     padding: 10px 0;
     border-top: 1px solid var(--line);
   }
-  #failoverStatus td {
+  :is(#failoverStatus, #cacheResults) td {
     border: 0;
     text-align: right;
     padding: 6px 0;
   }
-  #failoverStatus td::before {
+  :is(#failoverStatus, #cacheResults) td::before {
     content: attr(data-label);
     float: left;
     color: var(--gray);
@@ -1090,4 +1090,132 @@ form.manage:not(#auth) {
   font-family: monospace;
   flex: 1;
   min-width: 180px;
+}
+#cacheResults .row {
+  margin: 16px 0 6px;
+  overflow-wrap: anywhere;
+}
+#cacheResults td:first-child,
+#cacheResults td:nth-child(3) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 145px;
+  max-width: 320px;
+}
+#cacheResults td button {
+  padding: 7px 10px;
+  font-size: 13px;
+}
+#cacheMetrics strong {
+  font-size: clamp(18px, 1.5vw, 25px);
+}
+#cacheLookup input {
+  flex: 1;
+  min-width: 160px;
+}
+#cacheLimit label {
+  max-width: 320px;
+}
+form#upstreams {
+  display: block;
+}
+.upstream-row {
+  display: grid;
+  grid-template-columns: minmax(135px, 1fr) minmax(210px, 2fr) minmax(118px, auto) auto;
+  align-items: center;
+  gap: 14px;
+  padding: 18px 0;
+  border-top: 1px solid var(--line);
+}
+.upstream-row select,
+.upstream-row input {
+  width: 100%;
+  margin-top: 7px;
+}
+.upstream-row .speed {
+  display: grid;
+  justify-items: start;
+  gap: 5px;
+  margin-top: 18px;
+}
+.upstream-row .toolbar {
+  margin: 18px 0 0;
+  gap: 5px;
+}
+.upstream-row .toolbar button {
+  padding: 9px 11px;
+}
+.upstream-row [data-click='removeUpstream'] {
+  color: #e5484d;
+}
+@media (max-width: 1150px) {
+  .upstream-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  }
+  .upstream-row .toolbar,
+  .upstream-row .speed {
+    margin: 0;
+    flex-direction: row;
+  }
+  .upstream-row .toolbar {
+    justify-content: flex-end;
+  }
+}
+@media (max-width: 550px) {
+  .upstream-row > label,
+  .upstream-row > div:first-of-type {
+    grid-column: 1/-1;
+  }
+  #cacheLookup input {
+    flex: auto;
+  }
+}
+#strategyInfo {
+  margin: 14px 0;
+}
+#upstreams > label {
+  max-width: 400px;
+}
+.trend svg {
+  display: block;
+  width: 100%;
+  height: 100px;
+  margin: 6px 0 10px;
+}
+.trend g:hover rect:last-child {
+  fill: #465fff1a;
+}
+.trend {
+  margin: 14px 0 16px;
+}
+.latency {
+  display: grid;
+  gap: 6px;
+  margin-top: 16px;
+}
+.latency .row {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 15px;
+}
+.latency svg {
+  flex: 1;
+  min-width: 50px;
+}
+.latency b {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 760px) {
+  #cacheResults td:first-child,
+  #cacheResults td:nth-child(3) {
+    max-width: none;
+    min-width: 0;
+  }
+  #cacheResults td {
+    display: flow-root;
+  }
+  #cacheResults td small {
+    white-space: normal;
+  }
 }

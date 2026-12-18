@@ -1,0 +1,137 @@
+import { makeQuery, parseQuery, status } from './wire.mjs'
+
+export const strategies = ['priority', 'latency', 'roundRobin', 'parallel']
+export function upstreamPool(settings, exchange, { retryMs = 5000, hedgeMs = 100 } = {}) {
+  const health = new Map()
+  let cursor = 0,
+    testing = false,
+    sequence = 0
+  function state(source) {
+    if (!health.has(source)) health.set(source, { active: 0, failures: 0, seq: 0 })
+    return health.get(source)
+  }
+  function timings() {
+    const servers = settings.value.upstreams
+    for (const [key, value] of health)
+      if (!servers.includes(key)) {
+        clearTimeout(value.timer)
+        health.delete(key)
+      }
+    return servers.map((server) => {
+      const { sample, average, retryAt } = state(server)
+      return { server, ...sample, average, retryAt }
+    })
+  }
+  function check(source) {
+    const packet = makeQuery('example.org')
+    return measured(source, packet, parseQuery(packet), true)
+  }
+  function pause(source, s) {
+    if (s.timer) return
+    const delay = Math.min(30000, retryMs * 2 ** Math.min(s.failures++, 3))
+    s.retryAt = Date.now() + delay
+    s.timer = setTimeout(() => {
+      s.timer = null
+      if (settings.value.upstreams.includes(source)) void check(source).catch(() => {})
+      else health.delete(source)
+    }, delay)
+    s.timer.unref()
+  }
+  async function measured(source, packet, q, test = false) {
+    const s = state(source),
+      seq = ++sequence,
+      started = performance.now()
+    let result = 'Keine Antwort',
+      received = false,
+      success = false
+    s.active++
+    try {
+      const answer = await exchange(source, packet, q, { allowPrivate: settings.allowPrivate })
+      received = true
+      result = status(answer.code)
+      success = test ? answer.code === 0 && answer.addresses.length > 0 : [0, 3].includes(answer.code)
+      if (test && answer.code === 0 && !answer.addresses.length) result = 'Keine A-Antwort'
+      return answer
+    } catch (error) {
+      if (['AbortError', 'TimeoutError'].includes(error.name) || error.message === 'Zeitüberschreitung')
+        result = 'Zeitüberschreitung'
+      throw error
+    } finally {
+      s.active--
+      const ms = Math.round((performance.now() - started) * 10) / 10
+      if (seq > s.seq && settings.value.upstreams.includes(source) && health.get(source) === s) {
+        s.seq = seq
+        s.sample = { result, ms, checked: Date.now(), test }
+        if (success) {
+          s.average = s.average === undefined ? ms : 0.8 * s.average + 0.2 * ms
+          clearTimeout(s.timer)
+          s.timer = null
+          s.retryAt = null
+          s.failures = 0
+        } else if (!received || test || s.retryAt) pause(source, s)
+        // A SERVFAIL or REFUSED can be specific to the queried domain.
+      }
+    }
+  }
+  async function benchmark() {
+    if (testing) throw Error('Eine Messung läuft bereits.')
+    testing = true
+    try {
+      await Promise.allSettled(settings.value.upstreams.map(check))
+      return timings()
+    } finally {
+      testing = false
+    }
+  }
+  function request(packet, q) {
+    const mode = settings.value.strategy ?? 'priority'
+    let targets = settings.value.upstreams.filter((url) => !state(url).retryAt && state(url).active < 128)
+    if (!targets.length) return Promise.resolve(null)
+    if (mode === 'latency') targets.sort((a, b) => (state(a).average ?? -1) - (state(b).average ?? -1))
+    if (mode === 'roundRobin') {
+      const position = cursor++ % targets.length
+      targets = targets.slice(position).concat(targets.slice(0, position))
+    }
+    return new Promise((resolve) => {
+      let running = 0,
+        done = false,
+        timer,
+        failed = null
+      function complete(result) {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        resolve(result)
+      }
+      function next() {
+        if (done) return
+        clearTimeout(timer)
+        while (targets.length) {
+          const source = targets.shift(),
+            s = state(source)
+          if (s.retryAt || s.active >= 128 || !settings.value.upstreams.includes(source)) continue
+          running++
+          measured(source, packet, q)
+            .then(
+              (reply) => {
+                if ([0, 3].includes(reply.code)) complete({ source, reply })
+                else failed = { source, reply }
+              },
+              () => {},
+            )
+            .finally(() => {
+              running--
+              if (!done) next()
+            })
+          if (mode !== 'parallel') {
+            if (targets.length) timer = setTimeout(next, hedgeMs)
+            break
+          }
+        }
+        if (!running && !targets.length) complete(failed)
+      }
+      next()
+    })
+  }
+  return { timings, benchmark, request }
+}

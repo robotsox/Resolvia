@@ -34,6 +34,25 @@ Für den Grundbetrieb ohne QUIC genügt Node.js. Die Installation mit npm ergän
 5. Die erste Übernahme wird vor dem Rollenwechsel geprüft. Der Hauptserver verteilt alle 30 Sekunden abgefragte Einstellungen einschließlich der Prüfwerte für Gerätezugänge sowie einen gesonderten Schlüssel für signierte DoH-Prüfungen. DoH-Adressen auf dem Hauptserver erzeugen. Das Admin-Passwort und der DoH-Hauptschlüssel bleiben lokal. Bei einem Ausfall verwendet das Replikat den letzten gültigen Stand. **Widerrufen** sperrt weitere Synchronisierung. Bereits kopierte Daten bleiben auf dem Replikat. Einen ausgeschiedenen Knoten auch aus Failover und DNS entfernen und separat außer Betrieb nehmen. Wurde ein Code verbraucht und die erste Übernahme scheitert, den Zugang widerrufen und einen neuen Code erzeugen.
 6. Pro Server DATA_DIR und die zugehörigen Schlüssel sichern. Die Mitgliedschaft liegt verschlüsselt in cluster.enc. Standardmäßig liegt cluster.key daneben. Für getrennte Schlüsselablage vor der ersten Einrichtung CLUSTER_STORAGE_SECRET auf 64 zufällige Hex-Zeichen setzen und separat sichern. Der letzte Datenstand in replica.json unterliegt dem Dateischutz des Servers.
 
+## Cache, Upstreams und Messungen
+
+**DNS-Cache** zeigt die gültigen Antworten dieses Knotens. Die Suche prüft den exakten Namen einschließlich aller Fragetypen und löst keine externe DNS-Anfrage aus. Angezeigt werden IPs, Aliase, Quelle, Restlaufzeit und Treffer. Entfernen löscht alle Varianten dieses Namens. Andere Subdomains bleiben unberührt. Jeder Knoten speichert die Antworten nur im RAM. Die angezeigte Datenmenge zählt die DNS-Pakete ohne Verwaltungsdaten. Auch bei deaktivierten Protokollen sind gültige Cache-Einträge für angemeldete Administratoren sichtbar.
+
+Die Größe wird in Einträgen festgelegt. Standard sind 2.048, möglich sind 0 bis 65.536. Null deaktiviert den Cache. Die am längsten ungenutzten Antworten entfallen zuerst. Der Hauptserver synchronisiert die Obergrenze und die Upstream-Konfiguration. Beim Synchronisieren eines neuen Konfigurationsstands wird der Cache der Replikate geleert. DNS-Antworten und manuelle Löschungen bleiben lokal.
+
+**Upstream-Server** bietet bis zu vier Einträge. Pro Zeile Protokoll und Anbieter auswählen oder eine eigene Adresse eintragen. Die letzte Dauer umfasst auch den nötigen Verbindungsaufbau. **Zeiten messen** sendet an alle gespeicherten Server parallel eine A-Abfrage für example.org. Der lokale Cache und die Abfragestatistiken bleiben unberührt. Der Test beeinflusst die Erreichbarkeitsbewertung.
+
+| Strategie | Verhalten |
+| --- | --- |
+| Niedrigste Latenz | Neue Installationen probieren jeden Server aus und bevorzugen anschließend den schnellsten geglätteten Messwert. |
+| Priorität | Beginnt beim ersten verfügbaren Eintrag. Bestehende Konfigurationen ohne Modus verwenden diese Reihenfolge. |
+| Round Robin | Verteilt Anfragen reihum. |
+| Schnellste Antwort | Alle verfügbaren Server erhalten die Domain gleichzeitig. Die erste gültige Antwort einschließlich NXDOMAIN zählt. Dies steigert Datenverkehr und die Anzahl der Empfänger. |
+
+Bei Verzögerungen startet in den ersten drei Modi nach jeweils 100 ms ein weiterer Server. Verbindungsfehler führen sofort zum nächsten Versuch. Bei einer fehlenden Antwort pausiert der betreffende Server. Resolvia prüft ihn nach 5, 10, 20 und danach jeweils 30 Sekunden erneut mit example.org. Erst nach Erfolg wird er wieder verwendet. Ein einzelnes SERVFAIL oder REFUSED kann domainspezifisch sein und löst einen Ersatzversuch aus. Für Ausfallsicherheit mindestens zwei unabhängige Upstreams einrichten. Sind alle ausgefallen, können nur noch gültige Cache-Treffer und lokale Sperrregeln beantwortet werden. Es gibt keine Garantie für unterbrechungsfreien Betrieb.
+
+Gleichzeitige, cachefähige Fragen mit identischen DNS-Daten bis auf die Transaktions-ID teilen einen laufenden Abruf. Das Dashboard zeigt die Cache-Trefferquote, mittlere Bearbeitungszeit pro Viertelstunde, letzte Upstream-Messungen und bei eingerichtetem Failover den Status der Knoten. Die Messwerte stammen vom jeweiligen Server.
+
 ## Betrieb und Protokolle
 
 | Dienst | Einstellung | Üblicher Port | Zugriff |
