@@ -74,7 +74,7 @@ export async function httpsData(url, { body, limit, timeout, allowPrivate = fals
   const signal = AbortSignal.timeout(timeout)
   const target = await destination(url, allowPrivate)
   return new Promise((resolve, reject) => {
-    const headers = body ? { 'content-type': media, accept: media } : { 'user-agent': 'FluxDNS/0.1' }
+    const headers = body ? { 'content-type': media, accept: media } : { 'user-agent': 'Resolvia/0.1' }
     if (token) headers.authorization = 'Bearer ' + token
     const req = request(
       url,

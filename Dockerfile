@@ -1,4 +1,5 @@
 FROM node:24-alpine
+LABEL org.opencontainers.image.title="Resolvia"
 WORKDIR /app
 ENV NODE_ENV=production HOST_IP=0.0.0.0 PORT=3000 DATA_DIR=/app/data PUBLIC_ORIGIN=http://127.0.0.1:3000
 RUN mkdir /app/data && chown node:node /app/data

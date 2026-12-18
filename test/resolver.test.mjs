@@ -11,7 +11,7 @@ import { access } from '../src/listeners.mjs'
 import { cluster } from '../src/cluster.mjs'
 
 function folder(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'fluxdns-'))
+  const dir = mkdtempSync(join(tmpdir(), 'resolvia-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   return dir
 }

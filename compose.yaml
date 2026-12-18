@@ -1,5 +1,5 @@
 services:
-  fluxdns:
+  resolvia:
     build: .
     restart: unless-stopped
     init: true
@@ -7,10 +7,10 @@ services:
     ports:
       - "127.0.0.1:3000:3000"
     volumes:
-      - fluxdata:/app/data
+      - resolvia_data:/app/data
     read_only: true
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
 volumes:
-  fluxdata:
+  resolvia_data:

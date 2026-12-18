@@ -1,5 +1,5 @@
 services:
-  fluxdns:
+  resolvia:
     command: ["node", "edge.mjs"]
     environment:
       HOST_IP: 0.0.0.0

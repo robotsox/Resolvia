@@ -12,4 +12,4 @@ const dns = resolver(settings, (source, packet, q) =>
   forward(source, packet, q, { token: env.DOH_TOKEN, timeout: 16000 }),
 )
 await listeners(env, dns.answer)
-console.log('FluxDNS-Gateway aktiv')
+console.log('Resolvia-Gateway aktiv')

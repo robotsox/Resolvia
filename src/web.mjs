@@ -48,7 +48,7 @@ export function web({ settings, dns, origin, password, token, services, cluster 
     )
   const deviceKey = (id) => id + '.' + createHmac('sha256', token).update(id).digest('base64url')
   const secure = origin.startsWith('https://')
-  const cookie = (secure ? '__Host-' : '') + 'fluxdns'
+  const cookie = (secure ? '__Host-' : '') + 'resolvia'
   const sessions = new Map()
   const canLogin = limiter(15, 60000),
     canQuery = limiter(300, 1000)
@@ -107,7 +107,7 @@ export function web({ settings, dns, origin, password, token, services, cluster 
       const incomingOrigin = req.headers.origin
       const localAlias = !secure && incomingOrigin === origin.replace('127.0.0.1', 'localhost')
       if (
-        req.headers['x-fluxdns'] !== '1' ||
+        req.headers['x-resolvia'] !== '1' ||
         (incomingOrigin && incomingOrigin !== origin && !localAlias) ||
         (!secure &&
           !['localhost', '127.0.0.1', '[::1]'].includes(new URL('http://' + req.headers.host).hostname))

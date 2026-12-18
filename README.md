@@ -1,6 +1,6 @@
-# FluxDNS
+# Resolvia
 
-DNS-Forwarder und Filter mit deutscher Adminoberfläche im Stil von [TailAdmin](https://demo.tailadmin.com/). FluxDNS fragt konfigurierbare Resolver ab. Autoritative Zonen, eigene Rekursion ab den Root-Servern und eine lokale DNSSEC-Validierung gehören nicht zu dieser Version.
+DNS-Forwarder und Filter mit deutscher Adminoberfläche im Stil von [TailAdmin](https://demo.tailadmin.com/). Resolvia fragt konfigurierbare Resolver ab. Autoritative Zonen, eigene Rekursion ab den Root-Servern und eine lokale DNSSEC-Validierung gehören nicht zu dieser Version.
 
 ## Lokal starten
 
@@ -30,7 +30,7 @@ Ohne Konfiguration startet nur HTTP auf 127.0.0.1:3000. Alle Optionen stehen in 
 
 **Geräte verbinden** erzeugt individuelle DoH-Adressen. Der Pfad lautet `/dns-query/<Schlüssel>`. Alternativ unterstützt `/dns-query` den Header `Authorization: Bearer <Schlüssel>`. GET verwendet den Parameter `dns` mit ungepolstertem Base64url, POST den Typ `application/dns-message`. Die Token in Pfaden können in Zugriffsprotokollen auftauchen. Wo möglich den Header verwenden, Pfade in Proxy-Logs ausblenden und Schlüssel bei Verdacht auf Weitergabe widerrufen. Ein Wechsel von `DOH_TOKEN` entwertet alle bisherigen Geräteadressen.
 
-**Netzwerkzugriff** ist für DNS, DoT und DoQ anfangs auf Loopback beschränkt. `DNS_HOST` legt die lokale Bindeadresse fest. `DNS_CLIENTS` enthält eine durch Kommas getrennte Liste zugelassener IP-Adressen oder CIDRs. Auch an der Firewall auf die gewünschten Netze beschränken. Bei einem Proxy oder NAT die tatsächlich sichtbare Quelladresse kontrollieren, bevor Ports ins Internet freigegeben werden. Für die Auflösung von Upstream-Hostnamen muss der Systemresolver unabhängig von FluxDNS funktionieren.
+**Netzwerkzugriff** ist für DNS, DoT und DoQ anfangs auf Loopback beschränkt. `DNS_HOST` legt die lokale Bindeadresse fest. `DNS_CLIENTS` enthält eine durch Kommas getrennte Liste zugelassener IP-Adressen oder CIDRs. Auch an der Firewall auf die gewünschten Netze beschränken. Bei einem Proxy oder NAT die tatsächlich sichtbare Quelladresse kontrollieren, bevor Ports ins Internet freigegeben werden. Für die Auflösung von Upstream-Hostnamen muss der Systemresolver unabhängig von Resolvia funktionieren.
 
 ### Hetzner konsoleH
 
@@ -57,7 +57,11 @@ Für Standardclients Port 53 per Firewall an 5353 weiterleiten oder die nötigen
 
 ## Docker
 
-Nach `npm run setup` startet `docker compose up -d --build` die lokale Oberfläche auf 127.0.0.1:3000. Die Konfiguration und Listen liegen im Volume fluxdata. Der Container läuft als Benutzer node und schreibt ausschließlich in das Datenvolume. Ohne lokale Node-Installation lässt sich die Datei auf Linux oder macOS auch so erzeugen.
+Die Tests auf GitHub starten den Container, prüfen die Anmeldeseite auf den Namen Resolvia und speichern bei einem erfolgreichen Push auf main das getestete Image für Linux/amd64 drei Tage als Workflow-Artefakt. Nach dem Entpacken lässt es sich mit `docker load -i resolvia.tar` laden. Das Image enthält keine Zugangsdaten. Für den Start werden ADMIN_PASSWORD und DOH_TOKEN benötigt.
+
+Bei einer bestehenden Installation vor dem Wechsel den Namen des bisherigen Datenvolumes prüfen. Das neue Compose-Projekt legt sonst ein leeres Volume an. Um vorhandene Daten weiterzuverwenden, im Abschnitt `volumes` bei `resolvia_data` den bisherigen Volume-Namen unter `name` eintragen.
+
+Nach `npm run setup` startet `docker compose up -d --build` die lokale Oberfläche auf 127.0.0.1:3000. Die Konfiguration und Listen liegen im Volume resolvia_data. Der Container läuft als Benutzer node und schreibt ausschließlich in das Datenvolume. Ohne lokale Node-Installation lässt sich die Datei auf Linux oder macOS auch so erzeugen.
 
 ```sh
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/app" -w /app node:24-alpine node scripts/setup.mjs

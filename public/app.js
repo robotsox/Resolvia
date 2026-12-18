@@ -88,7 +88,7 @@ function login() {
 async function api(route, body) {
   const response = await fetch('/api/' + route, {
     method: body ? 'POST' : 'GET',
-    headers: { 'X-FluxDNS': '1', 'Content-Type': 'application/json' },
+    headers: { 'X-Resolvia': '1', 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   })
   if (response.status === 401) login()
@@ -329,7 +329,7 @@ function render() {
   if (!state) return
   const hash = location.hash.slice(1)
   page = Object.hasOwn(pages, hash) ? hash : 'dashboard'
-  document.title = pages[page] + ' · FluxDNS'
+  document.title = pages[page] + ' · Resolvia'
   $('nav')
     .querySelectorAll('a')
     .forEach((el) => el.classList.toggle('active', el.hash === '#' + page))

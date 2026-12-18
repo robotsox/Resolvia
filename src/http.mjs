@@ -39,7 +39,7 @@ export async function startWeb(env, app) {
     console.error(e.message)
     process.exit(1)
   })
-  const ready = () => console.log('FluxDNS – ' + origin)
+  const ready = () => console.log('Resolvia – ' + origin)
   if (hosted && !env.PORT) http.listen(ready)
   else http.listen(number, host, ready)
   return http

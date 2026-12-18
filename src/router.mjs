@@ -55,7 +55,7 @@ export function router(env, ca) {
       )
         return fail(404)
       const headers = {}
-      for (const key of ['content-type', 'authorization', 'origin', 'x-fluxdns', 'cookie']) {
+      for (const key of ['content-type', 'authorization', 'origin', 'x-resolvia', 'cookie']) {
         if (req.headers[key] && !(doh && key === 'cookie')) headers[key] = req.headers[key]
       }
       const chunks = []

@@ -28,7 +28,7 @@ test(
   'Lokale Endpunkte für UDP, TCP, DoT, HTTPS, HTTP/2, Admin und Cluster',
   { timeout: 20000 },
   async (t) => {
-    const dir = mkdtempSync(join(tmpdir(), 'fluxdns-net-'))
+    const dir = mkdtempSync(join(tmpdir(), 'resolvia-net-'))
     t.after(() => rmSync(dir, { recursive: true, force: true }))
     const cert = join(dir, 'cert.pem'),
       key = join(dir, 'key.pem')
@@ -122,7 +122,7 @@ test(
     assert.deepEqual(get.body, localReply(packet, parseQuery(packet), 3))
     const post = await send(path, packet, { 'content-type': media })
     assert.deepEqual(post.body, get.body)
-    const headers = { 'x-fluxdns': '1', origin }
+    const headers = { 'x-resolvia': '1', origin }
     assert.equal((await send('/api/state', null, headers)).status, 401)
     const login = await send('/api/login', JSON.stringify({ password }), headers)
     assert.equal(login.status, 200)
@@ -167,7 +167,7 @@ test('DNS over QUIC und DoH über HTTP/3 mit Zertifikatsprüfung', { timeout: 15
   const { http3, doq } = await import('../src/quic.mjs')
   const { frame } = await import('../src/wire.mjs')
   const { buffer } = await import('node:stream/consumers')
-  const dir = mkdtempSync(join(tmpdir(), 'fluxdns-quic-'))
+  const dir = mkdtempSync(join(tmpdir(), 'resolvia-quic-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const cert = join(dir, 'cert.pem'),
     key = join(dir, 'key.pem')
@@ -252,7 +252,7 @@ test(
     const { createServer } = await import('node:https')
     const { createServer: plain } = await import('node:http')
     const { router } = await import('../src/router.mjs')
-    const dir = mkdtempSync(join(tmpdir(), 'fluxdns-edge-'))
+    const dir = mkdtempSync(join(tmpdir(), 'resolvia-edge-'))
     t.after(() => rmSync(dir, { recursive: true, force: true }))
     const cert = join(dir, 'cert.pem'),
       key = join(dir, 'key.pem')
