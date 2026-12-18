@@ -138,12 +138,18 @@ export function monitor(config, api, probe, log = console.log) {
   }))
   const types = [...new Set(nodes.map((n) => n.type))]
   const metadata = new Map()
-  async function check(node) {
+  async function check(node, votes) {
     let ok = true
     const start = performance.now()
     node.issue = ''
     try {
-      await probe(node.address)
+      if (votes) {
+        const vote = votes.get(node.address)
+        node.votes = vote
+        ok = vote.ok
+        if (ok === null) node.issue = 'Keine Mehrheit'
+        else if (!ok) node.issue = 'Ausfall bestätigt'
+      } else await probe(node.address)
     } catch (e) {
       ok = false
       node.issue =
@@ -160,7 +166,7 @@ export function monitor(config, api, probe, log = console.log) {
     node.checked = Date.now()
     node.ms = Math.round(performance.now() - start)
     node.ok = ok ? node.ok + 1 : 0
-    node.failed = ok ? 0 : node.failed + 1
+    node.failed = ok === false ? node.failed + 1 : 0
     const previous = node.active
     if (node.ok >= config.successes) node.active = true
     if (node.failed >= config.failures) node.active = false
@@ -171,12 +177,12 @@ export function monitor(config, api, probe, log = console.log) {
       n.published = rr?.records.some((r) => ip(r.value) === n.address) ?? false
     }
   }
-  async function tick() {
+  async function tick({ votes, confirm } = {}) {
     for (const n of nodes) {
       n.planned = ''
       n.published = null
     }
-    await Promise.all(nodes.map(check))
+    await Promise.all(nodes.map((n) => check(n, votes)))
     // First add and verify recovered addresses. Never remove the last reachable target
     // if this observer loses connectivity, the token expires or every probe fails.
     const healthy = nodes.filter((n) => n.active && n.ok > 0)
@@ -203,6 +209,7 @@ export function monitor(config, api, probe, log = console.log) {
       log((config.apply ? '' : 'Vorschau ') + type + ' hinzufügen ' + add.map((r) => r.value).join(', '))
       if (config.apply) {
         if (current?.protection?.change) throw Error(type + ' ist schreibgeschützt')
+        if (confirm) await confirm()
         await api.change(type, 'add_records', add, current ? undefined : (metadata.get(type) ?? config.ttl))
         for (const n of nodes) if (n.type === type) n.published = null
         const next = await api.read(type)
@@ -215,13 +222,14 @@ export function monitor(config, api, probe, log = console.log) {
     for (const type of types) {
       const { current, records } = sets.get(type)
       const remove = nodes
-        .filter((n) => n.type === type && n.active === false && records.has(n.address))
+        .filter((n) => n.type === type && n.active === false && n.failed > 0 && records.has(n.address))
         .map((n) => ({ value: records.get(n.address).value }))
       if (!remove.length) continue
       for (const n of nodes) if (remove.some((r) => ip(r.value) === n.address)) n.planned = 'Entfernen'
       log((config.apply ? '' : 'Vorschau ') + type + ' entfernen ' + remove.map((r) => r.value).join(', '))
       if (config.apply) {
         if (current.protection?.change) throw Error(type + ' ist schreibgeschützt')
+        if (confirm) await confirm()
         await api.change(type, 'remove_records', remove)
         for (const n of nodes) if (n.type === type) n.published = null
         const next = await api.read(type)

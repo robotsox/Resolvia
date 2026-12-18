@@ -55,6 +55,7 @@ export function cluster(env, settings, dns, download = httpsData, options = {}) 
       peers.set(node, {
         name: node,
         seen,
+        ...(params.get('origin') ? { origin: params.get('origin').slice(0, 512) } : {}),
         version: validVersion(reported) ? reported : null,
         applied: confirmed ? hash : null,
         confirmedAt: confirmed ? seen : (previous?.confirmedAt ?? 0),
@@ -107,6 +108,7 @@ export function cluster(env, settings, dns, download = httpsData, options = {}) 
     const target = new URL('/cluster/v1/settings', url)
     target.searchParams.set('node', name)
     target.searchParams.set('known', hash)
+    if (env.PUBLIC_ORIGIN) target.searchParams.set('origin', new URL(env.PUBLIC_ORIGIN).origin)
     if (version) target.searchParams.set('version', version)
     if (ack) target.searchParams.set('ack', '1')
     if (failure) target.searchParams.set('result', failure)

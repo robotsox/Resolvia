@@ -30,21 +30,22 @@ const validRetention = (n) => Number.isInteger(n) && n >= 1 && n <= 2160
 const validLimit = (n) => Number.isInteger(n) && n >= 0 && n <= 65536
 
 function store(path, value) {
+  if (!path) return
   const tmp = path + '.tmp'
   writeFileSync(tmp, JSON.stringify(value), { mode: 0o600 })
   renameSync(tmp, path)
 }
 
 export function settings(dir, allowPrivate = false, download = httpsData, replica = false) {
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const file = join(dir, 'config.json')
-  const replicaFile = join(dir, 'replica.json')
+  if (dir) mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const file = dir && join(dir, 'config.json')
+  const replicaFile = dir && join(dir, 'replica.json')
   let installed = false,
     shared = null,
     inheritedModes = null,
     access = null
   function localConfig(read) {
-    const value = read && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { ...defaults }
+    const value = read && file && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { ...defaults }
     value.devices ??= []
     for (const key of retentionKeys) if (!validRetention(value[key])) value[key] = defaults[key]
     if (!validPage(value.queryLimit)) value.queryLimit = defaults.queryLimit
@@ -56,7 +57,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
   let config = localConfig(!replica)
   const cache = new Map(),
     sizes = new Map()
-  const path = (id) => join(dir, id + '.json')
+  const path = (id) => dir && join(dir, id + '.json')
   const busy = new Set()
   let denied,
     allowed,
@@ -120,7 +121,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     }
     return true
   }
-  function install(snapshot, beforeApply) {
+  function install(snapshot, beforeApply, persist = true) {
     const { version, config: next, entries } = snapshot
     if (
       version !== 1 ||
@@ -159,8 +160,9 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
       )
         throw Error('Ungültige Blockliste')
     }
-    if (beforeApply || installed || !existsSync(replicaFile)) store(replicaFile, snapshot)
-    beforeApply?.()
+    if (replicaFile && persist && (beforeApply || installed || !existsSync(replicaFile)))
+      store(replicaFile, snapshot)
+    if (beforeApply) beforeApply()
     for (const key of retentionKeys) next[key] ??= defaults[key]
     next.queryLimit ??= defaults.queryLimit
     next.cacheLimit ??= defaults.cacheLimit
@@ -332,7 +334,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
           save({ lists: config.lists.filter((l) => l.id !== id) })
           cache.delete(id)
           sizes.delete(id)
-          unlinkSync(path(id))
+          if (dir) unlinkSync(path(id))
         }
         break
       default:

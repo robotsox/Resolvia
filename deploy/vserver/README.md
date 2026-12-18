@@ -1,6 +1,6 @@
-# Resolvia 0.4.9 auf einem vServer
+# Resolvia 0.5.0 auf einem vServer
 
-Für Linux auf x86-64 (AMD64), Docker Engine, Docker Compose ab 2.24.4 und OpenSSL. Das Paket verwendet das öffentliche Image `robotsox/resolvia:0.4.9`. Das Image wird direkt geladen. Auf dem Server werden weder Node.js noch ein GitHub-Zugang benötigt.
+Für Linux auf x86-64 (AMD64), Docker Engine, Docker Compose ab 2.24.4 und OpenSSL. Das Paket verwendet das öffentliche Image `robotsox/resolvia:0.5.0`. Das Image wird direkt geladen. Auf dem Server werden weder Node.js noch ein GitHub-Zugang benötigt.
 
 Für das vorhandene Docker-Netzwerk pangolin siehe [Pangolin](PANGOLIN.md). Bei einem Update von 0.2.0, 0.3.0, 0.4.0, 0.4.1, 0.4.2 oder 0.4.3 die vorhandene .env und das Volume behalten. Die neuen Compose-Dateien übernehmen, dann docker compose pull und docker compose up -d --wait ausführen.
 
@@ -8,7 +8,7 @@ Für das vorhandene Docker-Netzwerk pangolin siehe [Pangolin](PANGOLIN.md). Bei 
 
 Bei einem Cluster zuerst alle Replikate aktualisieren, dann den Hauptserver. Vor dem Import großer Listen die Versionen prüfen. Ab 0.4.1 sind bis zu 64 MiB pro Blockliste und insgesamt 2.000.000 Einträge möglich. Für die HaGeZi-Pro-Liste `https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt` verwenden.
 
-Die bestehende .env, alle Schlüssel und das bisherige Volume sichern und beibehalten. Im bisherigen Compose-Verzeichnis den Image-Tag in compose.yaml auf `robotsox/resolvia:0.4.9` ändern. Kein neues Setup ausführen. Den Volume-Namen im Ergebnis von `docker compose config --volumes` und die Zuordnung in compose.yaml prüfen. Nie `down -v` verwenden.
+Die bestehende .env, alle Schlüssel und das bisherige Volume sichern und beibehalten. Im bisherigen Compose-Verzeichnis den Image-Tag in compose.yaml auf `robotsox/resolvia:0.5.0` ändern. Kein neues Setup ausführen. Den Volume-Namen im Ergebnis von `docker compose config --volumes` und die Zuordnung in compose.yaml prüfen. Nie `down -v` verwenden.
 
 ```sh
 docker compose config --quiet
@@ -80,9 +80,7 @@ Bei einem bereits belegten Port 443 die Basisvariante mit `COMPOSE_FILE=compose.
 
 Pro Knoten eine eigene .env erzeugen und einen festen ADMIN_DOMAIN wie `dns-1.tl-systems.eu` wählen. Bei Pangolin stattdessen PUBLIC_ORIGIN auf die vollständige externe HTTPS-Adresse des Knotens setzen. In **Cluster** auf dem Hauptserver den Cluster mit der gemeinsamen DoH-Adresse anlegen und für jeden weiteren Knoten eine gesonderte Einladung erstellen. Das Zertifikat jedes Knotens muss beide Namen abdecken. Auf jedem Replikat **Cluster beitreten** wählen, die feste Adresse des Hauptservers, den eingeladenen Namen und den Einmalcode eintragen und mit Passkey oder lokalem Admin-Passwort bestätigen. Alte Installationen mit CLUSTER_TOKEN oder CLUSTER_PRIMARY bleiben umgebungsgesteuert.
 
-Pro Domain genau einen Beobachter einrichten, möglichst auf einem unabhängigen Host. In **DNS-Failover** die Hetzner-Zone, gemeinsame Domain, den Projekt-Token und die öffentlichen IPs hinterlegen. Auf einem unabhängigen Beobachter unter **DoH-Anmeldung** einen eigenen Geräteschlüssel vom Hauptserver wählen. Zuerst **Vorschau** prüfen, dann **Automatik** bestätigen. Ein auf dem Hauptserver laufender Beobachter pausiert bei dessen Ausfall.
-
-## Cluster löschen oder verlassen
+## Klassischen Cluster löschen oder verlassen
 
 Vor dem Löschen alle Knoten auf mindestens 0.4.2 aktualisieren. DNS-Verteilung und Failover separat prüfen, da eine laufende Automatik aktiv bleibt. Am Hauptserver unter **Cluster → Cluster löschen** den Knotennamen eingeben, den Hinweis bestätigen und mit Passkey oder Passwort freigeben. Die lokalen Einstellungen bleiben gespeichert. Replikate laden beim nächsten erfolgreichen Abgleich ihre jeweiligen Einstellungen von vor dem Beitritt. Offline-Knoten bei Bedarf mit **Cluster verlassen** trennen. Falls die Meldung über den Austritt den Hauptserver nicht erreicht, dort den Zugang manuell widerrufen. Für per Umgebung eingerichtete Cluster CLUSTER_PRIMARY und CLUSTER_TOKEN aus der Umgebung entfernen und die Container neu erstellen.
 
@@ -103,4 +101,16 @@ Unter **Aufbewahrung** die Frist der Einzelabfragen und die Anzeigegröße einst
 
 ## Cluster ab 0.4.5
 
-Vor dem Upgrade die öffentlichen Freigaben auf dem Hauptserver prüfen. Erst die Replikate, dann den Hauptserver aktualisieren. Die Zugriffsmodi gelten nach dem Abgleich für alle Knoten mit passenden Anschlüssen. Unter **Aufbewahrung** die Fristen und die Seitengröße einstellen. Unter **Blocklisten** pro Liste 1 bis 720 Stunden wählen, standardmäßig 24 Stunden. 0 deaktiviert die Automatik. Replikate erhalten die Einstellungen und Listen vom Hauptserver. Sie zeigen dessen Failover-Konfiguration an. Nur der Hauptserver verwendet seinen Hetzner-Token.
+Vor dem Upgrade die öffentlichen Freigaben auf dem Hauptserver prüfen. Erst die Replikate, dann den Hauptserver aktualisieren. Die Zugriffsmodi gelten nach dem Abgleich für alle Knoten mit passenden Anschlüssen. Unter **Aufbewahrung** die Fristen und die Seitengröße einstellen. Unter **Blocklisten** pro Liste 1 bis 720 Stunden wählen, standardmäßig 24 Stunden. 0 deaktiviert die Automatik. Replikate erhalten die Einstellungen und Listen vom Hauptserver. Sie zeigen dessen Failover-Konfiguration an. Für die Masterwahl ab 0.5.0 gelten die Hinweise unten.
+
+## Automatische Masterwahl ab 0.5.0
+
+Das integrierte DNS-Failover braucht einen über die Weboberfläche eingerichteten Cluster mit 3 bis 9 festen Mitgliedern. Die bisherige Automatik in der Webanwendung pausiert mit dem Update, bis die Wahl aktiviert und das Failover neu freigegeben ist. Ein separater Beobachter ist dann überflüssig.
+
+1. Alle Datenverzeichnisse samt Schlüsseln und Umgebungsvariablen sichern. Erst die Replikate, dann den bisherigen Hauptserver aktualisieren. Alle Knoten brauchen bei der Einrichtung dieselbe Version, eine synchronisierte Uhr und je eine eigene feste HTTPS-Adresse in `PUBLIC_ORIGIN`. Die gemeinsame DoH-Domain muss auf allen Ziel-IP-Adressen mit gültigem TLS funktionieren.
+2. Hinter Pangolin auf **jedem** festen Knotennamen die Pfade `POST /cluster/v1/quorum` und `POST /cluster/v1/stats` untereinander freigeben. Den Authorization-Header, Query-Parameter und den Body unverändert durchreichen. Keinen Browser-Login, Redirect oder Cache auf diesen Pfaden einsetzen. Wenn möglich auf die Quell-IP-Adressen der Knoten beschränken. Die Admin-API geschützt lassen. Bei großen Blocklisten das Body-Limit des Proxys und den freien Arbeitsspeicher prüfen. Für interne Verwaltungsadressen ist auf den beteiligten Knoten `CLUSTER_PRIVATE=1` nötig.
+3. Externe Beobachter für die Domain stoppen. Offene Einladungen widerrufen. Auf dem bisherigen Hauptserver unter **Cluster → Automatische Masterwahl** die festen Adressen der Mitglieder prüfen und mit Passwort oder Passkey bestätigen. Zur Ersteinrichtung müssen alle erreichbar sein. Bei einer Unterbrechung die Verbindungen wiederherstellen und die automatische Wiederholung abwarten.
+4. Unter **Cluster** auf jedem Knoten Master, Amtszeit, bestätigte Stimmen, Erreichbarkeit, Version und Konfigurationsstand prüfen. Am gewählten Master unter **DNS-Failover** die Vorschau einrichten, Ergebnisse prüfen und erst dann **Automatik** bestätigen. Ein bisher lokal gespeichertes Failover des Hauptservers wird pausiert übernommen.
+5. Die Mitgliedschaft bleibt nach Aktivierung fest. Einladungen, Austritt, Widerruf und Auflösung sind in diesem Modus gesperrt. Pro Datenverzeichnis nur eine Instanz starten. Einen ausgefallenen Knoten mit seinem aktuellen persistenten Speicher und derselben Adresse zurückbringen. Bei dauerhaftem Verlust den restlichen Verbund vor einem Neuaufbau vollständig stoppen und isolieren. Keine ältere Sicherung eines einzelnen Wahlknotens in einen laufenden Verbund einspielen. Der Rückweg zum gesicherten klassischen Cluster setzt einen koordinierten Stopp aller Wahlknoten voraus und verliert spätere Änderungen.
+
+Jedes Mitglied ist vertrauenswürdig zu betreiben. Der DoH-Hauptschlüssel des ursprünglichen Hauptservers, der Prüfschlüssel und die Hetzner-Zugangsdaten werden für die Übernahme verschlüsselt an alle Mitglieder übertragen. Passkeys, Admin-Passwörter, Listener, Zertifikate, erlaubte Netze, Cache-Inhalte und Protokolldaten bleiben lokal. Die Wahl speichert Amtszeit, Stimme und gemeinsame Stände in `DATA_DIR/quorum*.enc` mit `CLUSTER_STORAGE_SECRET` oder dem lokalen `quorum.key`. Wer Schlüssel und Daten besitzt, kann sie lesen. Alte lokale Dateien des klassischen Betriebs bleiben erhalten. Bei einem Sicherheitsvorfall Zugangsdaten rotieren.

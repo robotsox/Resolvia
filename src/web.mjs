@@ -84,7 +84,12 @@ export function web({
       files.set(path, [Buffer.from(content), type])
     }
   }
-  const deviceKey = (id) => id + '.' + createHmac('sha256', token).update(id).digest('base64url')
+  const deviceKey = (id) =>
+    id +
+    '.' +
+    createHmac('sha256', cluster.deviceToken ?? token)
+      .update(id)
+      .digest('base64url')
   const secure = origin.startsWith('https://')
   const cookie = (secure ? '__Host-' : '') + 'resolvia'
   const sessions = new Map()
@@ -116,6 +121,16 @@ export function web({
       const url = new URL(req.url, origin),
         path = url.pathname
       if (files.has(path) && req.method === 'GET') return send(200, ...files.get(path))
+      if (path === '/cluster/v1/quorum' && req.method === 'POST' && secure && cluster.receive) {
+        try {
+          return send(
+            200,
+            await cluster.receive(url, req.headers.authorization || '', (limit) => read(req, limit)),
+          )
+        } catch {
+          return error(403, 'Kein Zugriff')
+        }
+      }
       if (path === '/cluster/v1/join' && req.method === 'POST' && cluster.redeem && secure) {
         if (!canRedeem()) return error(429, 'Zu viele Anfragen')
         const result = cluster.redeem(
@@ -131,7 +146,13 @@ export function web({
           return error(403, 'Kein Zugriff')
         return send(200, { left: true })
       }
-      if (path === '/cluster/v1/stats' && req.method === 'POST' && secure && stats && cluster.snapshot) {
+      if (
+        path === '/cluster/v1/stats' &&
+        req.method === 'POST' &&
+        secure &&
+        stats &&
+        (cluster.snapshot || cluster.leader)
+      ) {
         const node = url.searchParams.get('node')
         const authorized = () => cluster.authorize?.(node, req.headers.authorization || '')
         if (!authorized()) return error(403, 'Kein Zugriff')
@@ -376,8 +397,11 @@ export function web({
           hosts: stats?.hosts(),
           cluster: cluster.state(),
           passkeys: passkeys?.state(),
-          protocols: protocols?.state() ?? null,
-          failover: cluster.sync ? (settings.shared?.failover ?? null) : (failover?.state() ?? null),
+          protocols: cluster.leader
+            ? { ...protocols.state(), modes: protocols.state().inherited, inherited: null }
+            : (protocols?.state() ?? null),
+          failover:
+            !cluster.ha && cluster.sync ? (settings.shared?.failover ?? null) : (failover?.state() ?? null),
           updates: updates?.state() ?? null,
           config: settings.value,
           count: settings.count,
@@ -434,7 +458,8 @@ export function web({
         try {
           if (cluster.joining || (cluster.sync && protocols.state().inherited))
             return error(403, 'Zugriff am Hauptserver ändern.')
-          await protocols.update(input)
+          if (cluster.ha) await cluster.change('protocols', input)
+          else await protocols.update(input)
         } catch (e) {
           return error(400, e.code ? 'Port, Zertifikat oder Dateirechte prüfen.' : e.message)
         }
@@ -445,7 +470,7 @@ export function web({
         setCookie('')
       } else if (path === '/api/failover') {
         if (cluster.sync || cluster.joining || !failover)
-          return error(403, 'Failover auf dem Beobachter oder Hauptserver konfigurieren.')
+          return error(403, 'DNS-Failover benötigt mindestens drei Knoten und einen gewählten Master.')
         let input
         try {
           input = await json()
@@ -471,11 +496,15 @@ export function web({
           return error(400, 'Löschen bestätigen.')
         return send(200, dns.inspect(data))
       } else if (path === '/api/endpoint') {
-        if (cluster.managedReplica) return error(403, 'Geräteadressen am Hauptserver abrufen.')
+        if (cluster.managedReplica && !cluster.leader)
+          return error(403, 'Geräteadressen am Hauptserver abrufen.')
         const { id } = await json()
         if (id && !settings.value.devices.some((d) => d.id === id)) return error(404, 'Gerät fehlt')
         return send(200, {
-          url: (services.dohOrigin ?? origin) + '/dns-query/' + (id ? deviceKey(id) : token),
+          url:
+            (services.dohOrigin ?? origin) +
+            '/dns-query/' +
+            (id ? deviceKey(id) : (cluster.deviceToken ?? token)),
         })
       } else if (path === '/api/test') {
         const { name, type } = await json()
@@ -490,7 +519,9 @@ export function web({
         else {
           if (cluster.sync || cluster.joining) return error(403, 'Einstellungen am Hauptserver ändern')
           if (data.action === 'retention') await confirmAction(data)
-          await settings.update(data)
+          if (cluster.sync || cluster.joining) return error(403, 'Einstellungen am Master ändern')
+          if (cluster.ha) await cluster.change('settings', data)
+          else await settings.update(data)
           if (data.action === 'retention') dns.checkpoint(false)
           else if (data.action === 'cacheLimit') dns.reconcile()
           else if (data.action !== 'listInterval') dns.clearCache()

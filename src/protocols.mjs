@@ -7,6 +7,18 @@ const raw = ['UDP', 'TCP', 'DoT', 'DoQ']
 const keys = ['DoH', 'DoH3', ...raw]
 const modes = ['off', 'private', 'public']
 
+function validate(input, available, current) {
+  const next = {}
+  for (const k of keys) {
+    const mode = input.modes?.[k]
+    if (!modes.includes(mode) || (!available[k] && mode !== 'off'))
+      throw Error('Protokoll nicht verfügbar oder ungültiger Modus.')
+    if (mode === 'public' && current[k] !== 'public' && input.confirmed !== true)
+      throw Error('Öffentliche Freigabe bestätigen.')
+    next[k] = mode
+  }
+  return next
+}
 // Local ports, client networks and pre-join modes stay on this machine.
 export function protocolManager(env, answer) {
   const file = join(env.DATA_DIR || 'data', 'protocols.json')
@@ -102,6 +114,9 @@ export function protocolManager(env, answer) {
       return [...running.values()]
     },
     share: () => current,
+    sharedPolicy(input) {
+      return validate(input, Object.fromEntries(keys.map((k) => [k, true])), inherited ?? current)
+    },
     async inherit(policy, commit) {
       if (policy != null && !keys.every((k) => modes.includes(policy[k])))
         throw Error('Ungültige Cluster-Protokolle.')
@@ -114,15 +129,7 @@ export function protocolManager(env, answer) {
     },
     async update(input) {
       if (inherited) throw Error('Zugriff am Hauptserver ändern.')
-      const next = {}
-      for (const k of keys) {
-        const mode = input.modes?.[k]
-        if (!modes.includes(mode) || (!available[k] && mode !== 'off'))
-          throw Error('Protokoll nicht verfügbar oder ungültiger Modus.')
-        if (mode === 'public' && current[k] !== 'public' && input.confirmed !== true)
-          throw Error('Öffentliche Freigabe bestätigen.')
-        next[k] = mode
-      }
+      const next = validate(input, available, current)
       await apply(next, () => {
         writeFileSync(file + '.tmp', JSON.stringify(next), { mode: 0o600 })
         renameSync(file + '.tmp', file)

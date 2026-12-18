@@ -783,7 +783,7 @@ function protocolSettings() {
   const rows = Object.entries(info)
     .map(
       ([id, [title, detail]]) =>
-        `<label class="mode"><span><b>${title}</b><small>${esc(detail)}${inherited && !available[id] && inherited[id] !== 'off' ? ' · Auf diesem Host nicht verfügbar' : ''}</small></span><select name="${id}" aria-label="${title}" ${available[id] && !inherited ? '' : 'disabled'}>${Object.entries(
+        `<label class="mode"><span><b>${title}</b><small>${esc(detail)}${inherited && !available[id] && inherited[id] !== 'off' ? ' · Auf diesem Host nicht verfügbar' : ''}</small></span><select name="${id}" aria-label="${title}" ${(available[id] || state.cluster.quorum?.writable) && !inherited ? '' : 'disabled'}>${Object.entries(
           {
             off: 'Aus',
             private: id.startsWith('DoH') ? 'Mit Schlüssel' : 'Clientnetze',
@@ -1299,15 +1299,18 @@ function failoverStatus() {
   const healthy = f.nodes.filter((n) => n.active && !n.failed).length
   const body = f.nodes
     .map((n) => {
-      const result = !n.checked
-        ? badge('Ausstehend')
-        : n.failed
-          ? n.active === false
-            ? badge('Ausgefallen', 'errors')
-            : badge('Prüfung fehlgeschlagen', 'warning')
-          : n.active
-            ? badge('Erreichbar', 'forward')
-            : badge('In Prüfung', 'cached')
+      const result =
+        n.votes?.ok === null
+          ? badge('Keine Mehrheit', 'warning')
+          : !n.checked
+            ? badge('Ausstehend')
+            : n.failed
+              ? n.active === false
+                ? badge('Ausgefallen', 'errors')
+                : badge('Prüfung fehlgeschlagen', 'warning')
+              : n.active
+                ? badge('Erreichbar', 'forward')
+                : badge('In Prüfung', 'cached')
       const streak = !n.checked
         ? ''
         : n.failed
@@ -1322,7 +1325,7 @@ function failoverStatus() {
             ? badge('Eingetragen', 'forward')
             : badge('Nicht eingetragen')
       return `<tr><td data-label="IP-Adresse">${esc(n.address)}<small>${n.type}</small></td>
-    <td data-label="DoH-Status">${result}<small>${esc(streak)}</small></td>
+    <td data-label="DoH-Status">${result}<small>${esc(streak)}</small>${n.votes ? `<small>${n.votes.up} erreichbar · ${n.votes.down} Fehler · ${n.votes.required} nötig</small>` : ''}</td>
     <td data-label="Hetzner DNS">${dns}<small>${n.planned ? esc(n.planned) : ''}</small></td>
     <td data-label="Antwortzeit">${n.checked ? num(n.ms) + ' ms' : '–'}</td>
     <td data-label="Letzte Prüfung">${n.checked ? new Date(n.checked).toLocaleTimeString('de-AT') : '–'}<small class="danger">${esc(n.issue)}</small></td></tr>`
@@ -1351,10 +1354,21 @@ function addressRow(value = '') {
   return `<div class="iprow"><input aria-label="Server-IP" name="address" required maxlength="45" placeholder="IPv4- oder IPv6-Adresse" value="${esc(value)}"><button type="button" aria-label="IP-Adresse entfernen" data-click="removeIP">${icon('trash')}</button></div>`
 }
 function failover() {
-  if (!state.failover)
+  const q = state.cluster.quorum
+  if (!q)
     return card(
-      'DNS-Failover',
-      '<p>Die Überwachung läuft auf dem Hauptserver oder einem separaten Beobachter. Öffne dessen Adminoberfläche, um die Server zu verwalten.</p>',
+      'DNS-Failover ab 3 Knoten',
+      `<p class="notice">DNS-Failover ist erst mit mindestens drei Cluster-Knoten und aktivierter automatischer Masterwahl verfügbar. Eine bisherige Überwachung auf diesem Server pausiert.</p>
+    <div class="toolbar"><a class="button" href="#cluster">Cluster einrichten</a>${!readonly() && (state.failover?.config || state.failover?.loadFailed) ? button('resetFailover', 'Alte Konfiguration löschen', 'trash', 'danger') : ''}</div>`,
+      badge('Inaktiv', 'warning'),
+    )
+  if (readonly())
+    return (
+      `<div id="failoverStatus">${electionStatus()}</div>` +
+      card(
+        'DNS-Failover',
+        `<p>Alle erreichbaren Knoten prüfen die Ziele. Änderungen und den letzten Prüfbericht findest du beim gewählten Master.</p><p>${esc(state.failover?.config?.host ?? 'Noch keine Domain konfiguriert')}</p>`,
+      )
     )
   const f = state.failover
   const c = f.config ?? {}
@@ -1366,15 +1380,7 @@ function failover() {
     ['ttl', 'TTL für neue Einträge (s)', c.ttl ?? 60, 60, 86400],
     ['port', 'DoH-Port', c.port ?? 443, 1, 65535],
   ]
-  if (readonly())
-    return card(
-      'DNS-Failover · Hauptserver',
-      `<p>Nur der Hauptserver prüft die Ziele und ändert die DNS-Einträge. Den aktuellen Status findest du dort.</p>
-    <div class="item"><h3>${esc(c.host)}</h3>${badge({ off: 'Pausiert', preview: 'Vorschau', active: 'Automatik' }[f.mode] ?? '–')}</div>
-    <p>Zone · ${esc(c.zone)}<br>Server · ${esc(c.addresses.join(', '))}<br>Testdomain · ${esc(c.probeName)}<br>DoH-Anmeldung · ${f.hasProbeKey ? 'Geräteschlüssel' : 'Signierte Anfrage'}</p>
-    ${fields.map(([, label, value]) => `<div class="item"><b>${label}</b><span>${esc(value)}</span></div>`).join('')}`,
-    )
-  return `<div id="failoverStatus" aria-live="polite">${failoverStatus()}</div>
+  return `<div id="failoverStatus" aria-live="polite">${electionStatus()}${failoverStatus()}</div>
   <form id="failoverForm" autocomplete="off">
     ${card(
       'Hetzner Console',
@@ -1410,9 +1416,9 @@ function failover() {
         <label>DoH-Anmeldung<select name="auth"><option value="auto">Signierte Anfrage</option><option value="device" ${f.hasProbeKey ? 'selected' : ''}>Eigener Geräteschlüssel</option></select></label>
         <label id="probeKey" ${f.hasProbeKey ? '' : 'hidden'}>DoH-Geräteschlüssel<input type="password" autocomplete="new-password" name="probeKey" placeholder="${f.hasProbeKey ? 'Gespeichert · leer lassen zum Beibehalten' : 'Nur den Schlüssel aus der DoH-Adresse'}"></label>
         </div>
-        <p>Signierte Anfragen benötigen Resolvia ab 0.2.0 mit demselben DoH-Hauptschlüssel auf allen Knoten. Für einen unabhängigen Beobachter kannst du einen Geräteschlüssel verwenden.</p>
+        <p>Signierte Prüfungen verwenden automatisch den gemeinsamen Prüfschlüssel.</p>
       </details>
-      <p class="notice">Betreibe pro Domain nur einen Beobachter. Wenn alle Prüfungen scheitern, ändert Resolvia keine DNS-Einträge.</p>
+      <p class="notice">Keinen externen Beobachter parallel betreiben. Jede IP braucht eine Mehrheit pro Prüfrunde. Ohne bestätigtes gesundes Ziel bleiben alle DNS-Einträge bestehen.</p>
       <div class="row fo-actions">
         ${f.config || f.loadFailed ? '<button class="danger" data-click="resetFailover" type="button">Konfiguration löschen</button>' : '<span></span>'}
         <button class="primary" type="submit">Konfiguration speichern</button>
@@ -1492,8 +1498,94 @@ function peerRow(p, revoke) {
  ${p.confirmedAt ? `<small>Stand bestätigt · ${time(p.confirmedAt)}</small>` : ''}
  </div><div class="toolbar">${badge(label, color)}${revoke(p.name)}</div></div>`
 }
+function electionSetup(c) {
+  const count = c.managed && c.role === 'primary' ? 1 + c.peers.length : null
+  const intro =
+    '<p>DNS-Failover ist ab drei Knoten verfügbar. Bei drei Knoten reichen zwei Stimmen, um einen Master zu wählen und Änderungen zu bestätigen.</p>'
+  if (!count || count < 3 || count > 9)
+    return card(
+      'Automatische Masterwahl',
+      intro +
+        '<p>Am Hauptserver eines über die Oberfläche eingerichteten Clusters mit 3 bis 9 Mitgliedern aktivieren.</p>',
+      badge(count ? count + ' Knoten' : 'Inaktiv', 'warning'),
+    )
+  const fields = c.peers
+    .map(
+      (p, i) =>
+        `<label>${esc(p.name)}<input name="origin${i}" value="${esc(p.origin ?? '')}" type="url" required placeholder="https://dns-02.example.org"></label>`,
+    )
+    .join('')
+  return card(
+    'Automatische Masterwahl',
+    intro +
+      `<p>Alle Server brauchen dieselbe Version, eine eigene feste HTTPS-Adresse und gegenseitigen Zugriff auf /cluster/v1/quorum. Offene Einladungen zuerst widerrufen.</p>
+    <p class="notice">Die Gruppe bleibt nach der Aktivierung fest. Einladungen, Austritt und Auflösung sind dann gesperrt. Vorher alle Datenverzeichnisse sichern und externe Beobachter stoppen. Bestehendes Failover startet pausiert.</p>` +
+      managementForm(
+        'elect',
+        `<input type="hidden" name="instance" value="${esc(c.instance)}"><div class="fo-grid">${fields}</div>
+    <label class="accept"><input type="checkbox" name="confirmed" required>Ich vertraue allen Mitgliedern. Sie erhalten den gemeinsamen DoH-Hauptschlüssel, die Gerätezugänge und den Hetzner-Token verschlüsselt und können als Master die DNS-Einstellungen verwalten.</label>`,
+        'Masterwahl aktivieren',
+      ),
+    badge(Math.floor(count / 2) + 1 + ' Stimmen nötig', 'cached'),
+  )
+}
+function electionStatus() {
+  const q = state.cluster.quorum
+  const master = q.nodes.find((p) => p.name === q.master)
+  const quorum = q.online >= q.required && !!master
+  const title = !q.started
+    ? 'Einrichtung läuft'
+    : q.online < q.required
+      ? 'Kein Quorum'
+      : !master
+        ? 'Wahl läuft'
+        : 'Quorum erreicht'
+  const note = !q.started
+    ? 'Für die Einrichtung müssen sich zuerst alle Knoten erreichen. Prüfe feste Adressen und Proxy.'
+    : !quorum
+      ? 'Die DNS-Auflösung läuft mit dem letzten bestätigten Stand weiter. Gemeinsame Änderungen und Hetzner-Failover sind gesperrt.'
+      : 'Nur der gewählte Master verwaltet die gemeinsamen DNS-Einstellungen und ändert Hetzner-Einträge.'
+  return card(
+    'Automatische Masterwahl',
+    `<div class="vote-metrics">
+    <div><small>Aktueller Master</small><strong>${quorum ? esc(q.master) : '–'}</strong>${quorum && master.name !== state.cluster.name ? `<a href="${esc(master.origin)}/#cluster" rel="noreferrer">Master öffnen ↗</a>` : ''}</div>
+    <div><small>Erreichbare Knoten</small><strong>${q.online} von ${q.count}</strong><small>${q.acknowledgements} bestätigt · ${q.required} nötig</small></div>
+    <div><small>Amtszeit</small><strong>${q.term}</strong><small>${q.elected ? 'Zuletzt gewählt · ' + date(q.elected) : 'Erste Wahl ausstehend'}</small></div></div>
+    <p class="${quorum ? '' : 'notice'}">${note}</p>`,
+    badge(title, quorum ? 'forward' : 'warning'),
+  )
+}
+function electionNodes() {
+  const q = state.cluster.quorum
+  return card(
+    'Erreichbarkeit und Synchronisierung',
+    q.nodes
+      .map((n) => {
+        const missing = n.missing?.join(', ')
+        const status = !n.online
+          ? 'Offline'
+          : !n.current
+            ? 'Abgleich offen'
+            : missing
+              ? 'Teilweise aktiv'
+              : 'Synchron'
+        const reach = q.nodes
+          .filter((p) => p.name !== n.name)
+          .map(
+            (p) =>
+              `<span class="peer-link">${n.online ? (n.reachable?.includes(p.name) ? '✓' : '×') : '–'} ${esc(p.name)}</span>`,
+          )
+          .join('')
+        return `<div class="vote-node"><div><h3>${esc(n.name)} ${n.name === q.master ? badge('Master', 'cached') : ''}</h3><small>${esc(n.version ? 'v' + n.version : 'Version unbekannt')} · Stand ${n.revision ?? '–'}${missing ? ' · Lokal fehlt ' + esc(missing) : ''}</small></div><div>${reach}</div>${badge(status, !n.online ? 'errors' : n.current && !missing ? 'forward' : 'warning')}</div>`
+      })
+      .join('') +
+      '<p>✓ erreichbar · × keine Bestätigung · – keine Meldung. Jede Zeile zeigt die Sicht des jeweiligen Knotens. Die Mitglieder der Wahlgruppe sind fest.</p>',
+    badge('Stand ' + q.revision),
+  )
+}
 function clusterStatus() {
   const c = state.cluster
+  if (c.quorum) return electionStatus() + electionNodes()
   if (c.role === 'replica')
     return card(
       'Synchronisierung',
@@ -1550,12 +1642,13 @@ function cluster() {
   const head = card(
     'Dieser Server',
     `<div class="item"><div><h3>${esc(c.name)} ${badge('v' + state.updates.version, 'cached')}</h3><p>${esc(c.origin ?? location.origin)}</p></div>${badge(roles[c.role], 'cached')}</div>
-    <p>Der Hauptserver verteilt Blocklisten, Regeln, Geräte, Zugriffsmodi, Upstreams, Cache-Größe, Aufbewahrung und Failover-Einstellungen. Öffentliche Freigaben gelten auf allen dafür eingerichteten Knoten. Admin-Passwörter, Passkeys, Ports und Clientnetze bleiben lokal. Nur der Hauptserver verwendet seinen Hetzner-Token.</p>
+    <p>Der Hauptserver verteilt Blocklisten, Regeln, Geräte, Zugriffsmodi, Upstreams, Cache-Größe, Aufbewahrung und Failover-Einstellungen. Öffentliche Freigaben gelten auf allen dafür eingerichteten Knoten. Admin-Passwörter, Passkeys, Ports und Clientnetze bleiben lokal. Bei aktiver Wahl erhalten alle Mitglieder die gemeinsamen Zugangsdaten verschlüsselt.</p>
     ${c.cleanupFailed ? '<p class="notice danger">Lokale Einstellungen sind aktiv. Die veraltete Datei replica.json konnte nicht entfernt werden. Bitte Dateirechte prüfen.</p>' : ''}
     <p id="clusterNotice" class="notice" role="status" hidden></p>
     ${c.legacy ? '<p class="notice">Dieser Cluster wird über Umgebungsvariablen verwaltet. Um den Server zu trennen, entferne CLUSTER_PRIMARY und CLUSTER_TOKEN aus der Umgebung und starte den Dienst neu.</p>' : ''}`,
   )
   const status = '<div id="clusterStatus">' + clusterStatus() + '</div>'
+  if (c.quorum) return status + head
   if (c.role === 'single') {
     return (
       head +
@@ -1569,6 +1662,7 @@ function cluster() {
   return (
     head +
     status +
+    electionSetup(c) +
     (c.role === 'primary' && c.managed
       ? card(
           'Replikat einladen',
@@ -1745,7 +1839,9 @@ async function load(auto = false) {
   if (seq !== generation) return
   if (
     state &&
-    (state.cluster.instance !== data.cluster.instance || state.cluster.role !== data.cluster.role)
+    (state.cluster.instance !== data.cluster.instance ||
+      state.cluster.role !== data.cluster.role ||
+      state.cluster.peers?.length !== data.cluster.peers?.length)
   ) {
     insight.close()
     scope = ''
@@ -1779,7 +1875,7 @@ async function load(auto = false) {
   else if (auto && page === 'log' && $('#records')) {
     if (logCursors.length === 1 || !state.config.logging) void records(!state.config.logging)
   } else if (auto && page === 'failover' && $('#failoverStatus'))
-    $('#failoverStatus').innerHTML = failoverStatus()
+    $('#failoverStatus').innerHTML = electionStatus() + (readonly() ? '' : failoverStatus())
   else if (auto && page === 'cluster' && $('#clusterStatus')) {
     $('#clusterStatus').innerHTML = clusterStatus()
     const invite = $('#invitation')

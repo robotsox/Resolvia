@@ -3,6 +3,8 @@ import { failoverSettings, hetzner, monitor, probeNode, probeSignature } from '.
 import { publicIP } from './upstream.mjs'
 
 function providerMessage(error) {
+  if (error.message?.includes('Quorum'))
+    return 'Quorum nicht bestätigt. Keine weiteren DNS-Änderungen in dieser Runde.'
   if (error.message === 'Zone nicht als Primärzone verfügbar') return error.message
   const code = error.message?.match(/^Hetzner API HTTP (\d{3})$/)?.[1]
   if (code === '401' || code === '403')
@@ -21,6 +23,7 @@ export function failoverAdmin({
   provider = hetzner,
   probe = probeNode,
   log = console.log,
+  cluster,
 }) {
   const store = storage(dir, secret)
   let current = null,
@@ -28,6 +31,8 @@ export function failoverAdmin({
     timer,
     running = null,
     editing = false
+  let term = null,
+    replicated = false
   let error = '',
     last = 0,
     next = 0,
@@ -47,7 +52,7 @@ export function failoverAdmin({
   function schedule(delay) {
     clearTimeout(timer)
     next = 0
-    if (!editing && current && current.mode !== 'off') {
+    if ((!cluster || term) && !editing && current && current.mode !== 'off') {
       next = Date.now() + delay
       timer = setTimeout(run, delay)
       timer.unref()
@@ -57,8 +62,11 @@ export function failoverAdmin({
     if (running || editing || !current) return
     clearTimeout(timer)
     next = 0
-    running = service
-      .tick()
+    const instance = service
+    running = (async () => {
+      const round = cluster ? await cluster().observe() : undefined
+      if (instance === service) await instance.tick(round)
+    })()
       .then(() => {
         error = ''
       })
@@ -66,9 +74,9 @@ export function failoverAdmin({
         error = providerMessage(e)
       })
       .finally(() => {
-        last = Date.now()
+        if (instance === service) last = Date.now()
         running = null
-        schedule(current.config.interval)
+        schedule(instance === service ? current?.config.interval : 0)
       })
   }
   function install(value) {
@@ -93,6 +101,15 @@ export function failoverAdmin({
   }
 
   async function update(input) {
+    const ha = cluster?.()
+    if (ha && !(input.action === 'reset' && !ha.ha) && (!ha.leader || !term))
+      throw Error('DNS-Failover erfordert mindestens drei Knoten, Masterwahl und Quorum.')
+    const identity = ha?.state().instance
+    async function propose(value) {
+      if (!ha.leader || identity !== ha.state().instance) throw Error('Masterwechsel. Bitte neu laden.')
+      await ha.change('failover', value)
+      replicate(value, term)
+    }
     if (editing) throw Error('Änderung läuft bereits.')
     if (input.action === 'check') {
       if (!current) throw Error('Zuerst die Konfiguration speichern.')
@@ -105,6 +122,7 @@ export function failoverAdmin({
       // A completed save must never be followed by a write from the previous configuration.
       if (running) await running
       if (input.action === 'reset') {
+        if (ha?.ha) return await propose(null)
         store.remove()
         install(null)
         return
@@ -117,7 +135,10 @@ export function failoverAdmin({
       const probeKey = input.automatic ? '' : input.probeKey?.trim() || current?.probeKey || ''
       if (
         !input.automatic &&
-        (!/^[\w.-]{32,160}$/.test(probeKey) || probeKey === dohToken || probeKey === token)
+        (!/^[\w.-]{32,160}$/.test(probeKey) ||
+          probeKey === dohToken ||
+          probeKey === ha?.deviceToken ||
+          probeKey === token)
       )
         throw Error('Separaten Geräteschlüssel für die Prüfung eintragen.')
       const config = failoverSettings({
@@ -125,7 +146,7 @@ export function failoverAdmin({
         FAILOVER_DOMAIN: input.host,
         FAILOVER_IPS: input.addresses,
         HCLOUD_TOKEN: token,
-        DOH_TOKEN: dohToken,
+        DOH_TOKEN: ha?.deviceToken ?? dohToken,
         FAILOVER_INTERVAL: input.interval,
         FAILOVER_TIMEOUT: input.timeout,
         FAILOVER_PORT: input.port,
@@ -154,6 +175,7 @@ export function failoverAdmin({
         }
       }
       const value = { config, mode: input.mode, token, probeKey }
+      if (ha) return await propose(value)
       store.save(value)
       install(value)
     } finally {
@@ -161,7 +183,16 @@ export function failoverAdmin({
       schedule(current && !last ? 0 : current?.config.interval)
     }
   }
+  function replicate(value, role) {
+    if (replicated && role === term && JSON.stringify(current) === JSON.stringify(value)) return
+    replicated = true
+    term = role
+    install(value)
+    schedule(0)
+  }
   return {
+    replicate,
+    saved: () => current,
     state,
     get editing() {
       return editing

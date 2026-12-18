@@ -1,10 +1,10 @@
 import { hostedApp } from './hosted.mjs'
 import { githubUpdates } from './github-updates.mjs'
 import { startWeb, webOptions } from './http.mjs'
-import { settings } from './settings.mjs'
 import { resolver } from './resolver.mjs'
 import { protocolManager } from './protocols.mjs'
 import { membership, manageCluster } from './cluster-admin.mjs'
+import { highAvailability, restoredSettings } from './ha.mjs'
 import { failoverAdmin } from './failover-admin.mjs'
 import { statistics } from './statistics.mjs'
 import { passkeys } from './passkeys.mjs'
@@ -27,7 +27,7 @@ export async function createApplication(env, updates, restart) {
   const { hosted, origin, h3 } = webOptions(env)
   const stored = membership(env)
   const dir = env.DATA_DIR || 'data'
-  const config = settings(dir, env.ALLOW_PRIVATE_UPSTREAMS === '1', undefined, stored.replica)
+  const config = restoredSettings(env, stored)
   const dns = resolver(config, undefined, undefined, dir)
   let failover,
     protocols,
@@ -68,32 +68,38 @@ export async function createApplication(env, updates, restart) {
   try {
     protocols = protocolManager(env, dns.answer)
     if (stored.replica && config.inheritedModes) await protocols.inherit(config.inheritedModes)
+    let cluster
     const observer = () =>
       failoverAdmin({
+        cluster: () => cluster,
         dir,
         secret: env.FAILOVER_SECRET,
         dohToken: env.DOH_TOKEN,
         signingKey: () => (cluster.state().managed ? cluster.probeSecret : env.DOH_TOKEN),
       })
-    const cluster = manageCluster({ ...env, PUBLIC_ORIGIN: origin }, config, dns, stored, {
+    const classic = manageCluster({ ...env, PUBLIC_ORIGIN: origin }, config, dns, stored, {
       protocols,
       version: updates.state().version,
       monitorState: () => failover?.state(),
       canJoin: () => !failover.state().config && !failover.state().loadFailed && !failover.editing,
       onForget: (name) => stats.forget(name),
-      onDetach: (replica) => {
-        stats.reset()
-        if (replica) failover = observer()
-      },
-      onJoin: () => {
-        failover.close()
-        failover = null
-        void stats.publish()
-      },
+      onDetach: () => stats.reset(),
+      onJoin: () => void stats.publish(),
     })
-    failover = stored.replica ? null : observer()
+    failover = observer()
+    cluster = await highAvailability({
+      env,
+      classic,
+      config,
+      dns,
+      protocols,
+      observer: () => failover,
+      active,
+      version: updates.state().version,
+      reset: () => stats?.reset(),
+    })
     stats = statistics(cluster, dns, config)
-    const poll = () => cluster.sync?.().catch((e) => console.warn(e.message))
+    const poll = () => !cluster.ha && cluster.sync?.().catch((e) => console.warn(e.message))
     if (cluster.sync && !config.ready) await cluster.sync()
 
     if (env.DOH_ORIGIN && !new URL(env.DOH_ORIGIN).origin.startsWith('https://'))
@@ -129,9 +135,25 @@ export async function createApplication(env, updates, restart) {
     process.once('exit', flush)
     periodic(() => dns.checkpoint(false), 30000)
     periodic(dns.flushQueries, 1000)
+    periodic(cluster.tick, 1500, true)
     periodic(poll, 30000, true)
     periodic(stats.publish, 20000, true)
-    const refresh = () => config.refreshDue(Date.now(), () => active() && !cluster.sync && !cluster.joining)
+    const refresh = () => {
+      if (cluster.ha) {
+        if (
+          cluster.leader &&
+          config.value.lists.some(
+            (l) =>
+              l.enabled &&
+              l.refreshHours !== 0 &&
+              Date.now() >= (l.retryAt || l.updated + (l.refreshHours ?? 24) * 3600000),
+          )
+        )
+          return cluster.change('refresh')
+        return
+      }
+      return config.refreshDue(Date.now(), () => active() && !cluster.ha && !cluster.sync && !cluster.joining)
+    }
     periodic(refresh, 60000, true)
     cancelGithub = github.schedule()
     return { app, protocols, servers, stop }

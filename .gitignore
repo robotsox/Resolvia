@@ -23,3 +23,6 @@ cluster.enc.tmp
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+
+quorum*.enc
+quorum*.enc.tmp

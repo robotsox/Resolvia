@@ -14,7 +14,7 @@ const validName = (s) => typeof s === 'string' && /^[a-zA-Z0-9][\w.-]{0,59}$/.te
 export const deviceKey = (token, id) => id + '.' + createHmac('sha256', token).update(id).digest('base64url')
 export const probeKey = (token) =>
   createHmac('sha256', token).update('resolvia-cluster-probes-v1').digest('base64url')
-function address(value, allowPrivate) {
+export function address(value, allowPrivate) {
   const url = endpoint(value, false, allowPrivate)
   if (url.protocol !== 'https:' || url.pathname !== '/' || url.search || url.hash)
     throw Error('HTTPS-Adresse ohne Pfad angeben.')
@@ -54,7 +54,8 @@ export function manageCluster(
   const secure = origin.startsWith('https://')
   const allowPrivate = env.CLUSTER_PRIVATE === '1'
   const invites = new Map()
-  let busy = false,
+  let frozen = false,
+    busy = false,
     cleanupFailed = false,
     joiningRecord
   let notices = new Set()
@@ -112,9 +113,10 @@ export function manageCluster(
         access,
         validate,
         beforeApply,
-        current: () => saved === record || joiningRecord === record,
+        current: () => !frozen && (saved === record || joiningRecord === record),
         dissolved(proof) {
           if (
+            frozen ||
             !record.primary ||
             record !== saved ||
             !validKey(proof) ||
@@ -127,7 +129,8 @@ export function manageCluster(
     )
   }
   let active = build(saved)
-  if (saved?.primary && settings.ready) validate({ access: settings.access, config: settings.value })
+  if (!persistence.quorum && saved?.primary && settings.ready)
+    validate({ access: settings.access, config: settings.value })
   function save(record) {
     store.save(record)
     saved = record
@@ -337,6 +340,17 @@ export function manageCluster(
   }
   return {
     state,
+    freeze() {
+      frozen = true
+      invites.clear()
+    },
+    bootstrap(name) {
+      return saved?.primary
+        ? saved.name === name
+          ? digest(saved.token)
+          : null
+        : saved?.members?.find((m) => m.name === name)?.hash
+    },
     admin,
     redeem,
     get identity() {

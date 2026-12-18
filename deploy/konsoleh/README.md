@@ -1,4 +1,4 @@
-# Resolvia 0.4.9 auf einem Hetzner Managed Server
+# Resolvia 0.5.0 auf einem Hetzner Managed Server
 
 Dieses Paket startet das Adminportal und DNS-over-HTTPS (DoH) als Node.js-Webanwendung. HTTPS übernimmt Hetzner. Für dieses Beispiel bleibt der vServer unter `dns-01.tl-systems.eu` der Hauptserver. Der Managed Server bekommt die separate Adresse `dns-02.tl-systems.eu`. Für einen Einzelserver dieselben Schritte ohne Clusterbeitritt durchführen. Die Beispielnamen an die eigene Installation anpassen.
 
@@ -60,7 +60,7 @@ Auf dem Hauptserver die Replikat-Einladung für `dns-02` erstellen. Auf dem Mana
 
 Die gemeinsame DoH-Adresse kommt beim Beitritt vom Hauptserver. Einen neuen Host erst in die DNS-Verteilung aufnehmen, wenn der gemeinsame Name über genau diese IP mit gültigem TLS-Zertifikat und funktionierendem DoH bedient wird. Ein A- oder AAAA-Eintrag gilt auch für andere Dienste unter demselben Namen. Wenn Geräte diese Domain für Port 53 oder 853 nutzen, gehören dort nur Knoten hinein, die diese Dienste ebenfalls anbieten.
 
-Unter **Cluster → Cluster verlassen** kann sich der Knoten mit dem bisherigen lokalen Stand selbstständig machen. Den Knotennamen eingeben und mit Passkey oder Passwort bestätigen. Bei ausbleibender Bestätigung durch den Hauptserver den Zugang dort manuell widerrufen. Vor der Auflösung des gesamten Clusters alle Knoten auf mindestens 0.4.2 aktualisieren und die Verteilung sowie das Failover prüfen.
+Im klassischen Cluster unter **Cluster → Cluster verlassen** kann sich der Knoten mit dem bisherigen lokalen Stand selbstständig machen. Den Knotennamen eingeben und mit Passkey oder Passwort bestätigen. Bei ausbleibender Bestätigung durch den Hauptserver den Zugang dort manuell widerrufen. Vor der Auflösung des gesamten Clusters alle Knoten auf mindestens 0.4.2 aktualisieren und die Verteilung sowie das Failover prüfen.
 
 ## Ports und Wartung
 
@@ -83,4 +83,16 @@ Die Anwendung lädt neue signierte Pakete im Hintergrund. Unter **Updates** mit 
 
 ## Cluster ab 0.4.5
 
-Vor dem Upgrade die öffentlichen Freigaben auf dem Hauptserver prüfen. Erst die Replikate, dann den Hauptserver aktualisieren. Die Zugriffsmodi gelten nach dem Abgleich für alle Knoten mit passenden Anschlüssen. Unter **Aufbewahrung** die Fristen und die Seitengröße einstellen. Unter **Blocklisten** pro Liste 1 bis 720 Stunden wählen, standardmäßig 24 Stunden. 0 deaktiviert die Automatik. Replikate erhalten die Einstellungen und Listen vom Hauptserver. Sie zeigen dessen Failover-Konfiguration an. Nur der Hauptserver verwendet seinen Hetzner-Token.
+Vor dem Upgrade die öffentlichen Freigaben auf dem Hauptserver prüfen. Erst die Replikate, dann den Hauptserver aktualisieren. Die Zugriffsmodi gelten nach dem Abgleich für alle Knoten mit passenden Anschlüssen. Unter **Aufbewahrung** die Fristen und die Seitengröße einstellen. Unter **Blocklisten** pro Liste 1 bis 720 Stunden wählen, standardmäßig 24 Stunden. 0 deaktiviert die Automatik. Replikate erhalten die Einstellungen und Listen vom Hauptserver. Sie zeigen dessen Failover-Konfiguration an. Für die Masterwahl ab 0.5.0 gelten die Hinweise unten.
+
+## Automatische Masterwahl ab 0.5.0
+
+Das integrierte DNS-Failover braucht einen über die Weboberfläche eingerichteten Cluster mit 3 bis 9 festen Mitgliedern. Die bisherige Automatik in der Webanwendung pausiert mit dem Update, bis die Wahl aktiviert und das Failover neu freigegeben ist. Ein separater Beobachter ist dann überflüssig.
+
+1. Alle Datenverzeichnisse samt Schlüsseln und Umgebungsvariablen sichern. Erst die Replikate, dann den bisherigen Hauptserver aktualisieren. Alle Knoten brauchen bei der Einrichtung dieselbe Version, eine synchronisierte Uhr und je eine eigene feste HTTPS-Adresse in `PUBLIC_ORIGIN`. Die gemeinsame DoH-Domain muss auf allen Ziel-IP-Adressen mit gültigem TLS funktionieren.
+2. Hinter Pangolin auf **jedem** festen Knotennamen die Pfade `POST /cluster/v1/quorum` und `POST /cluster/v1/stats` untereinander freigeben. Den Authorization-Header, Query-Parameter und den Body unverändert durchreichen. Keinen Browser-Login, Redirect oder Cache auf diesen Pfaden einsetzen. Wenn möglich auf die Quell-IP-Adressen der Knoten beschränken. Die Admin-API geschützt lassen. Bei großen Blocklisten das Body-Limit des Proxys und den freien Arbeitsspeicher prüfen. Für interne Verwaltungsadressen ist auf den beteiligten Knoten `CLUSTER_PRIVATE=1` nötig.
+3. Externe Beobachter für die Domain stoppen. Offene Einladungen widerrufen. Auf dem bisherigen Hauptserver unter **Cluster → Automatische Masterwahl** die festen Adressen der Mitglieder prüfen und mit Passwort oder Passkey bestätigen. Zur Ersteinrichtung müssen alle erreichbar sein. Bei einer Unterbrechung die Verbindungen wiederherstellen und die automatische Wiederholung abwarten.
+4. Unter **Cluster** auf jedem Knoten Master, Amtszeit, bestätigte Stimmen, Erreichbarkeit, Version und Konfigurationsstand prüfen. Am gewählten Master unter **DNS-Failover** die Vorschau einrichten, Ergebnisse prüfen und erst dann **Automatik** bestätigen. Ein bisher lokal gespeichertes Failover des Hauptservers wird pausiert übernommen.
+5. Die Mitgliedschaft bleibt nach Aktivierung fest. Einladungen, Austritt, Widerruf und Auflösung sind in diesem Modus gesperrt. Pro Datenverzeichnis nur eine Instanz starten. Einen ausgefallenen Knoten mit seinem aktuellen persistenten Speicher und derselben Adresse zurückbringen. Bei dauerhaftem Verlust den restlichen Verbund vor einem Neuaufbau vollständig stoppen und isolieren. Keine ältere Sicherung eines einzelnen Wahlknotens in einen laufenden Verbund einspielen. Der Rückweg zum gesicherten klassischen Cluster setzt einen koordinierten Stopp aller Wahlknoten voraus und verliert spätere Änderungen.
+
+Jedes Mitglied ist vertrauenswürdig zu betreiben. Der DoH-Hauptschlüssel des ursprünglichen Hauptservers, der Prüfschlüssel und die Hetzner-Zugangsdaten werden für die Übernahme verschlüsselt an alle Mitglieder übertragen. Passkeys, Admin-Passwörter, Listener, Zertifikate, erlaubte Netze, Cache-Inhalte und Protokolldaten bleiben lokal. Die Wahl speichert Amtszeit, Stimme und gemeinsame Stände in `DATA_DIR/quorum*.enc` mit `CLUSTER_STORAGE_SECRET` oder dem lokalen `quorum.key`. Wer Schlüssel und Daten besitzt, kann sie lesen. Alte lokale Dateien des klassischen Betriebs bleiben erhalten. Bei einem Sicherheitsvorfall Zugangsdaten rotieren.

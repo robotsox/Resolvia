@@ -12,7 +12,7 @@ export function storage(dir, secret, name = 'failover', keyName = name) {
       return Buffer.from(secret, 'hex')
     }
     if (!existsSync(keyFile) && !existsSync(file) && !existsSync(join(dir, keyName + '.enc')))
-      writeFileSync(keyFile, randomBytes(32), { mode: 0o600, flag: 'wx' })
+      writeFileSync(keyFile, randomBytes(32), { mode: 0o600, flag: 'wx', flush: true })
     return readFileSync(keyFile)
   }
   return {
@@ -28,7 +28,7 @@ export function storage(dir, secret, name = 'failover', keyName = name) {
       const cipher = createCipheriv('aes-256-gcm', key(), iv)
       const encrypted = Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()])
       const tmp = file + '.tmp'
-      writeFileSync(tmp, Buffer.concat([iv, cipher.getAuthTag(), encrypted]), { mode: 0o600 })
+      writeFileSync(tmp, Buffer.concat([iv, cipher.getAuthTag(), encrypted]), { mode: 0o600, flush: true })
       renameSync(tmp, file)
     },
     remove() {
