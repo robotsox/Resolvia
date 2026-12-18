@@ -1,8 +1,21 @@
-# Resolvia 0.3.0 auf einem vServer
+# Resolvia 0.4.0 auf einem vServer
 
-Für Linux auf x86-64 (AMD64), Docker Engine, Docker Compose ab 2.24.4 und OpenSSL. Das Paket verwendet das öffentliche Image `robotsox/resolvia:0.3.0`. Das Image wird direkt geladen. Auf dem Server werden weder Node.js noch ein GitHub-Zugang benötigt.
+Für Linux auf x86-64 (AMD64), Docker Engine, Docker Compose ab 2.24.4 und OpenSSL. Das Paket verwendet das öffentliche Image `robotsox/resolvia:0.4.0`. Das Image wird direkt geladen. Auf dem Server werden weder Node.js noch ein GitHub-Zugang benötigt.
 
-Für das vorhandene Docker-Netzwerk pangolin siehe [Pangolin](PANGOLIN.md). Bei einem Update von 0.2.0 die vorhandene .env und das Volume behalten. Die neuen Compose-Dateien übernehmen, dann docker compose pull und docker compose up -d --wait ausführen.
+Für das vorhandene Docker-Netzwerk pangolin siehe [Pangolin](PANGOLIN.md). Bei einem Update von 0.2.0 oder 0.3.0 die vorhandene .env und das Volume behalten. Die neuen Compose-Dateien übernehmen, dann docker compose pull und docker compose up -d --wait ausführen.
+
+## Update mit vorhandenen Daten
+
+Die bestehende .env, alle Schlüssel und das bisherige Volume sichern und beibehalten. Im bisherigen Compose-Verzeichnis den Image-Tag in compose.yaml auf `robotsox/resolvia:0.4.0` ändern. Kein neues Setup ausführen. Den Volume-Namen im Ergebnis von `docker compose config --volumes` und die Zuordnung in compose.yaml prüfen. Nie `down -v` verwenden.
+
+```sh
+docker compose config --quiet
+docker compose pull resolvia
+docker compose up -d --wait resolvia
+docker compose ps
+```
+
+Unter **Passkeys** am festen Admin-Host einen Passkey registrieren. Die Protokollfreigaben unter **Geräte verbinden** gelten pro Host. Standardmäßig bleibt der öffentliche Zugriff aus. Bei Pangolin die zusätzliche Statistikregel für den Hauptserver aus [PANGOLIN.md](PANGOLIN.md) übernehmen.
 
 ## Erster Start
 

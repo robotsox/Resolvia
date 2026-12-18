@@ -44,6 +44,9 @@ function limiter(max, ms) {
 
 export function web({
   settings,
+  protocols,
+  passkeys,
+  stats,
   dns,
   origin,
   password,
@@ -63,6 +66,8 @@ export function web({
   const cookie = (secure ? '__Host-' : '') + 'resolvia'
   const sessions = new Map()
   const canBenchmark = limiter(10, 60000),
+    canChallenge = limiter(50, 60000),
+    canReport = limiter(600, 60000),
     canRedeem = limiter(60, 60000),
     canManage = limiter(20, 60000),
     canLogin = limiter(15, 60000),
@@ -95,6 +100,15 @@ export function web({
         if (!result) return error(403, 'Kein Zugriff')
         return send(200, result)
       }
+      if (path === '/cluster/v1/stats' && req.method === 'POST' && secure && stats && cluster.snapshot) {
+        const node = url.searchParams.get('node')
+        const authorized = () => cluster.authorize?.(node, req.headers.authorization || '')
+        if (!authorized()) return error(403, 'Kein Zugriff')
+        if (!canReport()) return error(429, 'Zu viele Anfragen')
+        const data = await read(req, 1024 * 1024)
+        if (!authorized()) return error(403, 'Kein Zugriff')
+        return send(200, stats.receive(node, JSON.parse(data), url.searchParams.get('view')))
+      }
       if (path === '/cluster/v1/settings' && cluster.snapshot && req.method === 'GET') {
         const node = url.searchParams.get('node')
         const allowed = cluster.authorize
@@ -104,11 +118,20 @@ export function web({
         return send(200, cluster.snapshot(node, url.searchParams.get('known')))
       }
       if (path === '/dns-query' || path.startsWith('/dns-query/')) {
+        const protocol = req.httpVersionMajor === 3 ? 'DoH3' : 'DoH'
+        const mode = protocols?.mode(protocol) ?? 'private'
+        if (mode === 'off') return error(404, 'DNS-Protokoll ausgeschaltet')
+        const anonymous =
+          mode === 'public' && path === '/dns-query' && req.headers.authorization === undefined
         const key =
           path === '/dns-query' ? req.headers.authorization?.match(/^Bearer (.+)$/i)?.[1] : path.slice(11)
         let client = 'Standardzugang'
         const signedProbe = key?.startsWith('probe.')
-        if (!signedProbe && cluster.managedReplica) {
+        if (anonymous) {
+          const peer = req.socket?.remoteAddress || 'Proxy'
+          if (!protocols.admit(peer)) return error(429, 'Zu viele Anfragen')
+          client = 'Öffentlich · ' + peer
+        } else if (!signedProbe && cluster.managedReplica) {
           client = cluster.authenticateDoh(key)
           if (!client) return error(403, 'Kein Zugriff')
         } else if (!signedProbe && !equal(key, token)) {
@@ -116,7 +139,7 @@ export function web({
           if (!device || !equal(key, deviceKey(device.id))) return error(403, 'Kein Zugriff')
           client = device.name
         }
-        if (!canQuery()) return error(429, 'Zu viele Anfragen')
+        if (!anonymous && !canQuery()) return error(429, 'Zu viele Anfragen')
         let packet
         if (req.method === 'POST') {
           if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== media)
@@ -145,7 +168,9 @@ export function web({
             return error(403, 'Kein Zugriff')
           client = 'Failover-Prüfung'
         }
-        const { data } = await dns.answer(packet, req.httpVersionMajor === 3 ? 'DoH3' : 'DoH', client)
+        const latest = protocols?.mode(protocol) ?? 'private'
+        if (latest === 'off' || (anonymous && latest !== 'public')) return error(403, 'Kein Zugriff')
+        const { data } = await dns.answer(packet, protocol, client)
         return send(200, data, media)
       }
       if (!path.startsWith('/api/')) return error(404, 'Unbekannte Adresse')
@@ -174,19 +199,57 @@ export function web({
         )
       const post = req.method === 'POST'
       const json = async () => JSON.parse((await read(req, 131072)).toString())
-      if (path === '/api/login' && post) {
-        if (!canLogin()) return error(429, 'Zu viele Versuche. Bitte eine Minute warten.')
-        if (!equal((await json()).password, password)) return error(401, 'Falsches Passwort')
+      const authenticated = () => sessions.get(sid)?.until > Date.now()
+      const login = (credential) => {
+        if (sid) sessions.delete(sid)
         const id = randomBytes(32).toString('hex')
         if (sessions.size >= 32) sessions.delete(sessions.keys().next().value)
-        sessions.set(id, Date.now() + 28800000)
+        sessions.set(id, { until: Date.now() + 28800000, credential })
         setCookie(id)
         return send(200, { ok: true })
       }
-      if (!(sessions.get(sid) > Date.now())) return error(401, 'Bitte anmelden')
+      if (path === '/api/login' && post) {
+        if (!canLogin()) return error(429, 'Zu viele Versuche. Bitte eine Minute warten.')
+        if (!equal((await json()).password, password)) return error(401, 'Falsches Passwort')
+        return login()
+      }
+      if (path === '/api/passkey/login' && post && passkeys) {
+        const input = await json()
+        if (!(input.action === 'begin' ? canChallenge() : canLogin()))
+          return error(429, 'Zu viele Versuche. Bitte eine Minute warten.')
+        try {
+          if (input.action === 'begin') return send(200, await passkeys.begin(incomingOrigin))
+          if (input.action === 'finish') return login(await passkeys.finish(incomingOrigin, input))
+        } catch {}
+        return error(401, 'Passkey-Anmeldung fehlgeschlagen. Bitte erneut versuchen oder Passwort verwenden.')
+      }
+      if (!authenticated()) return error(401, 'Bitte anmelden')
+      if (path === '/api/passkey' && post && passkeys) {
+        if (!canManage()) return error(429, 'Zu viele Versuche.')
+        const input = await json()
+        if (!authenticated()) return error(401, 'Bitte anmelden')
+        if (input.action !== 'finish' && (!canLogin() || !equal(input.password, password)))
+          return error(403, 'Lokales Admin-Passwort prüfen.')
+        try {
+          if (input.action === 'begin')
+            return send(200, await passkeys.begin(incomingOrigin, sid, input.name))
+          if (input.action === 'finish') await passkeys.finish(incomingOrigin, input, sid, authenticated)
+          else if (input.action === 'remove') {
+            passkeys.remove(input.id)
+            for (const [key, value] of sessions) if (value.credential === input.id) sessions.delete(key)
+          } else throw Error()
+          return send(200, { ok: true })
+        } catch {
+          return error(400, 'Passkey konnte nicht gespeichert werden. Adresse und Speicher prüfen.')
+        }
+      }
       if (path === '/api/state' && req.method === 'GET')
         return send(200, {
+          dashboard: await stats?.view(url.searchParams.get('view')),
+          hosts: stats?.hosts(),
           cluster: cluster.state(),
+          passkeys: passkeys?.state(),
+          protocols: protocols?.state() ?? null,
           failover: cluster.sync ? null : (failover?.state() ?? null),
           updates: updates?.state() ?? null,
           config: settings.value,
@@ -215,6 +278,7 @@ export function web({
           if (updates?.state().pending || cluster.joining)
             return error(409, 'Bitte den laufenden Vorgang abwarten.')
           const result = await (update ? updates.action(input) : cluster.admin(input))
+          if (!update && input.action === 'revoke') stats?.forget(input.name)
           if (update && result.restart) {
             const timer = setTimeout(restart, 1500)
             res.once('finish', () => {
@@ -231,6 +295,17 @@ export function web({
               : e.message,
           )
         }
+      }
+      if (path === '/api/protocols' && protocols) {
+        if (!canLogin()) return error(429, 'Zu viele Versuche.')
+        const input = await json()
+        if (!equal(input.password, password)) return error(403, 'Lokales Admin-Passwort prüfen.')
+        try {
+          await protocols.update(input)
+        } catch (e) {
+          return error(400, e.code ? 'Port, Zertifikat oder Dateirechte prüfen.' : e.message)
+        }
+        return send(200, { ok: true })
       }
       if (path === '/api/logout') {
         sessions.delete(sid)

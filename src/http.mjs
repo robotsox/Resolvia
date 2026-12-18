@@ -21,11 +21,11 @@ export function webOptions(env) {
   return { hosted, h3, tls, number, host, origin }
 }
 
-export async function startWeb(env, app) {
+export async function startWeb(env, app, advertise = () => true) {
   const { hosted, h3, tls, number, host, origin } = webOptions(env)
   const altPort = new URL(origin).port || '443'
   const handle = (req, res) => {
-    if (h3) res.setHeader('Alt-Svc', `h3=":${altPort}"; ma=3600`)
+    if (h3 && advertise()) res.setHeader('Alt-Svc', `h3=":${altPort}"; ma=3600`)
     return app(req, res)
   }
   const http = h3

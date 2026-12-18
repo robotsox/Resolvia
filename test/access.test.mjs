@@ -1,0 +1,230 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
+import { passkeys } from '../src/passkeys.mjs'
+import { protocolManager } from '../src/protocols.mjs'
+import { statistics, report } from '../src/statistics.mjs'
+import { settings } from '../src/settings.mjs'
+import { resolver } from '../src/resolver.mjs'
+import { web } from '../src/web.mjs'
+import { makeQuery, parseQuery } from '../src/wire.mjs'
+import { media, forward } from '../src/upstream.mjs'
+
+function folder(t) {
+  const path = mkdtempSync(join(tmpdir(), 'resolvia-access-'))
+  t.after(() => rmSync(path, { force: true, recursive: true }))
+  return path
+}
+const origin = 'https://admin.example.org'
+const password = 'local-admin-password'
+test('Passkey mit ES256, Origin, Benutzerprüfung, Sitzungsbindung, Ablauf, Wiederholung und Widerruf', async (t) => {
+  const dir = folder(t)
+  let time = Date.now()
+  const keys = passkeys(dir, origin, () => time)
+  const sid = 'registration-session'
+  await assert.rejects(keys.begin('https://other.example.org', sid, 'Phone'))
+  const options = await keys.begin(origin, sid, 'Phone')
+  assert.equal(options.authenticatorSelection.residentKey, 'required')
+  const hash = (value) => createHash('sha256').update(value).digest()
+  const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+  const jwk = publicKey.export({ format: 'jwk' })
+  const id = randomBytes(32)
+  const id64 = id.toString('base64url')
+  const hex = (s) => Buffer.from(s, 'hex')
+  const rp = hash(new URL(origin).hostname)
+  const client = (challenge, type, originValue = origin) =>
+    Buffer.from(JSON.stringify({ challenge, type, origin: originValue, crossOrigin: false }))
+  // Attestation format "none" with a COSE EC2 public key and UV + UP flags.
+  const auth = Buffer.concat([
+    rp,
+    hex('4500000000'),
+    Buffer.alloc(16),
+    hex('0020'),
+    id,
+    hex('a5010203262001215820'),
+    Buffer.from(jwk.x, 'base64url'),
+    hex('225820'),
+    Buffer.from(jwk.y, 'base64url'),
+  ])
+  const attestationObject = Buffer.concat([
+    hex('a363666d74646e6f6e656761747453746d74a068617574684461746158'),
+    Buffer.from([auth.length]),
+    auth,
+  ]).toString('base64url')
+  const common = { type: 'public-key', id: id64, rawId: id64, clientExtensionResults: {} }
+  const registration = {
+    challenge: options.challenge,
+    response: {
+      ...common,
+      response: {
+        attestationObject,
+        clientDataJSON: client(options.challenge, 'webauthn.create').toString('base64url'),
+      },
+    },
+  }
+  await assert.rejects(keys.finish(origin, registration, 'other'))
+  await keys.finish(origin, registration, sid)
+  assert.equal(keys.state().keys[0].name, 'Phone')
+  assert.equal(keys.state().keys[0].publicKey, undefined)
+  const request = async (flags = 5, site = origin) => {
+    const { challenge } = await keys.begin(origin)
+    const bytes = client(challenge, 'webauthn.get', site)
+    const data = Buffer.concat([rp, Buffer.from([flags, 0, 0, 0, 1])])
+    const signature = sign('sha256', Buffer.concat([data, hash(bytes)]), privateKey)
+    return {
+      challenge,
+      response: {
+        ...common,
+        response: {
+          clientDataJSON: bytes.toString('base64url'),
+          authenticatorData: data.toString('base64url'),
+          signature: signature.toString('base64url'),
+          userHandle: options.user.id,
+        },
+      },
+    }
+  }
+  const stale = await request()
+  time += 120001
+  await assert.rejects(keys.finish(origin, stale))
+  await assert.rejects(keys.finish(origin, await request(1)))
+  await assert.rejects(keys.finish(origin, await request(5, 'https://other.example.org')))
+  const valid = await request()
+  assert.equal(await keys.finish(origin, valid), id64)
+  await assert.rejects(keys.finish(origin, valid))
+  await assert.rejects(keys.finish(origin, await request()))
+  const restored = passkeys(dir, origin)
+  assert.equal(restored.state().keys[0].last, time)
+  restored.remove(id64)
+  assert.equal(passkeys(dir, origin).state().keys.length, 0)
+})
+test('Öffentliches DoH nur nach Bestätigung, falsche Schlüssel gesperrt, Admin bleibt geschützt', async (t) => {
+  const dir = folder(t),
+    cfg = settings(dir),
+    dns = resolver(cfg)
+  await cfg.update({ action: 'rules', deny: 'block.test', allow: '' })
+  const env = { DATA_DIR: dir },
+    protocols = protocolManager(env, dns.answer)
+  const cluster = { state: () => ({ name: 'one', role: 'single' }) }
+  const token = 'x'.repeat(43)
+  const server = createServer(
+    web({ settings: cfg, dns, cluster, origin, password, token, protocols, passkeys: passkeys(dir, origin) }),
+  )
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  const base = 'http://127.0.0.1:' + server.address().port
+  const packet = makeQuery('block.test')
+  const get = (path = '/dns-query') => fetch(base + path + '?dns=' + packet.toString('base64url'))
+  const post = (path, input, cookie = '') =>
+    fetch(base + '/api/' + path, {
+      method: 'POST',
+      headers: { origin, 'x-resolvia': '1', cookie },
+      body: JSON.stringify(input),
+    })
+  assert.equal((await get()).status, 403)
+  const input = { password, modes: { ...protocols.state().modes, DoH: 'public' } }
+  assert.equal((await post('protocols', input)).status, 401)
+  assert.equal((await post('passkey', { action: 'begin', password, name: 'Phone' })).status, 401)
+  const session = (await post('login', { password })).headers.get('set-cookie').split(';')[0]
+  assert.equal(
+    (await post('passkey', { action: 'begin', password: 'wrong', name: 'Phone' }, session)).status,
+    403,
+  )
+  assert.equal((await post('protocols', input, session)).status, 400)
+  input.confirmed = true
+  assert.equal((await post('protocols', input, session)).status, 200)
+  assert.equal(protocolManager(env, dns.answer).mode('DoH'), 'public')
+  assert.equal((await get()).status, 200)
+  assert.equal(
+    (await fetch(base + '/dns-query', { method: 'POST', headers: { 'content-type': media }, body: packet }))
+      .status,
+    200,
+  )
+  assert.equal((await get('/dns-query/wrong')).status, 403)
+  assert.equal((await get('/dns-query/' + token)).status, 200)
+  assert.equal((await post('protocols', input)).status, 401)
+  input.modes.DoH = 'off'
+  assert.equal((await post('protocols', input, session)).status, 200)
+  assert.equal((await get('/dns-query/' + token)).status, 404)
+  assert.equal((await post('login', { password })).status, 200)
+})
+test('UDP und TCP im Betrieb neu binden, öffentliche Limits und Rückfall auf TCP', async (t) => {
+  const dir = folder(t)
+  const socket = createServer()
+  socket.listen(0, '127.0.0.1')
+  await once(socket, 'listening')
+  const port = socket.address().port
+  await new Promise((resolve) => socket.close(resolve))
+  const cfg = settings(dir),
+    dns = resolver(cfg)
+  await cfg.update({ action: 'rules', deny: 'block.test', allow: '' })
+  const manager = protocolManager({ DATA_DIR: dir, DNS_PORT: String(port) }, async (...args) => {
+    const result = await dns.answer(...args)
+    if (args[1] === 'UDP') result.data = Buffer.concat([result.data, Buffer.alloc(520)])
+    return result
+  })
+  await manager.start()
+  t.after(() => manager.close())
+  const set = (UDP, TCP) => manager.update({ confirmed: true, modes: { ...manager.state().modes, UDP, TCP } })
+  const packet = makeQuery('block.test')
+  const send = (kind) =>
+    forward(kind + '://127.0.0.1:' + port, packet, parseQuery(packet), { allowPrivate: true, timeout: 1500 })
+  await set('off', 'private')
+  assert.equal((await send('tcp')).code, 3)
+  await set('off', 'off')
+  await assert.rejects(send('tcp'))
+  await set('public', 'public')
+  assert.equal((await send('udp')).code, 3)
+  assert.deepEqual(
+    dns
+      .snapshot()
+      .log.slice(0, 2)
+      .map((e) => e.protocol),
+    ['TCP', 'UDP'],
+  )
+  assert.equal(Array.from({ length: 61 }, () => manager.admit('test')).filter(Boolean).length, 60)
+})
+test('Cluster zählt pro Host einmal, entfernt Pfade und schließt alte Berichte aus', async (t) => {
+  const cfg = settings(folder(t)),
+    dns = resolver(cfg)
+  await cfg.update({ action: 'rules', deny: 'block.test', allow: '' })
+  await dns.answer(makeQuery('block.test'), 'DoH', 'Laptop')
+  let time = Date.now()
+  const main = statistics(
+    { state: () => ({ role: 'primary', name: 'one', peers: [{ name: 'two' }] }) },
+    dns,
+    cfg,
+    () => time,
+  )
+  const raw = dns.snapshot()
+  raw.cacheLimit = 2048
+  raw.upstreamTimings = [{ server: 'https://example.org/private?token=xyz' }]
+  const data = report(raw)
+  assert(!JSON.stringify(data).includes('xyz'))
+  assert(!data.log)
+  assert.throws(() => main.receive('other', data))
+  assert.throws(() => main.receive('two', { ...data, shared: '<svg>' }))
+  main.receive('two', data)
+  main.receive('two', data)
+  const total = await main.view('*')
+  assert.equal(total.data.cacheLimit, 4096)
+  assert.equal(
+    total.data.series.reduce((a, b) => a + b.total, 0),
+    2,
+  )
+  assert.equal(
+    total.data.perMinute.reduce((a, b) => a + b.total, 0),
+    2,
+  )
+  assert.deepEqual(total.data.leaders[0], [['Laptop', 2]])
+  assert.deepEqual((await main.view('two')).data.leaders[0], [['Laptop', 1]])
+  time += 90001
+  assert.deepEqual((await main.view('*')).missing, ['two'])
+  assert.equal((await main.view('two')).data, null)
+})

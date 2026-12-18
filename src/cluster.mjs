@@ -23,7 +23,7 @@ export function cluster(env, settings, dns, download = httpsData, options = {}) 
         hash = createHash('sha256').update(json).digest('hex')
         revision = settings.revision
       }
-      if (peers.size >= 100) peers.delete(peers.keys().next().value)
+      if (!peers.has(node) && peers.size >= 100) peers.delete(peers.keys().next().value)
       peers.set(node, { name: node, seen: Date.now(), current: known === hash })
       return known === hash ? Buffer.from('null') : Buffer.from(json)
     }
@@ -75,5 +75,18 @@ export function cluster(env, settings, dns, download = httpsData, options = {}) 
       busy = false
     }
   }
-  return { sync, state: () => ({ name, role, primary: url.origin, last, error, busy }) }
+  async function stats(json, view) {
+    const target = new URL('/cluster/v1/stats', url)
+    target.searchParams.set('node', name)
+    if (view) target.searchParams.set('view', view)
+    const { data } = await download(target, {
+      token,
+      json,
+      timeout: 4000,
+      limit: 1024 * 1024,
+      allowPrivate: env.CLUSTER_PRIVATE === '1',
+    })
+    return JSON.parse(data)
+  }
+  return { sync, stats, state: () => ({ name, role, primary: url.origin, last, error, busy }) }
 }

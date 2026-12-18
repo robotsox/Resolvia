@@ -189,6 +189,9 @@ export function manageCluster(
     get joining() {
       return busy
     },
+    get stats() {
+      return active.stats
+    },
     get sync() {
       return active.sync
     },

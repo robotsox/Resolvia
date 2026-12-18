@@ -16,6 +16,16 @@ npm start
 
 Für den Grundbetrieb ohne QUIC genügt Node.js. Die Installation mit npm ergänzt [@currentspace/http3](https://github.com/currentspace/http3) mit quiche als nativem Modul oder WebAssembly. Für `npm test` werden dieses Paket, OpenSSL mit `-addext` und lokal verfügbare TCP- und UDP-Ports benötigt. Die Tests verwenden kurzlebige Testzertifikate und lokale Gegenstellen.
 
+## Admin-Anmeldung mit Passkey
+
+Über die feste HTTPS-Adresse aus `PUBLIC_ORIGIN` mit dem Passwort anmelden. Für die lokale Entwicklung `http://localhost:3000` verwenden. Unter **Passkeys** eine Bezeichnung und das lokale Admin-Passwort eingeben, **Passkey erstellen** wählen und auf dem Gerät bestätigen. Bis zu 16 Passkeys sind pro Installation möglich. Bei mehreren Knoten jeden Admin-Host einzeln registrieren.
+
+Beim Öffnen der Anmeldung startet Resolvia [WebAuthn-Autofill](https://web.dev/articles/passkey-form-autofill). Unterstützte Browser bieten passende Passkeys automatisch oder beim Antippen des Passwortfeldes an. Nur der Browser kennt die auf dem Gerät verfügbaren Passkeys. Die Auswahl und Benutzerprüfung erfolgen auf dem Gerät. Alternativ **Mit Passkey anmelden** wählen oder das Passwort verwenden. Aktuelle Browser mit WebAuthn-JSON-Unterstützung sind erforderlich.
+
+**Entfernen** widerruft auch die mit diesem Passkey geöffneten Sitzungen. Bei Geräteverlust den Passkey auf jedem betroffenen Host löschen. Ein Passwortwechsel allein widerruft keine Passkeys. Die Dateien `passkeys.enc` und `passkeys.key` gemeinsam mit den übrigen lokalen Daten sichern. Der private Passkey verbleibt beim Authenticator. Bei Verlust des Zugangs zum Passkey-Speicher bleibt der Passwortzugang verfügbar. Nur im Wiederherstellungsfall bei gestopptem Dienst beide Dateien sichern und aus dem Datenverzeichnis verschieben, dann alle Passkeys neu registrieren.
+
+Die Serverprüfung nutzt [SimpleWebAuthn](https://simplewebauthn.dev/docs/packages/server). Das Modul inklusive Lizenzhinweisen ist für signierte Updates eingebunden. Für einen reproduzierbaren Neubau im Projektordner `npm ci --ignore-scripts --prefix scripts/webauthn` und `node scripts/webauthn/build.mjs` ausführen.
+
 ## Updates ab 0.3.0
 
 0.2.0 enthält noch keinen Web-Updater. Für das erste Upgrade die Anwendung stoppen, .env und DATA_DIR sichern, die neuen Programmdateien einschließlich server.mjs und package-lock.json einspielen, `npm ci --ignore-scripts` und `npm start` ausführen. Die bisherige .env behalten. Bei Docker das Image im Compose-Projekt wechseln und `docker compose pull` sowie `docker compose up -d --wait` ausführen. Beispiele stehen unter [vServer](deploy/vserver/README.md) und [Pangolin](deploy/vserver/PANGOLIN.md).
@@ -33,6 +43,12 @@ Für den Grundbetrieb ohne QUIC genügt Node.js. Die Installation mit npm ergän
 4. Auf dem zweiten Server unter **Cluster beitreten** den eingeladenen Namen, die feste HTTPS-Adresse des Hauptservers und den Code eintragen. Die Übernahme bestätigen und das Admin-Passwort des zweiten Servers eingeben. Die lokale Konfiguration bleibt auf der Festplatte. Eine vorhandene lokale Failover-Konfiguration vorher auf einen unabhängigen Beobachter verlagern. Standardmäßig sind nur öffentliche Ziele zugelassen. Bei einem internen Hauptserver CLUSTER_PRIVATE=1 bewusst auf dem Replikat setzen.
 5. Die erste Übernahme wird vor dem Rollenwechsel geprüft. Der Hauptserver verteilt alle 30 Sekunden abgefragte Einstellungen einschließlich der Prüfwerte für Gerätezugänge sowie einen gesonderten Schlüssel für signierte DoH-Prüfungen. DoH-Adressen auf dem Hauptserver erzeugen. Das Admin-Passwort und der DoH-Hauptschlüssel bleiben lokal. Bei einem Ausfall verwendet das Replikat den letzten gültigen Stand. **Widerrufen** sperrt weitere Synchronisierung. Bereits kopierte Daten bleiben auf dem Replikat. Einen ausgeschiedenen Knoten auch aus Failover und DNS entfernen und separat außer Betrieb nehmen. Wurde ein Code verbraucht und die erste Übernahme scheitert, den Zugang widerrufen und einen neuen Code erzeugen.
 6. Pro Server DATA_DIR und die zugehörigen Schlüssel sichern. Die Mitgliedschaft liegt verschlüsselt in cluster.enc. Standardmäßig liegt cluster.key daneben. Für getrennte Schlüsselablage vor der ersten Einrichtung CLUSTER_STORAGE_SECRET auf 64 zufällige Hex-Zeichen setzen und separat sichern. Der letzte Datenstand in replica.json unterliegt dem Dateischutz des Servers.
+
+## Dashboard im Cluster
+
+Unter **Dashboard → Statistiken für** den lokalen Host, einen anderen Knoten oder **Gesamter Cluster** auswählen. Replikate senden über den mit ihrem Cluster-Schlüssel geschützten Pfad `POST /cluster/v1/stats` alle 20 Sekunden einen Bericht. Knoten mit fehlendem oder über 90 Sekunden altem Bericht werden ausgewiesen und aus den Summen ausgenommen. Die Clusteransicht auf Replikaten benötigt den Hauptserver. Alle Uhren synchronisieren. Die Durchschnittszeit wird über alle ausgewählten Abfragen berechnet.
+
+Mitglieder können zusammengefasste Zeitreihen, Cache-Zähler, Upstream-Messungen und bei aktivierter Protokollierung häufige Domains und Clients einschließlich Namen oder IPs abrufen. Nur vertrauenswürdige Hosts aufnehmen. Einzelprotokolle und Cache-Inhalte bleiben lokal. Für die Clusteransicht fließen pro Host und Kategorie bis zu 500 Ranglisteneinträge ein. Bei mehr Einträgen sind die Top-5-Näherungswerte im Dashboard gekennzeichnet. Bei deaktivierter Protokollierung entfallen die Ranglisten nach dem nächsten Abgleich.
 
 ## Cache, Upstreams und Messungen
 
@@ -54,6 +70,13 @@ Bei Verzögerungen startet in den ersten drei Modi nach jeweils 100 ms ein weite
 Gleichzeitige, cachefähige Fragen mit identischen DNS-Daten bis auf die Transaktions-ID teilen einen laufenden Abruf. Das Dashboard zeigt die Cache-Trefferquote, mittlere Bearbeitungszeit pro Viertelstunde, letzte Upstream-Messungen und bei eingerichtetem Failover den Status der Knoten. Die Messwerte stammen vom jeweiligen Server.
 
 ## Betrieb und Protokolle
+
+Unter **Geräte verbinden → Protokolle und Zugriff** je Host und Protokoll zwischen **Aus**, eingeschränktem Zugriff und **Öffentlich** wählen. Änderungen erfordern das lokale Admin-Passwort und werden in `DATA_DIR/protocols.json` gespeichert. Nach einem Update bleibt die bisherige Zugriffsbeschränkung aktiv. Die Tabelle zeigt die Voreinstellungen. Fehlende Listener zuerst über Umgebung und Docker-Ports bereitstellen. Die Schalter für DoH und natives HTTP/3 steuern DNS-Anfragen. Das Adminportal bleibt erreichbar. Bei einem Proxy gilt das im Backend ankommende Protokoll.
+
+**Öffentliches DoH** erlaubt GET und POST ohne Token an `https://dns.tl-systems.eu/dns-query`. Für eine gemeinsame Adresse die Einstellung auf jedem beteiligten Knoten aktivieren. Individuelle Geräteschlüssel bleiben verwendbar. Falsche Schlüssel werden abgewiesen. Das Abschalten von DoH kann die signierte Hetzner-Prüfung fehlschlagen lassen.
+
+**Öffentliche DNS-Ports** akzeptieren jede erreichbare Client-IP, auch außerhalb von DNS_CLIENTS. Bevorzugt nur DoH freigeben. [Offene UDP-Resolver können für Reflexionsangriffe missbraucht werden](https://www.rfc-editor.org/rfc/rfc5358.html). Bei öffentlichen direkten Listenern lehnt Resolvia ANY ab. UDP-Antworten über 512 Bytes oder über der dreifachen Anfragelänge erfordern einen erneuten Abruf per TCP. Dafür auch TCP erlauben. Die öffentliche Nutzung ist je Instanz auf 300 Anfragen pro Sekunde und 60 je sichtbarer Gegenstelle begrenzt. Hinter einem Proxy teilen sich dessen Nutzer dieses Limit. Der Proxy sollte zusätzlich pro tatsächlicher Quelladresse begrenzen. Diese Maßnahmen ersetzen keinen netzseitigen DDoS-Schutz.
+
 
 | Dienst | Einstellung | Üblicher Port | Zugriff |
 | --- | --- | --- | --- |
@@ -123,7 +146,7 @@ Die gemeinsame Domain zeigt direkt auf die IPv4- und IPv6-Adressen aller erreich
 
 ### Einrichtung in der Adminoberfläche ab Version 0.2.0
 
-1. Auf dem Beobachter einen normalen Resolvia-Dienst starten, etwa mit `robotsox/resolvia:0.3.0`, eigenem Datenverzeichnis und eigener Verwaltungsadresse. Den Menüpunkt **DNS-Failover** über HTTPS oder lokal öffnen. Auch der Hauptserver kann die Überwachung übernehmen. Fällt er selbst aus, pausiert dann die Überwachung. Replikate führen keine Überwachung aus.
+1. Auf dem Beobachter einen normalen Resolvia-Dienst starten, etwa mit `robotsox/resolvia:0.4.0`, eigenem Datenverzeichnis und eigener Verwaltungsadresse. Den Menüpunkt **DNS-Failover** über HTTPS oder lokal öffnen. Auch der Hauptserver kann die Überwachung übernehmen. Fällt er selbst aus, pausiert dann die Überwachung. Replikate führen keine Überwachung aus.
 2. DNS-Zone (z. B. `tl-systems.eu`), gemeinsame Domain (`dns.tl-systems.eu`), Hetzner-API-Token und 2 bis 64 öffentliche IP-Adressen eintragen. IPv4 und IPv6 werden einzeln geprüft.
 3. Unter **Prüfintervalle, Schwellwerte und Zugang** auf einem unabhängigen Beobachter **Eigener Geräteschlüssel** wählen. Auf dem Hauptserver ein Gerät anlegen und nur den Teil seiner DoH-Adresse nach `/dns-query/` eintragen. In einem über die Oberfläche erstellten Cluster ab 0.3.0 funktionieren signierte Prüfungen vom Hauptserver ohne manuelles Kopieren von Schlüsseln. Bei früheren Clustern setzt **Signierte Anfrage** auf Beobachter und Zielknoten denselben DOH_TOKEN, Resolvia ab 0.2.0 und synchronisierte Uhren voraus.
 4. **Vorschau** speichern. Nach mehreren Prüfungen Erreichbarkeit, Antwortzeiten, DNS-Einträge und geplante Änderungen kontrollieren. **Automatik** erst danach auswählen, speichern und bestätigen. **Jetzt prüfen** verwendet den gespeicherten Modus, kann also in der Automatik DNS ändern. **Pausiert** stoppt die Zeitsteuerung und erlaubt manuelle Prüfungen ohne Änderungen. Das Entfernen aus der Liste und das Löschen der Konfiguration lassen DNS-Einträge bestehen.
@@ -166,9 +189,9 @@ docker compose -f compose.yaml -f compose.edge.yaml up -d --build
 
 Alternativ `npm run edge` mit den HTTPS-Einstellungen aus dem Abschnitt Betrieb oder auf konsoleH mit `KONSOLEH=1` und Startskript `edge.mjs` ausführen. Für DNS, DoT und DoQ kann neben dem Verteiler das beschriebene Gateway auf demselben Rechner laufen. Es leitet an die gemeinsame DoH-Adresse weiter.
 
-Der Verteiler verteilt DoH im Rundlauf und versucht bei Verbindungsfehlern, HTTP 429, Serverfehlern und SERVFAIL den nächsten Knoten. Die Verwaltung geht immer an den ersten Knoten. Das Dashboard zeigt dessen lokale Statistiken. Bei einem Ausfall des Hauptservers können die Replikate weiter auflösen, Änderungen müssen bis zur Wiederherstellung warten. Es gibt keine automatische Wahl eines neuen Hauptservers. Der einzelne Verteiler bleibt ein möglicher Ausfallpunkt.
+Der Verteiler verteilt DoH im Rundlauf und versucht bei Verbindungsfehlern, HTTP 429, Serverfehlern und SERVFAIL den nächsten Knoten. Die Verwaltung geht immer an den ersten Knoten. Im Dashboard ist zunächst dieser Host ausgewählt. Bei einem Ausfall des Hauptservers können die Replikate weiter auflösen, Änderungen müssen bis zur Wiederherstellung warten. Es gibt keine automatische Wahl eines neuen Hauptservers. Der einzelne Verteiler bleibt ein möglicher Ausfallpunkt.
 
-Replikate prüfen über HTTPS alle 30 Sekunden den Konfigurationsstand. Bei Änderungen übernehmen sie Upstreams, Filter, Listeninhalte, Gerätenamen und IDs, Regeln und den Protokollierungsschalter. Der erste Start benötigt einen erfolgreichen Abgleich. Danach steht die letzte gültige Kopie in data/replica.json zur Verfügung. Beim Widerruf eines Schlüssels den Abgleich auf allen Knoten prüfen. Offline-Replikate können veraltete Regeln haben. Zugangsgeheimnisse, Zertifikate, Listener, Cache und Statistiken bleiben lokal.
+Replikate prüfen über HTTPS alle 30 Sekunden den Konfigurationsstand. Bei Änderungen übernehmen sie Upstreams, Filter, Listeninhalte, Gerätenamen und IDs, Regeln und den Protokollierungsschalter. Der erste Start benötigt einen erfolgreichen Abgleich. Danach steht die letzte gültige Kopie in data/replica.json zur Verfügung. Beim Widerruf eines Schlüssels den Abgleich auf allen Knoten prüfen. Offline-Replikate können veraltete Regeln haben. Zugangsgeheimnisse, Zertifikate, Listener, Cache und Einzelprotokolle bleiben lokal.
 
 ## Filter und Auswertungen
 

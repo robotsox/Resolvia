@@ -1219,3 +1219,61 @@ form#upstreams {
     white-space: normal;
   }
 }
+#auth [data-click='keyLogin'] {
+  margin-top: 12px;
+}
+#auth #loginError:empty {
+  margin-bottom: 18px;
+}
+form#protocolForm.manage {
+  max-width: none;
+}
+#protocolForm > label {
+  max-width: 380px;
+}
+.modes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 350px), 1fr));
+  gap: 12px;
+}
+.mode {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+}
+.mode small {
+  display: block;
+  margin-top: 4px;
+}
+.mode select {
+  width: 148px;
+  flex-shrink: 0;
+}
+.scope {
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 0;
+}
+.scope label {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.scope select {
+  max-width: 100%;
+  width: auto;
+}
+@media (max-width: 550px) {
+  .mode,
+  .scope label {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .mode select {
+    width: 100%;
+  }
+}

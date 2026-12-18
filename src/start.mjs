@@ -1,9 +1,11 @@
 import { startWeb, webOptions } from './http.mjs'
 import { settings } from './settings.mjs'
 import { resolver } from './resolver.mjs'
-import { listeners } from './listeners.mjs'
+import { protocolManager } from './protocols.mjs'
 import { membership, manageCluster } from './cluster-admin.mjs'
 import { failoverAdmin } from './failover-admin.mjs'
+import { statistics } from './statistics.mjs'
+import { passkeys } from './passkeys.mjs'
 import { web } from './web.mjs'
 
 export async function start(env, updates, restart) {
@@ -14,7 +16,10 @@ export async function start(env, updates, restart) {
   const dns = resolver(config)
   const cluster = manageCluster({ ...env, PUBLIC_ORIGIN: origin }, config, dns, stored, {
     canJoin: () => !failover.state().config && !failover.state().loadFailed && !failover.editing,
-    onJoin: () => failover.close(),
+    onJoin: () => {
+      failover.close()
+      void stats.publish()
+    },
   })
   const failover = stored.replica
     ? null
@@ -41,7 +46,14 @@ export async function start(env, updates, restart) {
     dns: env.DNS_PORT || null,
     dot: env.DOT_PORT || null,
   }
+  const stats = statistics(cluster, dns, config)
+  setInterval(stats.publish, 20000).unref()
+  void stats.publish()
+  const protocols = protocolManager(env, dns.answer)
   const app = web({
+    protocols,
+    stats,
+    passkeys: passkeys(dir, origin),
     failover,
     cluster,
     settings: config,
@@ -53,8 +65,8 @@ export async function start(env, updates, restart) {
     updates,
     restart,
   })
-  const http = await startWeb(env, app)
-  const servers = await listeners(env, dns.answer)
+  const servers = await protocols.start()
+  const http = await startWeb(env, app, () => protocols.mode('DoH3') !== 'off')
   const refresh = () => {
     if (!cluster.sync && !cluster.joining) void config.refreshDue()
   }

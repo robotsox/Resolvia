@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
+import { protocolManager } from '../src/protocols.mjs'
 import { listeners } from '../src/listeners.mjs'
 import { makeQuery, parseQuery, localReply } from '../src/wire.mjs'
 import { forward, media, httpsData } from '../src/upstream.mjs'
@@ -249,7 +250,9 @@ test('DNS over QUIC und DoH über HTTP/3 mit Zertifikatsprüfung', { timeout: 15
   assert.deepEqual(await buffer(stream), frame(expected))
   const token = 'x'.repeat(44)
   const h3port = await freePort()
+  const protocols = protocolManager({ HTTP3: '1', DATA_DIR: dir }, dns.answer)
   const app = web({
+    protocols,
     settings: cfg,
     dns,
     origin: 'https://localhost:' + h3port,
@@ -280,6 +283,14 @@ test('DNS over QUIC und DoH über HTTP/3 mit Zertifikatsprüfung', { timeout: 15
     assert.equal(reply.code, 3)
     assert.equal(reply.data.readUInt16BE(), original.readUInt16BE())
   }
+  const h3Query = () =>
+    forward('h3://localhost:' + h3port + '/dns-query', packet, parseQuery(packet), { allowPrivate: true, ca })
+  await assert.rejects(h3Query())
+  const modes = { ...protocols.state().modes, DoH: 'off', DoH3: 'public' }
+  await protocols.update({ modes, confirmed: true })
+  assert.equal((await h3Query()).code, 3)
+  await protocols.update({ modes: { ...modes, DoH3: 'off' } })
+  await assert.rejects(h3Query())
 })
 
 test(

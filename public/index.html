@@ -19,12 +19,15 @@
             >Admin-Passwort<input
               type="password"
               name="password"
-              autocomplete="current-password"
-              placeholder="Passwort eingeben"
+              autocomplete="current-password webauthn"
+              placeholder="Passwort eingeben oder Passkey wählen"
               required
           /></label>
           <p id="loginError" role="alert"></p>
-          <button class="primary">Anmelden</button>
+          <button type="submit" class="primary">Mit Passwort anmelden</button>
+          <button type="button" data-click="keyLogin">
+            <i data-icon="passkeys"></i>Mit Passkey anmelden
+          </button>
         </form>
       </section>
       <section class="cover">

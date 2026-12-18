@@ -1,0 +1,20 @@
+# Optionale direkte DoT- und DoQ-Ports neben dem HTTP-Ziel von Pangolin.
+services:
+  resolvia:
+    environment:
+      TLS_CERT: /certs/fullchain.pem
+      TLS_KEY: /certs/privkey.pem
+      DNS_HOST: "0.0.0.0"
+      DNS_CLIENTS: "${DNS_CLIENTS:?Erlaubte Client-Adressen oder Netze in .env setzen}"
+      DOT_PORT: "8853"
+      DOQ_PORT: "8853"
+    ports:
+      - "${DNS_BIND_IP:?Lokale IPv4 des vServers in .env setzen}:853:8853/tcp"
+      - "${DNS_BIND_IP:?Lokale IPv4 des vServers in .env setzen}:853:8853/udp"
+    volumes:
+      - type: bind
+        source: ./certs
+        target: /certs
+        read_only: true
+        bind:
+          create_host_path: false

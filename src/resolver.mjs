@@ -8,13 +8,13 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     cache = new Map()
   const minutes = new Map(),
     rankings = new Map()
-  function top(category, cutoff) {
+  function top(category, cutoff, max) {
     const totals = new Map()
     for (const [time, groups] of rankings) {
       if (time < cutoff) continue
       for (const [label, n] of groups[category]) totals.set(label, (totals.get(label) ?? 0) + n)
     }
-    return [...totals].sort((a, b) => b[1] - a[1]).slice(0, 5)
+    return [...totals].sort((a, b) => b[1] - a[1]).slice(0, max)
   }
   const currentRevision = () => settings.cacheRevision ?? settings.revision
   const limit = () => (settings.value.cache === false ? 0 : (settings.value.cacheLimit ?? 2048))
@@ -100,7 +100,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
   const { timings, benchmark, request } = upstreamPool(settings, exchange)
   const pending = new Map()
   let shared = 0
-  function snapshot() {
+  function snapshot(max = 5) {
     prune()
     const now = Math.floor(Date.now() / interval)
     const series = Array.from({ length: 96 }, (_, i) => {
@@ -121,7 +121,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       time: (minute - 59 + i) * 60000,
       total: minutes.get(minute - 59 + i) ?? 0,
     }))
-    const leaders = ['clients', 'upstreams', 'domains'].map((category) => top(category, now - 95))
+    const leaders = ['clients', 'upstreams', 'domains'].map((category) => top(category, now - 95, max))
     return {
       series,
       perMinute,

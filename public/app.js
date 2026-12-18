@@ -11,6 +11,7 @@ const paths = {
   upstreams:
     'M5 3h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2V5q0-2 2-2z M5 14h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2v-3q0-2 2-2z M7 6.5h1 M7 17.5h1',
   failover: 'M3 7h15l-4-4 M21 17H6l4 4 M18 7l-4 4 M6 17l4-4',
+  passkeys: 'M15 12a6 6 0 1 0-5-5L2 15v6h6v-3h3v-3l3-3z M17 6h.01',
   updates: 'M12 3v12 M6 9l6 6 6-6 M4 15v5h16v-5',
   cluster: 'M9 2h6v6H9z M2 16h6v6H2z M16 16h6v6h-6z M12 8v4 M5 16v-4h14v4',
   clients: 'M4 3h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V5q0-2 2-2z M12 17v4 M8 21h8',
@@ -44,6 +45,7 @@ const pages = {
   cluster: 'Cluster',
   failover: 'DNS-Failover',
   updates: 'Updates',
+  passkeys: 'Passkeys',
 }
 $('nav').innerHTML = Object.entries(pages)
   .map(
@@ -65,6 +67,7 @@ const empty = (text) => `<div class="empty">${text}</div>`
 let state,
   page,
   period = 96,
+  scope = '',
   filter = '',
   query = '',
   timer,
@@ -81,7 +84,33 @@ function theme(value) {
   localStorage.theme = value
 }
 theme(localStorage.theme || 'light')
+let pendingKey, renewKey
+function stopAutofill() {
+  clearTimeout(renewKey)
+  pendingKey?.abort()
+  pendingKey = null
+}
+async function offerPasskeys() {
+  if (!passkeySupported() || pendingKey || document.hidden || $('#login').hidden) return
+  const request = new AbortController()
+  pendingKey = request
+  try {
+    if (!(await PublicKeyCredential.isConditionalMediationAvailable?.()) || request.signal.aborted) return
+    await usePasskey(null, request.signal)
+    if (request.signal.aborted) return
+    $('#auth').reset()
+    await load()
+  } catch {
+    // Dismissal or unsupported autofill leaves the normal login form usable.
+  } finally {
+    if (pendingKey === request) stopAutofill()
+  }
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) void offerPasskeys()
+})
 function login() {
+  scope = ''
   cacheName = ''
   cachePage = 0
   state = null
@@ -91,6 +120,7 @@ function login() {
   $('#login').hidden = false
   $('dialog').close()
   $('#auth input').focus()
+  void offerPasskeys()
 }
 async function api(route, body) {
   const response = await fetch('/api/' + route, {
@@ -127,7 +157,7 @@ function chart(points) {
     .join('')
   return `<svg class="chart" viewBox="0 0 700 234">${lines}${labels}${paths}${points.map((p, i) => `<rect x="${x(i) - 315 / (points.length - 1)}" width="${630 / (points.length - 1)}" y="12" height="185"><title>${clock(p.time)} · ${num(p.total)} Anfragen · ${num(p.blocked)} blockiert</title></rect>`).join('')}</svg>`
 }
-function analytics() {
+function analytics(state) {
   const max = Math.max(1, ...state.perMinute.map((p) => p.total))
   const bars = state.perMinute
     .map(
@@ -253,20 +283,20 @@ function trend(series, field, unit, color) {
   return `<div class="trend"><small>${num(peak)} ${unit}</small><svg role="img" aria-label="${field === 'ratio' ? 'Cache-Trefferquote' : 'Mittlere Antwortzeit'} pro Viertelstunde" viewBox="0 0 600 96" preserveAspectRatio="none"><path d="M0 4H600M0 49H600M0 94H600" stroke="var(--line)" stroke-dasharray="4 4"/>${bars}</svg>
   <div class="axis">${[0, 0.33, 0.66, 1].map((f) => '<small>' + clock(series[Math.round((series.length - 1) * f)].time) + '</small>').join('')}</div></div>`
 }
-function upstreamBars() {
+function upstreamBars(state) {
   const rows = state.upstreamTimings
   const max = Math.max(1, ...rows.filter((m) => !m.retryAt).map((m) => m.ms || 0))
   return rows
     .map((m) => {
       const url = new URL(m.server)
       const good = m.checked && !m.retryAt && ['NOERROR', 'NXDOMAIN'].includes(m.result)
-      return `<div class="latency"><div class="row"><b>${esc(url.host)}</b>${badge(protocols[url.protocol.slice(0, -1)][0])}</div>
+      return `<div class="latency"><div class="row"><b>${esc((m.node ? m.node + ' · ' : '') + url.host)}</b>${badge(protocols[url.protocol.slice(0, -1)][0])}</div>
     <div class="row"><svg height="9" width="100%" aria-hidden="true"><rect width="100%" height="9" rx="4" fill="var(--soft)"/><rect height="9" rx="4" width="${good ? Math.max(1, (100 * m.ms) / max) : 0}%" fill="#465fff"/></svg>
     ${m.checked ? badge(m.retryAt ? 'Pausiert' : good ? num(m.ms) + ' ms' : m.result, good ? 'forward' : 'errors') : badge('Ausstehend')}</div></div>`
     })
     .join('')
 }
-function performanceCharts(series) {
+function performanceCharts(series, state) {
   const eligible = series.reduce((a, p) => a + p.eligible, 0)
   const hits = series.reduce((a, p) => a + p.cached, 0)
   const count = series.reduce((a, p) => a + p.total, 0)
@@ -286,10 +316,164 @@ function performanceCharts(series) {
     : ''
   return `<div class="manage-grid">${card('Cache-Trefferquote', trend(series, 'ratio', '%', '#12b76a') + `<p>${num(state.cacheSize)} von ${num(state.config.cacheLimit)} Einträgen · ${num(state.shared)} Anfragen seit Start gebündelt</p>`, badge(eligible ? num((100 * hits) / eligible) + ' %' : 'Keine Daten', 'forward'))}
   ${card('Antwortzeit im Verlauf', trend(series, 'latency', 'ms', '#465fff') + '<p>Durchschnitt je 15 Minuten, einschließlich Cache-Treffern.</p>', badge(count ? num(sum / count) + ' ms' : 'Keine Daten', 'cached'))}</div>
-  <div class="manage-grid">${card('Upstream-Antwortzeiten', upstreamBars(), '<a class="button" href="#upstreams">Server prüfen</a>')}${health}</div>`
+  <div class="manage-grid">${card('Upstream-Antwortzeiten', upstreamBars(state), scope ? '' : '<a class="button" href="#upstreams">Server prüfen</a>')}${health}</div>`
+}
+
+function protocolSettings() {
+  const { available, modes, networks } = state.protocols
+  const { dns, dot, doq, dohOrigin } = state.services
+  const info = {
+    DoH: ['DoH · HTTPS', 'HTTP/1.1 und HTTP/2 · auch hinter Pangolin'],
+    DoH3: ['DoH · HTTP/3', 'Natives HTTP/3 · HTTP3=1'],
+    UDP: ['DNS · UDP', dns ? 'Port ' + dns : 'DNS_PORT fehlt'],
+    TCP: ['DNS · TCP', dns ? 'Port ' + dns : 'DNS_PORT fehlt'],
+    DoT: ['DoT · TLS', dot ? 'TCP · Port ' + dot : 'DOT_PORT und TLS erforderlich'],
+    DoQ: ['DoQ · QUIC', doq ? 'UDP · Port ' + doq : 'DOQ_PORT und TLS erforderlich'],
+  }
+  const rows = Object.entries(info)
+    .map(
+      ([id, [title, detail]]) =>
+        `<label class="mode"><span><b>${title}</b><small>${esc(detail)}</small></span><select name="${id}" aria-label="${title}" ${available[id] ? '' : 'disabled'}>${Object.entries(
+          {
+            off: 'Aus',
+            private: id.startsWith('DoH') ? 'Mit Schlüssel' : 'Clientnetze',
+            public: 'Öffentlich',
+          },
+        )
+          .map(
+            ([value, label]) =>
+              `<option value="${value}" ${modes[id] === value ? 'selected' : ''}>${label}</option>`,
+          )
+          .join('')}</select></label>`,
+    )
+    .join('')
+  const url = esc(dohOrigin ?? location.origin) + '/dns-query'
+  return card(
+    'Protokolle und Zugriff',
+    `<p>Änderungen gelten sofort für diesen Host. Öffentlicher Zugriff erlaubt DNS-Anfragen ohne Schlüssel aus allen erreichbaren Netzen. Schalte UDP nur zusammen mit TCP öffentlich.</p>
+    ${[modes.DoH, modes.DoH3].includes('public') ? `<div class="toolbar"><input id="publicUrl" aria-label="Öffentliche DoH-Adresse" readonly value="${url}">${button('publicCopy', 'Kopieren', 'copy')}</div>` : ''}
+    <form class="manage" id="protocolForm"><div class="modes">${rows}</div>
+    <p>Clientnetze · ${esc(networks)}<br>Öffentlich gelten 60 Anfragen pro Sekunde je Gegenstelle und 300 je Host. Hinter Pangolin teilen sich Geräte das Proxy-Limit. Der Proxy steuert externes HTTP/3.</p>
+    ${confirmPassword}<button type="submit" class="primary">Zugriff speichern</button><p class="danger" role="alert"></p></form>`,
+    badge(state.cluster.name, 'cached'),
+  )
+}
+function passkeySupported() {
+  return !!(
+    window.isSecureContext &&
+    window.PublicKeyCredential?.parseCreationOptionsFromJSON &&
+    PublicKeyCredential.parseRequestOptionsFromJSON &&
+    PublicKeyCredential.prototype.toJSON
+  )
+}
+async function usePasskey(input, signal) {
+  if (!passkeySupported())
+    throw Error('Für Passkeys einen aktuellen Browser und HTTPS oder localhost verwenden.')
+  if (!signal) stopAutofill()
+  const route = input ? 'passkey' : 'passkey/login'
+  const options = await api(route, { ...input, action: 'begin' })
+  if (signal?.aborted) return
+  if (signal)
+    renewKey = setTimeout(() => {
+      stopAutofill()
+      void offerPasskeys()
+    }, options.timeout - 10000)
+  try {
+    const cred = input
+      ? await navigator.credentials.create({
+          publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options),
+        })
+      : await navigator.credentials.get({
+          ...(signal ? { mediation: 'conditional', signal } : {}),
+          publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options),
+        })
+    if (signal?.aborted) return
+    clearTimeout(renewKey)
+    await api(route, { action: 'finish', challenge: options.challenge, response: cred.toJSON() })
+  } catch (e) {
+    if (e instanceof DOMException) throw Error('Passkey nicht verfügbar oder Vorgang abgebrochen.')
+    throw e
+  }
+}
+function passkeys() {
+  const { keys, failed, origin } = state.passkeys
+  const form = (id, fields, submit) =>
+    `<form class="manage" id="${id}">${fields}${confirmPassword}<button class="primary" type="submit">${submit}</button><p class="danger" role="alert"></p></form>`
+  if (failed)
+    return card(
+      'Passkeys',
+      '<p class="danger">Passkey-Speicher nicht lesbar. Datendatei und zugehörigen Schlüssel prüfen.</p>',
+    )
+  const canAdd = passkeySupported() && origin === location.origin && keys.length < 16
+  return `<div class="manage-grid">${card(
+    'Passkey hinzufügen',
+    `<p>Melde dich mit Fingerabdruck, Gesichtserkennung oder Geräte-PIN an. Der Passkey gilt für ${esc(origin)}. Das Admin-Passwort bleibt für die Wiederherstellung und für geschützte Änderungen erforderlich.</p>` +
+      (canAdd
+        ? form(
+            'registerKey',
+            '<label>Bezeichnung<input name="name" maxlength="60" placeholder="z. B. iPhone" required></label>',
+            'Passkey erstellen',
+          )
+        : `<p class="notice">${keys.length >= 16 ? 'Maximal 16 Passkeys.' : 'Öffne ' + esc(origin) + ' in einem aktuellen Browser mit Passkey-Unterstützung.'}</p>`),
+  )}
+  ${card('Deine Passkeys', keys.length ? keys.map((k) => `<div class="item"><div><h3>${esc(k.name)}</h3><p>${esc(k.origin)}<br>Erstellt am ${date(k.created)}<br>${k.last ? 'Zuletzt verwendet am ' + date(k.last) : 'Noch nie verwendet'}</p></div>${button('removeKey', 'Entfernen', 'trash', '', k.id)}</div>`).join('') + '<div id="removeArea"></div>' : empty('Noch keine Passkeys registriert'), badge(state.cluster.name, 'cached'))}</div>`
+}
+function dashboardScope() {
+  if (state.cluster.role === 'single') return ''
+  const names = [...new Set([...(state.hosts || []), scope])].filter(
+    (n) => n && n !== '*' && n !== state.cluster.name,
+  )
+  const opts = [
+    ['', state.cluster.name + ' · dieser Host'],
+    ['*', 'Gesamter Cluster'],
+    ...names.map((n) => [n, n]),
+  ]
+  return `<div class="toolbar scope"><label>Statistiken für<select id="scope">${opts.map(([id, label]) => `<option value="${esc(id)}" ${id === scope ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></label>${scope ? '<small>Berichte alle 20 Sekunden · ohne Daten älter als 90 Sekunden</small>' : ''}</div>`
 }
 
 function dashboard() {
+  const selector = dashboardScope()
+  const view = state.dashboard
+  if (scope && !view?.data)
+    return (
+      selector +
+      card(
+        'Statistiken',
+        empty(
+          view?.error
+            ? 'Keine Verbindung zum Hauptserver. Cluster-Zugang und Proxy prüfen.'
+            : 'Kein aktueller Bericht für diesen Host.',
+        ),
+      )
+    )
+  const selected = scope
+    ? { ...view.data, config: { cacheLimit: view.data.cacheLimit, logging: state.config.logging } }
+    : state
+  const note =
+    scope && view.missing.length
+      ? '<p class="notice">Fehlende Berichte · ' + esc(view.missing.join(', ')) + '</p>'
+      : ''
+  const detail = scope
+    ? card(
+        'Einbezogene Hosts',
+        view.rows
+          .map(
+            (r) =>
+              `<div class="item"><div><h3>${esc(r.node)}</h3><p>Bericht vom ${date(r.seen)} · ${num(r.cacheSize)} Cache-Einträge</p></div>${badge(num(r.total) + ' Anfragen · 24 Std.', 'cached')}</div>`,
+          )
+          .join(''),
+      )
+    : ''
+  return (
+    selector +
+    note +
+    (selected.truncated
+      ? '<p class="notice">Ranglisten berücksichtigen je Host die häufigsten 500 Einträge je Kategorie.</p>'
+      : '') +
+    dashboardBody(selected, detail)
+  )
+}
+function dashboardBody(state, detail) {
   const series = state.series.slice(-period)
   const sum = (key) => series.reduce((a, b) => a + b[key], 0)
   const total = sum('total'),
@@ -324,9 +508,9 @@ function dashboard() {
       .join('')}</div>`,
     )}
     </div>
-    ${performanceCharts(series)}
-    ${analytics()}
-    ${card('Letzte Abfragen', table(state.log.slice(0, 6)), '<a class="button" href="#log">Alle ansehen ' + icon('arrow') + '</a>')}`
+    ${performanceCharts(series, state)}
+    ${analytics(state)}
+    ${detail || card('Letzte Abfragen', table(state.log.slice(0, 6)), '<a class="button" href="#log">Alle ansehen ' + icon('arrow') + '</a>')}`
 }
 function table(rows) {
   if (!state.config.logging) return empty('Die Protokollierung ist deaktiviert.')
@@ -485,28 +669,32 @@ function upstreams() {
   )
 }
 function clients() {
+  return protocolSettings() + deviceKeys()
+}
+function deviceKeys() {
   if (readonly() && state.cluster.managed)
     return card(
       'Geräte verbinden',
       '<p>DoH-Adressen erhältst du auf dem Hauptserver. Dieser Knoten prüft Gerätezugänge anhand synchronisierter Prüfwerte.</p>',
     )
-  const { secure, dns, dot, hosted, h3, doq } = state.services
+  const { secure } = state.services
+  const { DoH, DoH3 } = state.protocols.modes
+  const h3 = DoH3 !== 'off'
   return (
     card(
       'DNS over HTTPS',
       `<p>${secure ? 'Kopiere die persönliche Adresse in die DoH-Einstellungen deines Geräts. Halte den darin enthaltenen Zugangsschlüssel geheim.' : 'Lokal läuft HTTP. Aktiviere HTTPS vor der Nutzung auf anderen Geräten.'}</p>
     <div class="toolbar"><input id="endpoint" aria-label="DoH-Adresse" readonly value="${esc(state.services.dohOrigin ?? location.origin)}/dns-query/••••••••">${button('show', 'Anzeigen')}${button('copy', 'Kopieren', 'copy')}</div><p>Für Clients mit Unterstützung für HTTP-Header steht /dns-query mit einem Bearer-Token zur Verfügung.</p>`,
-      badge(h3 ? 'HTTP/3' : secure ? 'HTTPS' : 'Lokal', secure ? 'forward' : ''),
+      badge(
+        !h3 && DoH === 'off' ? 'Aus' : h3 ? 'HTTP/3' : secure ? 'HTTPS' : 'Lokal',
+        secure ? 'forward' : '',
+      ),
     ) +
     card(
       'Geräteschlüssel',
       `<p>Verwende pro Gerät eine eigene DoH-Adresse, um es in „Top Clients“ zu erkennen. Der Standardzugang fasst alle Geräte mit demselben Hauptschlüssel zusammen.</p>
     ${state.config.devices.map((d) => `<div class="item"><h3>${esc(d.name)}</h3><div class="toolbar">${button('copy', 'Adresse kopieren', 'copy', '', d.id)}${readonly() ? '' : button('revoke', 'Widerrufen', 'trash', '', d.id)}</div></div>`).join('')}
     ${readonly() ? '<p>Geräte werden auf dem Hauptserver verwaltet.</p>' : '<form id="device"><label>Gerätename<input name="name" required maxlength="50" placeholder="Laptop"></label><button class="primary">Gerät hinzufügen</button></form>'}`,
-    ) +
-    card(
-      'Weitere Protokolle',
-      `<div class="item"><h3>DNS over QUIC</h3>${badge(doq ? 'UDP · ' + doq : 'Inaktiv', doq ? 'forward' : '')}</div><div class="item"><h3>DNS over TLS</h3>${badge(dot ? 'TCP · ' + dot : 'Inaktiv', dot ? 'forward' : '')}</div><div class="item"><h3>Klassisches DNS</h3>${badge(dns ? 'UDP & TCP · ' + dns : 'Inaktiv', dns ? 'forward' : '')}</div><p>${hosted ? 'Auf konsoleH übernimmt ein separates Gateway diese Protokolle.' : 'Die Listener lassen sich mit DOQ_PORT, DOT_PORT und DNS_PORT aktivieren. Zugriff nur für freigegebene Clientnetze.'}</p>`,
     )
   )
 }
@@ -808,7 +996,7 @@ function render() {
   $('#content').innerHTML =
     `<div class="row heading"><h1>${pages[page]}</h1>${button('test', 'DNS testen', 'pulse', 'primary')}</div>
   ${locked ? '<p class="notice">Dieses Replikat übernimmt seine Einstellungen vom Hauptserver.</p>' : ''}
-  ${{ dashboard, log: logs, filters, upstreams, clients, cache, cluster, failover, updates }[page]()}`
+  ${{ dashboard, log: logs, filters, upstreams, clients, cache, cluster, failover, updates, passkeys }[page]()}`
   if (page === 'cache') void showCache()
   if (locked)
     $('#content')
@@ -819,9 +1007,15 @@ function render() {
 }
 async function load(auto = false) {
   const seq = ++generation
-  const data = await api('state')
+  const data = await api(
+    'state' +
+      (scope && (!location.hash || location.hash === '#dashboard')
+        ? '?view=' + encodeURIComponent(scope)
+        : ''),
+  )
   if (seq !== generation) return
   state = data
+  stopAutofill()
   $('#login').hidden = true
   $('#shell').hidden = false
   if (auto && page === 'upstreams') displayTimes()
@@ -848,7 +1042,45 @@ document.addEventListener('submit', async (e) => {
   const submit = form.querySelector('button[type="submit"]') ?? form.querySelector('button')
   submit.disabled = true
   try {
-    if (form.id === 'cacheLookup') {
+    if (form.id === 'protocolForm') {
+      const modes = Object.fromEntries(Object.keys(state.protocols.modes).map((k) => [k, data[k] || 'off']))
+      if (
+        modes.UDP === 'public' &&
+        modes.TCP !== 'public' &&
+        !confirm('Ohne öffentliches TCP können große UDP-Antworten ausfallen. Trotzdem speichern?')
+      )
+        return
+      if (
+        modes.DoH === 'off' &&
+        state.protocols.modes.DoH !== 'off' &&
+        !confirm(
+          'DoH ausschalten? Die Hetzner-Failover-Prüfung kann diesen Knoten dann als ausgefallen melden.',
+        )
+      )
+        return
+      const opened = Object.keys(modes).filter(
+        (k) => modes[k] === 'public' && state.protocols.modes[k] !== 'public',
+      )
+      if (
+        opened.length &&
+        !confirm(
+          opened.join(', ') +
+            ' ohne Schlüssel und Netzbeschränkung freigeben? Öffentliche DNS-Server können für Angriffe missbraucht werden.',
+        )
+      )
+        return
+      await api('protocols', { modes, password: data.password, confirmed: !!opened.length })
+      await load()
+      notify('DNS-Zugriff aktualisiert')
+    } else if (form.id === 'registerKey') {
+      await usePasskey(data)
+      await load()
+      notify('Passkey gespeichert')
+    } else if (form.id === 'deleteKey') {
+      await api('passkey', { action: 'remove', password: data.password, id: data.keyId })
+      await load()
+      notify('Passkey entfernt')
+    } else if (form.id === 'cacheLookup') {
       await showCache(data.name.trim(), 0)
     } else if (form.id === 'cacheLimit') {
       const limit = Number(data.cacheLimit)
@@ -863,6 +1095,7 @@ document.addEventListener('submit', async (e) => {
       await submitManagement(form, data)
     } else if (form.id === 'auth') {
       $('#loginError').textContent = ''
+      stopAutofill()
       await api('login', data)
       form.reset()
       await load()
@@ -929,6 +1162,26 @@ document.addEventListener('click', async (e) => {
   btn.disabled = true
   try {
     switch (action) {
+      case 'keyLogin':
+        $('#loginError').textContent = ''
+        try {
+          await usePasskey()
+          $('#auth').reset()
+          await load()
+        } catch (e) {
+          $('#loginError').textContent = e.message
+          void offerPasskeys()
+        }
+        break
+      case 'publicCopy':
+        await navigator.clipboard.writeText($('#publicUrl').value)
+        notify('Adresse kopiert')
+        break
+      case 'removeKey':
+        $('#removeArea').innerHTML =
+          `<form id="deleteKey" class="manage"><input type="hidden" name="keyId" value="${esc(id)}"><p>${esc(state.passkeys.keys.find((k) => k.id === id).name)} entfernen? Die damit angemeldeten Sitzungen enden sofort.</p>${confirmPassword}<button type="submit" class="primary">Entfernen bestätigen</button><p role="alert" class="danger"></p></form>`
+        $('#deleteKey input[type=password]').focus()
+        break
       case 'cacheAll':
         $('#cacheLookup input').value = ''
         await showCache('', 0)
@@ -1108,6 +1361,15 @@ document.addEventListener('change', (e) => {
     displayTimes()
   }
   if (e.target.name === 'auth' && $('#probeKey')) $('#probeKey').hidden = e.target.value === 'auto'
+  if (e.target.id === 'scope') {
+    scope = e.target.value
+    e.target.disabled = true
+    load().catch((e) => {
+      notify(e.message)
+      scope = ''
+      render()
+    })
+  }
   if (e.target.id === 'period') {
     period = Number(e.target.value)
     render()
@@ -1140,7 +1402,8 @@ document.addEventListener('keydown', (e) => {
   }
 })
 window.addEventListener('hashchange', () => {
-  render()
+  if (scope && (!location.hash || location.hash === '#dashboard')) load().catch((e) => notify(e.message))
+  else render()
   scrollTo(0, 0)
 })
 load().catch((e) => {
