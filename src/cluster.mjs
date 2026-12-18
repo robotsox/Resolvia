@@ -70,6 +70,7 @@ export function cluster(env, settings, dns, download = httpsData, options = {}) 
         hash = createHash('sha256').update(data).digest('hex')
         dns.clearCache()
         if (!settings.value.logging) dns.clearLog()
+        else dns.checkpoint?.()
       } else if (!hash) throw Error('Konfiguration fehlt')
       last = Date.now()
       error = ''

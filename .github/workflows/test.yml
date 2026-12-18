@@ -19,6 +19,13 @@ jobs:
           curl --fail --silent --show-error --retry 15 --retry-all-errors --retry-delay 2 \
             --connect-timeout 2 --max-time 5 http://127.0.0.1:3000/ -o "$RUNNER_TEMP/index.html"
           grep -Fq '<title>Resolvia</title>' "$RUNNER_TEMP/index.html"
+      - name: Statistiken nach Container-Neustart prüfen
+        run: |
+          node --env-file=.env scripts/test-restart.mjs before
+          docker compose restart resolvia
+          curl --fail --silent --show-error --retry 15 --retry-all-errors --retry-delay 2 \
+            --connect-timeout 2 --max-time 5 http://127.0.0.1:3000/ -o /dev/null
+          node --env-file=.env scripts/test-restart.mjs after
       - name: Geprüftes Image exportieren
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |

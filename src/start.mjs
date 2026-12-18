@@ -13,7 +13,12 @@ export async function start(env, updates, restart) {
   const stored = membership(env)
   const dir = env.DATA_DIR || 'data'
   const config = settings(dir, env.ALLOW_PRIVATE_UPSTREAMS === '1', undefined, stored.replica)
-  const dns = resolver(config)
+  const dns = resolver(config, undefined, undefined, dir)
+  setInterval(dns.checkpoint, 30000).unref()
+  process.once('exit', () => dns.checkpoint())
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    if (!process.listenerCount(signal)) process.once(signal, () => process.exit(0))
+  }
   const observer = () =>
     failoverAdmin({
       dir,

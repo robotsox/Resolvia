@@ -298,6 +298,8 @@ test('DNS over QUIC und DoH über HTTP/3 mit Zertifikatsprüfung', { timeout: 15
     ).code,
     3,
   )
+  assert.equal(dns.snapshot().log[0].client, 'test/handy')
+  assert.equal(dns.snapshot().log[0].publicName, true)
   await protocols.update({ modes: { ...modes, DoH3: 'off' } })
   await assert.rejects(h3Query())
 })

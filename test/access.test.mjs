@@ -166,23 +166,35 @@ test('Öffentliches DoH mit beliebigen Unterpfaden, private Zugänge und Admin b
       .status,
     200,
   )
-  for (const path of [
-    '/dns-query/',
-    '/dns-query/test',
-    '/dns-query/test/phone',
-    '/dns-query/probe.test',
-    '/dns-query/test/a%20b',
+  const fallback = 'Öffentlich · 127.0.0.1'
+  assert.equal(dns.snapshot().log[0].client, fallback)
+  for (const [path, name] of [
+    ['/dns-query/', fallback],
+    ['/dns-query/iphone', 'iphone'],
+    ['/dns-query/test/phone', 'test/phone'],
+    ['/dns-query/probe.test', fallback],
+    ['/dns-query/test/a%20b', 'test/a b'],
+    ['/dns-query/Bu%CC%88ro', 'Büro'],
+    ['/dns-query/bad%0Aname', fallback],
+    ['/dns-query/%FF', fallback],
+    ['/dns-query/' + 'a'.repeat(43), fallback],
+    ['/dns-query/' + 'ab.'.repeat(22), fallback],
   ]) {
     const response = await get(path)
     assert.equal(response.status, 200)
     assert.equal(response.headers.get('content-type'), media)
     assert.equal(Buffer.from(await response.arrayBuffer()).readUInt16BE(2) & 15, 3)
-    assert.match(dns.snapshot().log[0].client, /^Öffentlich · 127\.0\.0\.1$/)
+    assert.equal(dns.snapshot().log[0].client, name)
     assert.equal(
       (await fetch(base + path, { method: 'POST', headers: { 'content-type': media }, body: packet })).status,
       200,
     )
+    assert.equal(dns.snapshot().log[0].client, name)
   }
+  assert.deepEqual(
+    dns.snapshot().leaders[0].find(([name]) => name === 'iphone'),
+    ['iphone', 2, true],
+  )
   assert.equal((await get('/dns-query-test')).status, 404)
   assert.equal((await fetch(base + '/dns-query/test')).status, 400)
   assert.equal(
@@ -192,16 +204,27 @@ test('Öffentliches DoH mit beliebigen Unterpfaden, private Zugänge und Admin b
   await cfg.update({ action: 'device', name: 'Mobile' })
   const endpoint = await (await post('endpoint', { id: cfg.value.devices[0].id }, session)).json()
   const devicePath = new URL(endpoint.url).pathname
+  assert.equal((await get('/dns-query/Mobile')).status, 200)
   assert.equal((await get(devicePath)).status, 200)
   assert.equal(dns.snapshot().log[0].client, 'Mobile')
+  assert.deepEqual(
+    dns.snapshot(20).leaders[0].filter(([name]) => name === 'Mobile'),
+    [
+      ['Mobile', 1, true],
+      ['Mobile', 1],
+    ],
+  )
   await cfg.update({ action: 'revoke', id: cfg.value.devices[0].id })
   assert.equal((await get(devicePath)).status, 200)
   assert.match(dns.snapshot().log[0].client, /^Öffentlich/)
+  assert(!JSON.stringify(dns.snapshot(20)).includes(devicePath.split('/').at(-1)))
   cluster.managedReplica = true
   cluster.authenticateDoh = () => null
   assert.equal((await get('/dns-query/test/phone')).status, 200)
+  assert.equal(dns.snapshot().log[0].client, 'test/phone')
   cluster.managedReplica = false
   assert.equal((await get('/dns-query/' + token)).status, 200)
+  assert.equal(dns.snapshot().log[0].client, 'Standardzugang')
   assert.equal((await post('protocols', input)).status, 401)
   input.modes.DoH = 'off'
   assert.equal((await post('protocols', input, session)).status, 200)
@@ -279,6 +302,14 @@ test('Cluster zählt pro Host einmal, entfernt Pfade und schließt alte Berichte
   )
   assert.deepEqual(total.data.leaders[0], [['Laptop', 2]])
   assert.deepEqual((await main.view('two')).data.leaders[0], [['Laptop', 1]])
+  await dns.answer(makeQuery('block.test'), 'DoH', 'Laptop', true)
+  const named = dns.snapshot()
+  named.cacheLimit = 2048
+  main.receive('two', report(named))
+  assert.deepEqual(report((await main.view('*')).data, true).leaders[0], [
+    ['Laptop', 2],
+    ['Laptop', 2, true],
+  ])
   time += 90001
   assert.deepEqual((await main.view('*')).missing, ['two'])
   assert.equal((await main.view('two')).data, null)

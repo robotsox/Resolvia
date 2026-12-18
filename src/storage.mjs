@@ -1,17 +1,17 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, renameSync, writeFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
-// This file is local to the observer and excluded from every cluster snapshot.
-export function storage(dir, secret, name = 'failover') {
+// Files are local to each node and excluded from cluster configuration snapshots.
+export function storage(dir, secret, name = 'failover', keyName = name) {
   const file = join(dir, name + '.enc')
-  const keyFile = join(dir, name + '.key')
+  const keyFile = join(dir, keyName + '.key')
   function key() {
     if (secret) {
       if (!/^[a-f\d]{64}$/i.test(secret))
         throw Error('Der Speicherschlüssel muss aus 64 Hex-Zeichen bestehen.')
       return Buffer.from(secret, 'hex')
     }
-    if (!existsSync(keyFile) && !existsSync(file))
+    if (!existsSync(keyFile) && !existsSync(file) && !existsSync(join(dir, keyName + '.enc')))
       writeFileSync(keyFile, randomBytes(32), { mode: 0o600, flag: 'wx' })
     return readFileSync(keyFile)
   }

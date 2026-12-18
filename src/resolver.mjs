@@ -1,27 +1,24 @@
 import { upstreamPool } from './upstream-pool.mjs'
+import { historyStore, interval } from './history.mjs'
+import { clientKey, topRows } from './statistics.mjs'
 import { forward } from './upstream.mjs'
 import { parseQuery, localReply, status, domain } from './wire.mjs'
 
-export function resolver(settings, exchange = forward, now = () => performance.now()) {
-  const history = new Map(),
-    log = [],
-    cache = new Map()
-  const minutes = new Map(),
-    rankings = new Map()
+export function resolver(settings, exchange = forward, now = () => performance.now(), dir) {
+  const stats = historyStore(settings, dir)
+  const { history, minutes, rankings, log } = stats
+  const cache = new Map()
   function top(category, cutoff, max) {
     const totals = new Map()
     for (const [time, groups] of rankings) {
       if (time < cutoff) continue
       for (const [label, n] of groups[category]) totals.set(label, (totals.get(label) ?? 0) + n)
     }
-    return [...totals].sort((a, b) => b[1] - a[1]).slice(0, max)
+    return topRows(totals, max, category === 'clients')
   }
   const currentRevision = () => settings.cacheRevision ?? settings.revision
   const limit = () => (settings.value.cache === false ? 0 : (settings.value.cacheLimit ?? 2048))
-  let generation = 0,
-    hits = 0,
-    misses = 0,
-    evictions = 0
+  let generation = 0
   function clearCache(name) {
     // Responses already in flight must not repopulate entries after a purge.
     generation++
@@ -37,7 +34,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     }
     while (cache.size > limit()) {
       cache.delete(cache.keys().next().value)
-      evictions++
+      stats.slot().evictions++
     }
   }
   function prune() {
@@ -81,12 +78,9 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       }))
     return {
       name: target,
-      shared,
+      ...stats.summary().totals,
       total: cache.size,
       limit: limit(),
-      hits,
-      misses,
-      evictions,
       bytes,
       matched: items.length,
       entries,
@@ -96,12 +90,11 @@ export function resolver(settings, exchange = forward, now = () => performance.n
   }
   let revision = currentRevision(),
     active = 0
-  const interval = 15 * 60000
   const { timings, benchmark, request } = upstreamPool(settings, exchange)
   const pending = new Map()
-  let shared = 0
   function snapshot(max = 5) {
     prune()
+    const { totals, daily, storageError } = stats.summary()
     const now = Math.floor(Date.now() / interval)
     const series = Array.from({ length: 96 }, (_, i) => {
       const key = now - 95 + i
@@ -126,39 +119,28 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       series,
       perMinute,
       leaders,
-      shared,
+      shared: totals.shared,
+      daily,
+      storageError,
       upstreamTimings: timings(),
       log: settings.value.logging ? log : [],
       cacheSize: cache.size,
     }
   }
   function record(event, eligible) {
-    const key = Math.floor(event.time / interval)
-    const slot = history.get(key) ?? { total: 0, blocked: 0, cached: 0, eligible: 0, errors: 0, ms: 0 }
-    slot.total++
-    if (eligible) slot.eligible++
-    slot.ms += event.ms
-    if (event.kind !== 'forward') slot[event.kind]++
-    history.set(key, slot)
-    if (history.size > 96) history.delete(history.keys().next().value)
-    const minute = Math.floor(event.time / 60000)
-    minutes.set(minute, (minutes.get(minute) ?? 0) + 1)
-    if (minutes.size > 60) minutes.delete(minutes.keys().next().value)
-    if (settings.value.logging) {
-      const groups = rankings.get(key) ?? { clients: new Map(), upstreams: new Map(), domains: new Map() }
+    const groups = stats.record(event, eligible)
+    if (groups) {
       function increment(group, label) {
         if (group.has(label) || group.size < 1000) group.set(label, (group.get(label) ?? 0) + 1)
       }
-      increment(groups.clients, event.client)
+      increment(groups.clients, clientKey(event.client, event.publicName))
       increment(groups.domains, event.domain)
       if (event.source && event.kind !== 'cached') increment(groups.upstreams, event.source)
-      rankings.set(key, groups)
-      if (rankings.size > 96) rankings.delete(rankings.keys().next().value)
       log.unshift(event)
       if (log.length > 250) log.pop()
     }
   }
-  async function answer(packet, protocol, client = 'Admin-Test') {
+  async function answer(packet, protocol, client = 'Admin-Test', publicName = false) {
     const q = parseQuery(packet)
     const start = performance.now()
     reconcile()
@@ -171,6 +153,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         type: q.label,
         protocol,
         client,
+        ...(publicName ? { publicName: true } : {}),
         kind,
         source,
         status: status(code),
@@ -188,7 +171,6 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     if (hit) {
       const age = Math.floor((now() - hit.at) / 1000)
       if (age < hit.ttl) {
-        hits++
         hit.hits++
         cache.delete(key)
         cache.set(key, hit)
@@ -199,7 +181,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       }
       cache.delete(key)
     }
-    if (q.cacheable && limit()) misses++
+    if (q.cacheable && limit()) stats.slot().misses++
     // Exact wire question (including flags and EDNS), independent transaction IDs.
     const existing = key && pending.get(key)
     const reuse = existing && existing.epoch === epoch
@@ -207,7 +189,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     if (!reuse && active >= 128) return fail()
     const job = reuse ? existing : { epoch, waiters: 0, work: request(packet, q) }
     if (reuse) {
-      shared++
+      stats.slot().shared++
       job.waiters++
     } else {
       active++
@@ -252,10 +234,9 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     answer,
     benchmark,
     snapshot,
-    clearLog: () => {
-      log.length = 0
-      rankings.clear()
-    },
+    clearLog: stats.clearNames,
+    dayRanks: stats.dayRanks,
+    checkpoint: stats.checkpoint,
     clearCache,
     inspect,
     reconcile,

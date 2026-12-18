@@ -157,6 +157,29 @@ function chart(points) {
     .join('')
   return `<svg class="chart" viewBox="0 0 700 234">${lines}${labels}${paths}${points.map((p, i) => `<rect x="${x(i) - 315 / (points.length - 1)}" width="${630 / (points.length - 1)}" y="12" height="185"><title>${clock(p.time)} · ${num(p.total)} Anfragen · ${num(p.blocked)} blockiert</title></rect>`).join('')}</svg>`
 }
+const publicMarker =
+  '<span class="badge cached public-name" title="Frei gewählter Name aus der öffentlichen DoH-Adresse">Öffentlich</span>'
+function leaderCards(leaders, day) {
+  return leaders
+    .map((rows, i) =>
+      card(
+        ['Top Clients', 'Top Upstreams', 'Top-Domains'][i],
+        rows.length
+          ? rows
+              .map(
+                ([name, count, publicName], index) =>
+                  `<div class="rank"><small>${index + 1}</small><span title="${esc(name)}">${esc(name)}</span>${publicName ? publicMarker : ''}<b>${num(count)}</b></div>`,
+              )
+              .join('')
+          : empty(state.config.logging ? 'Noch keine Daten' : 'Protokollierung deaktiviert'),
+        '<small>' +
+          (day ||
+            Math.min(24, state.config[['clientHours', 'retentionHours', 'domainHours'][i]] ?? 24) + ' Std.') +
+          '</small>',
+      ),
+    )
+    .join('')
+}
 function analytics(state) {
   const max = Math.max(1, ...state.perMinute.map((p) => p.total))
   const bars = state.perMinute
@@ -165,22 +188,7 @@ function analytics(state) {
         `<rect x="${i * 10 + 1}" width="7" y="${99 - (96 * total) / max}" height="${1 + (96 * total) / max}" rx="1"><title>${clock(time)} · ${num(total)}</title></rect>`,
     )
     .join('')
-  const lists = state.leaders
-    .map((rows, i) =>
-      card(
-        ['Top Clients', 'Top Upstreams', 'Top-Domains'][i],
-        rows.length
-          ? rows
-              .map(
-                ([name, count], index) =>
-                  `<div class="rank"><small>${index + 1}</small><span title="${esc(name)}">${esc(name)}</span><b>${num(count)}</b></div>`,
-              )
-              .join('')
-          : empty(state.config.logging ? 'Noch keine Daten' : 'Protokollierung deaktiviert'),
-        '<small>24 Std.</small>',
-      ),
-    )
-    .join('')
+  const lists = leaderCards(state.leaders)
   return (
     card(
       'Abfragen pro Minute',
@@ -213,7 +221,7 @@ function cache() {
         : `<form id="cacheLimit"><label>Maximale Einträge pro Server<input type="number" min="0" max="65536" step="1" name="cacheLimit" required value="${state.config.cacheLimit ?? 2048}"></label>
     <button class="primary">Größe speichern</button></form>`
     }
-    <p>Trefferquote und Zähler gelten seit dem Start dieses Servers. Die Datenmenge umfasst die DNS-Antworten ohne Verwaltungsdaten.</p>`,
+    <p>Trefferquote und Zähler gelten für die eingestellte Aufbewahrungsdauer. Die Datenmenge umfasst die DNS-Antworten ohne Verwaltungsdaten.</p>`,
     )
   )
 }
@@ -351,7 +359,7 @@ function protocolSettings() {
   return card(
     'Protokolle und Zugriff',
     `<p>Änderungen gelten sofort für diesen Host. Öffentlicher Zugriff erlaubt DNS-Anfragen ohne Schlüssel aus allen erreichbaren Netzen. Schalte UDP nur zusammen mit TCP öffentlich.</p>
-    ${[modes.DoH, modes.DoH3].includes('public') ? `<div class="toolbar"><input id="publicUrl" aria-label="Öffentliche DoH-Adresse" readonly value="${url}">${button('publicCopy', 'Kopieren', 'copy')}</div><p>Auch Unterpfade wie /dns-query/test und /dns-query/test/handy sind öffentlich. Nur gültige Geräteschlüssel werden einem Gerät zugeordnet.</p>` : ''}
+    ${[modes.DoH, modes.DoH3].includes('public') ? `<div class="toolbar"><input id="publicUrl" aria-label="Öffentliche DoH-Adresse" readonly value="${url}">${button('publicCopy', 'Kopieren', 'copy')}</div><p>Hänge einen Gerätenamen an die Adresse an. Mit /dns-query/iphone erscheint „iphone“ unter „Top Clients“. Öffentliche Namen sind frei wählbar und werden im Cluster zusammengezählt. Verwende keine persönlichen Daten oder Geheimnisse.</p>` : ''}
     <form class="manage" id="protocolForm"><div class="modes">${rows}</div>
     <p>Clientnetze · ${esc(networks)}<br>Öffentlich gelten 60 Anfragen pro Sekunde je Gegenstelle und 300 je Host. Hinter Pangolin teilen sich Geräte das Proxy-Limit. Der Proxy steuert externes HTTP/3.</p>
     ${confirmation()}<button type="submit" class="primary">Zugriff speichern</button><p class="danger" role="alert"></p></form>`,
@@ -512,6 +520,7 @@ function dashboardBody(state, detail) {
     </div>
     ${performanceCharts(series, state)}
     ${analytics(state)}
+    ${dailyTable(state.daily)}
     ${detail || card('Letzte Abfragen', table(state.log.slice(0, 6)), '<a class="button" href="#log">Alle ansehen ' + icon('arrow') + '</a>')}`
 }
 function table(rows) {
@@ -522,10 +531,35 @@ function table(rows) {
         ? 'Keine passenden Abfragen.'
         : 'Noch keine Abfragen. Starte einen DNS-Test oder verbinde dein erstes Gerät.',
     )
-  return `<div class="scroll"><table><thead><tr><th>Domain</th><th>Client</th><th>Typ</th><th>Protokoll</th><th>Status</th><th>Dauer</th><th>Zeit</th></tr></thead><tbody>${rows.map((e) => `<tr><td>${esc(e.domain)}<small>${esc(e.source || e.status)}</small></td><td>${esc(e.client)}</td><td>${e.type}</td><td>${e.protocol}</td><td>${badge(e.status === 'NXDOMAIN' && e.kind !== 'blocked' ? 'NXDOMAIN' : kinds[e.kind], e.kind)}</td><td>${num(e.ms)} ms</td><td>${new Date(e.time).toLocaleTimeString('de-AT')}</td></tr>`).join('')}</tbody></table></div>`
+  return `<div class="scroll"><table><thead><tr><th>Domain</th><th>Client</th><th>Typ</th><th>Protokoll</th><th>Status</th><th>Dauer</th><th>Zeit</th></tr></thead><tbody>${rows.map((e) => `<tr><td>${esc(e.domain)}<small>${esc(e.source || e.status)}</small></td><td>${esc(e.client)}${e.publicName ? ' ' + publicMarker : ''}</td><td>${e.type}</td><td>${e.protocol}</td><td>${badge(e.status === 'NXDOMAIN' && e.kind !== 'blocked' ? 'NXDOMAIN' : kinds[e.kind], e.kind)}</td><td>${num(e.ms)} ms</td><td>${new Date(e.time).toLocaleTimeString('de-AT')}</td></tr>`).join('')}</tbody></table></div>`
 }
 const records = () =>
   table(state.log.filter((e) => (!filter || e.kind === filter) && e.domain.includes(query.toLowerCase())))
+function dailyTable(days) {
+  if (!days?.length) return ''
+  return card(
+    'Tagesübersicht',
+    `<div class="scroll days"><table><thead><tr><th>Datum (UTC)</th><th>Anfragen</th><th>Blockiert</th><th>Cache</th><th>Fehler</th><th>Ø Antwortzeit</th></tr></thead><tbody>${days.map((d) => `<tr><td>${new Date(d.time).toLocaleDateString('de-AT', { timeZone: 'UTC' })}</td><td>${num(d.total)}</td><td>${num(d.blocked)}</td><td>${num(d.cached)}</td><td>${num(d.errors)}</td><td>${d.total ? num(d.ms / d.total) + ' ms' : '–'}</td></tr>`).join('')}</tbody></table></div>`,
+    '<a class="button" href="#log">Aufbewahrung</a>',
+  )
+}
+const durations = {
+  retentionHours: 'Zähler und Upstreams',
+  clientHours: 'Clients und IP-Adressen',
+  domainHours: 'Domains',
+}
+function retention() {
+  const fields = Object.entries(durations)
+    .map(
+      ([key, title]) =>
+        `<label>${title}<input type="number" min="1" max="2160" required name="${key}" value="${state.config[key] ?? 24}"></label>`,
+    )
+    .join('')
+  return card(
+    'Aufbewahrung der Statistiken',
+    `<p>Jeweils 1 bis 2160 Stunden (90 Tage). 168 Stunden entsprechen einer Woche. Kürzere Fristen löschen ältere Daten beim Speichern. Im Cluster übernehmen die Replikate die Änderung beim Abgleich.</p><form id="retention" class="manage">${fields}${readonly() ? '' : confirmation() + '<button type="submit" class="primary">Speichern</button>'}</form>`,
+  )
+}
 function logs() {
   return (
     card(
@@ -539,9 +573,16 @@ function logs() {
     ) +
     card(
       'Protokollierung',
-      '<p>Beim Deaktivieren werden Protokoll und Ranglisten gelöscht. Anonyme Zähler bleiben bis zum Neustart erhalten.</p>',
+      '<p>Beim Deaktivieren werden Protokoll und gespeicherte Ranglisten gelöscht. Die letzten 250 Abfragen bleiben nur im Arbeitsspeicher und verfallen mit der kürzesten Frist.</p>',
       toggle('logging'),
-    )
+    ) +
+    retention() +
+    (state.config.logging
+      ? card(
+          'Ranglisten dieses Servers',
+          `<label>Tag (UTC)<input type="date" id="rankDay" max="${new Date().toISOString().slice(0, 10)}" min="${new Date(Date.now() - Math.max(...Object.keys(durations).map((k) => state.config[k] ?? 24)) * 3600000).toISOString().slice(0, 10)}"></label><div id="archiveRanks"></div>`,
+        )
+      : '')
   )
 }
 const readonly = () => state.cluster.role === 'replica'
@@ -1068,6 +1109,7 @@ function render() {
   const locked = readonly() && ['filters', 'log', 'upstreams'].includes(page)
   $('#content').innerHTML =
     `<div class="row heading"><h1>${pages[page]}</h1>${button('test', 'DNS testen', 'pulse', 'primary')}</div>
+  ${state.storageError ? '<p class="notice">Statistiken konnten nicht geladen oder gespeichert werden. Bitte das Datenvolume prüfen.</p>' : ''}
   ${locked ? '<p class="notice">Dieses Replikat übernimmt seine Einstellungen vom Hauptserver.</p>' : ''}
   ${{ dashboard, log: logs, filters, upstreams, clients, cache, cluster, failover, updates, passkeys }[page]()}`
   if (page === 'cache') void showCache()
@@ -1137,7 +1179,22 @@ document.addEventListener('submit', async (e) => {
   const submit = form.querySelector('button[type="submit"]') ?? form.querySelector('button')
   submit.disabled = true
   try {
-    if (form.id === 'protocolForm') {
+    if (form.id === 'retention') {
+      const hours = Object.fromEntries(Object.keys(durations).map((key) => [key, Number(data[key])]))
+      if (
+        Object.keys(hours).some((key) => hours[key] < state.config[key]) &&
+        !confirm('Ältere Statistiken werden dauerhaft gelöscht. Aufbewahrung verkürzen?')
+      )
+        return
+      await securedApi('settings', {
+        action: 'retention',
+        ...hours,
+        verifyWith: data.verifyWith,
+        password: data.password,
+      })
+      await load()
+      notify('Aufbewahrungsdauer gespeichert')
+    } else if (form.id === 'protocolForm') {
       const modes = Object.fromEntries(Object.keys(state.protocols.modes).map((k) => [k, data[k] || 'off']))
       if (
         modes.UDP === 'public' &&
@@ -1439,7 +1496,7 @@ document.addEventListener('click', async (e) => {
           !confirm(
             {
               remove: 'Blockliste entfernen?',
-              clearLog: 'Protokoll und Ranglisten leeren?',
+              clearLog: 'Protokoll und alle gespeicherten Ranglisten dieses Servers löschen?',
               revoke: 'Geräteschlüssel widerrufen?',
             }[action],
           )
@@ -1485,6 +1542,19 @@ document.addEventListener('change', (e) => {
     displayTimes()
   }
   if (e.target.name === 'auth' && $('#probeKey')) $('#probeKey').hidden = e.target.value === 'auto'
+  if (e.target.id === 'rankDay') {
+    const field = e.target,
+      day = field.valueAsNumber,
+      box = $('#archiveRanks')
+    box.replaceChildren()
+    if (!field.validity.valid || !Number.isFinite(day)) return
+    api('history?day=' + day)
+      .then((rows) => {
+        if (field.isConnected && field.valueAsNumber === day)
+          box.innerHTML = '<div class="leaders">' + leaderCards(rows, 'UTC') + '</div>'
+      })
+      .catch((e) => notify(e.message))
+  }
   if (e.target.id === 'scope') {
     scope = e.target.value
     e.target.disabled = true

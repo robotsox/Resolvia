@@ -614,6 +614,9 @@ dialog {
   text-overflow: ellipsis;
   overflow: hidden;
 }
+.rank .public-name {
+  flex-shrink: 0;
+}
 .rank small {
   background: var(--soft);
   text-align: center;
@@ -1301,4 +1304,10 @@ form#protocolForm.manage {
 }
 .cluster-removal button.primary:hover {
   background: #912018;
+}
+.days {
+  max-height: 320px;
+}
+#archiveRanks .leaders {
+  margin-top: 16px;
 }

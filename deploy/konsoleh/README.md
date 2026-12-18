@@ -1,4 +1,4 @@
-# Resolvia 0.4.2 auf einem Hetzner Managed Server
+# Resolvia 0.4.3 auf einem Hetzner Managed Server
 
 Dieses Paket startet das Adminportal und DNS-over-HTTPS (DoH) als Node.js-Webanwendung. HTTPS übernimmt Hetzner. Für dieses Beispiel bleibt der vServer unter `dns-01.tl-systems.eu` der Hauptserver. Der Managed Server bekommt die separate Adresse `dns-02.tl-systems.eu`. Für einen Einzelserver dieselben Schritte ohne Clusterbeitritt durchführen. Die Beispielnamen an die eigene Installation anpassen.
 
@@ -61,3 +61,8 @@ Unter **Cluster → Cluster verlassen** kann sich der Knoten mit dem bisherigen 
 Der konsoleH-Modus stellt HTTP für den vorgeschalteten Webserver bereit. Klassisches DNS auf TCP/UDP 53, DoT auf TCP 853 und DoQ auf UDP 853 auf dem vServer belassen. Eingehende Firewalländerungen für Managed Server erfordern laut [Hetzner](https://docs.hetzner.com/de/managed/administration-on-konsoleh/managed-firewall/) eine autorisierte Supportanfrage. Eine Portfreigabe alleine startet keinen Listener. Externes HTTP/3 hängt vom HTTPS-Frontend ab. Für die optionalen QUIC-Upstreams sind zusätzlich das native npm-Modul und passende ausgehende UDP-Freigaben nötig.
 
 Vor Updates `.env`, `data/` und `.resolvia-updates/` sichern, soweit vorhanden. Das signierte Webupdate unter **Updates** prüfen und bestätigen. Anschließend die Anwendung in konsoleH neu starten.
+
+
+## Statistikdaten ab 0.4.3
+
+Das Datenverzeichnis mit dem Unterordner `statistics` und dem darin enthaltenen Schlüssel sichern und beim Update beibehalten. Unter **Abfrageprotokoll → Aufbewahrung der Statistiken** auf dem Hauptserver die Fristen für Zähler und Upstreams, Clients und Domains getrennt einstellen. Standard sind 24 Stunden, möglich sind jeweils 1 bis 2160 Stunden. Kürzere Fristen entfernen ältere Daten. Beim ersten Umstieg von 0.4.2 gehen die bisherigen Statistikwerte im Arbeitsspeicher verloren. Ab 0.4.3 wird alle 30 Sekunden und beim regulären Stopp gespeichert.

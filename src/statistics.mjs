@@ -1,5 +1,15 @@
 const fields = ['total', 'blocked', 'cached', 'eligible', 'errors', 'ms']
 const maxRanks = 500
+// Separate user-chosen aliases from authenticated names even when the text matches.
+// Only public aliases add a third field to the existing [label, count] wire format.
+export function clientKey(name, publicName) {
+  return (publicName ? '1' : '0') + name
+}
+export function topRows(counts, limit, clients) {
+  const rows = [...counts].sort((a, b) => b[1] - a[1]).slice(0, limit)
+  if (!clients) return rows
+  return rows.map(([key, n]) => (key[0] === '1' ? [key.slice(1), n, true] : [key.slice(1), n]))
+}
 function check(value) {
   if (!value) throw Error('Ungültiger Statistikbericht')
 }
@@ -28,14 +38,20 @@ export function report(data, aggregate = false) {
   return {
     series: buckets(data.series, 96, 900000, fields),
     perMinute: buckets(data.perMinute, 60, 60000, ['total']),
+    daily: list(data.daily ?? [], 91, (day) => {
+      check(day.time % 86400000 === 0)
+      return Object.fromEntries(['time', ...fields].map((k) => [k, number(day[k])]))
+    }),
     shared: number(data.shared),
     cacheSize: number(data.cacheSize),
     cacheLimit: number(data.cacheLimit),
     truncated: !!data.truncated,
-    leaders: list(data.leaders, 3, (rows) =>
+    leaders: list(data.leaders, 3, (rows, i) =>
       list(rows, aggregate ? 5 : maxRanks, (pair) => {
         check(Array.isArray(pair) && typeof pair[0] === 'string' && pair[0].length <= 256)
-        return [pair[0], number(pair[1])]
+        const row = [pair[0], number(pair[1])]
+        if (i === 0 && pair[2] === true) row.push(true)
+        return row
       }),
     ),
     upstreamTimings: list(data.upstreamTimings, aggregate ? 404 : 4, (m) => {
@@ -63,6 +79,7 @@ function combine(rows, template) {
     upstreamTimings: [],
     truncated: false,
   }
+  const days = new Map()
   const counts = [new Map(), new Map(), new Map()]
   for (const [key, step, keys] of [
     ['series', 900000, fields],
@@ -80,11 +97,20 @@ function combine(rows, template) {
     for (const k of ['shared', 'cacheSize', 'cacheLimit']) result[k] += data[k]
     result.upstreamTimings.push(...data.upstreamTimings.map((m) => ({ ...m, node })))
     result.truncated ||= data.truncated
+    for (const day of data.daily) {
+      if (!days.has(day.time)) days.set(day.time, { time: day.time })
+      const row = days.get(day.time)
+      for (const key of fields) row[key] = (row[key] ?? 0) + day[key]
+    }
     data.leaders.forEach((group, i) => {
-      for (const [label, n] of group) counts[i].set(label, (counts[i].get(label) || 0) + n)
+      for (const [label, n, publicName] of group) {
+        const key = i === 0 ? clientKey(label, publicName) : label
+        counts[i].set(key, (counts[i].get(key) || 0) + n)
+      }
     })
   }
-  result.leaders = counts.map((m) => [...m].sort((a, b) => b[1] - a[1]).slice(0, 5))
+  result.daily = [...days.values()].sort((a, b) => b.time - a.time).slice(0, 91)
+  result.leaders = counts.map((m, i) => topRows(m, 5, i === 0))
   return result
 }
 export function statistics(cluster, dns, config, now = Date.now) {

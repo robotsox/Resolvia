@@ -21,6 +21,18 @@ for (const [file, type] of Object.entries({
 const hash = (s) => createHash('sha256').update(s).digest()
 const equal = (a, b) => typeof a === 'string' && timingSafeEqual(hash(a), hash(b))
 const bad = (code, message) => Object.assign(Error(message), { code })
+function publicDeviceName(suffix) {
+  if (!suffix || suffix.length > 576) return
+  try {
+    const name = decodeURIComponent(suffix).normalize('NFC').trim()
+    // Keep stale master keys, device signatures and probes out of logs and cluster reports.
+    if (!name || name.length > 64 || /[\p{C}\p{Zl}\p{Zp}]|[\w-]{32,}|(?:^|\/)probe\./iu.test(name)) return
+    return name
+  } catch {
+    // A malformed escape should not interrupt an otherwise valid public DNS query.
+    return
+  }
+}
 async function read(req, limit) {
   const chunks = []
   let length = 0
@@ -140,9 +152,8 @@ export function web({
         const basePath = path === '/dns-query'
         const key = basePath ? req.headers.authorization?.match(/^Bearer (.+)$/i)?.[1] : path.slice(11)
         const signedProbe = key?.startsWith('probe.') && (basePath || mode !== 'public')
-        // Only a verified key can label a device. Arbitrary URL suffixes share the
-        // anonymous address and rate budget, and never become client names.
         let client
+        let publicName = false
         if (!signedProbe && key) {
           if (cluster.managedReplica) client = cluster.authenticateDoh(key)
           else if (equal(key, token)) client = 'Standardzugang'
@@ -157,7 +168,9 @@ export function web({
           if (mode !== 'public' || req.headers.authorization !== undefined) return error(403, 'Kein Zugriff')
           const peer = req.socket?.remoteAddress || 'Proxy'
           if (!protocols.admit(peer)) return error(429, 'Zu viele Anfragen')
-          client = 'Öffentlich · ' + peer
+          const label = publicDeviceName(key)
+          publicName = !!label
+          client = label || 'Öffentlich · ' + peer
         } else if (!canQuery()) return error(429, 'Zu viele Anfragen')
         let packet
         if (req.method === 'POST') {
@@ -190,7 +203,7 @@ export function web({
         const latest = protocols?.mode(protocol) ?? 'private'
         if (latest === 'off' || (anonymous && latest !== 'public') || membership !== cluster.identity)
           return error(403, 'Kein Zugriff')
-        const { data } = await dns.answer(packet, protocol, client)
+        const { data } = await dns.answer(packet, protocol, client, publicName)
         return send(200, data, media)
       }
       if (!path.startsWith('/api/')) return error(404, 'Unbekannte Adresse')
@@ -286,6 +299,12 @@ export function web({
         } catch {
           return error(400, 'Passkey konnte nicht gespeichert werden. Adresse und Speicher prüfen.')
         }
+      }
+      if (path === '/api/history' && req.method === 'GET') {
+        const membership = cluster.identity
+        const rows = await dns.dayRanks(Number(url.searchParams.get('day')))
+        if (!authenticated() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
+        return send(200, rows)
       }
       if (path === '/api/state' && req.method === 'GET')
         return send(200, {
@@ -395,8 +414,10 @@ export function web({
         else if (data.action === 'clearCache') dns.clearCache()
         else {
           if (cluster.sync || cluster.joining) return error(403, 'Einstellungen am Hauptserver ändern')
+          if (data.action === 'retention') await confirmAction(data)
           await settings.update(data)
-          if (data.action === 'cacheLimit') dns.reconcile()
+          if (data.action === 'retention') dns.checkpoint()
+          else if (data.action === 'cacheLimit') dns.reconcile()
           else dns.clearCache()
           if (!settings.value.logging) dns.clearLog()
         }
