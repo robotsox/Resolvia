@@ -22,7 +22,10 @@ if (cluster.sync) {
   else void poll()
   setInterval(poll, 30000).unref()
 }
+const dohOrigin = env.DOH_ORIGIN ? new URL(env.DOH_ORIGIN).origin : origin
+if (env.DOH_ORIGIN && !dohOrigin.startsWith('https://')) throw Error('DOH_ORIGIN benötigt HTTPS')
 const services = {
+  dohOrigin,
   hosted,
   h3,
   doq: env.DOQ_PORT || null,

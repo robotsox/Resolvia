@@ -70,9 +70,14 @@ async function destination(url, allowPrivate) {
   return result
 }
 
-export async function httpsData(url, { body, limit, timeout, allowPrivate = false, token, ca }) {
+export async function httpsData(
+  url,
+  { body, limit, timeout, allowPrivate = false, token, ca, pinnedAddress },
+) {
   const signal = AbortSignal.timeout(timeout)
-  const target = await destination(url, allowPrivate)
+  const target = pinnedAddress
+    ? { address: pinnedAddress, family: isIP(pinnedAddress) }
+    : await destination(url, allowPrivate)
   return new Promise((resolve, reject) => {
     const headers = body ? { 'content-type': media, accept: media } : { 'user-agent': 'Resolvia/0.1' }
     if (token) headers.authorization = 'Bearer ' + token
@@ -85,7 +90,7 @@ export async function httpsData(url, { body, limit, timeout, allowPrivate = fals
         ca,
         autoSelectFamily: false,
         lookup: (_host, _options, done) => done(null, target.address, target.family),
-        agent: allowPrivate ? false : undefined,
+        agent: allowPrivate || pinnedAddress ? false : undefined,
       },
       (res) => {
         res.on('error', reject)

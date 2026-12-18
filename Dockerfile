@@ -5,7 +5,7 @@ ENV NODE_ENV=production HOST_IP=0.0.0.0 PORT=3000 DATA_DIR=/app/data PUBLIC_ORIG
 RUN mkdir /app/data && chown node:node /app/data
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts --omit=dev && node -e "require('@currentspace/http3')"
-COPY server.mjs gateway.mjs edge.mjs ./
+COPY server.mjs gateway.mjs edge.mjs failover.mjs ./
 COPY src/ src/
 COPY public/ public/
 USER node

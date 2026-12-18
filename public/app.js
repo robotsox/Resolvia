@@ -280,7 +280,7 @@ function clients() {
     card(
       'DNS over HTTPS',
       `<p>${secure ? 'Kopiere die persönliche Adresse in die DoH-Einstellungen deines Geräts. Halte den darin enthaltenen Zugangsschlüssel geheim.' : 'Lokal läuft HTTP. Aktiviere HTTPS vor der Nutzung auf anderen Geräten.'}</p>
-    <div class="toolbar"><input id="endpoint" aria-label="DoH-Adresse" readonly value="${esc(location.origin)}/dns-query/••••••••">${button('show', 'Anzeigen')}${button('copy', 'Kopieren', 'copy')}</div><p>Für Clients mit Unterstützung für HTTP-Header steht /dns-query mit einem Bearer-Token zur Verfügung.</p>`,
+    <div class="toolbar"><input id="endpoint" aria-label="DoH-Adresse" readonly value="${esc(state.services.dohOrigin ?? location.origin)}/dns-query/••••••••">${button('show', 'Anzeigen')}${button('copy', 'Kopieren', 'copy')}</div><p>Für Clients mit Unterstützung für HTTP-Header steht /dns-query mit einem Bearer-Token zur Verfügung.</p>`,
       badge(h3 ? 'HTTP/3' : secure ? 'HTTPS' : 'Lokal', secure ? 'forward' : ''),
     ) +
     card(

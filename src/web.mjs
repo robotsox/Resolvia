@@ -155,7 +155,9 @@ export function web({ settings, dns, origin, password, token, services, cluster 
       } else if (path === '/api/endpoint') {
         const { id } = await json()
         if (id && !settings.value.devices.some((d) => d.id === id)) return error(404, 'Gerät fehlt')
-        return send(200, { url: origin + '/dns-query/' + (id ? deviceKey(id) : token) })
+        return send(200, {
+          url: (services.dohOrigin ?? origin) + '/dns-query/' + (id ? deviceKey(id) : token),
+        })
       } else if (path === '/api/test') {
         const { name, type } = await json()
         const { event, addresses } = await dns.answer(makeQuery(name, type === 'AAAA' ? 28 : 1), 'Test')

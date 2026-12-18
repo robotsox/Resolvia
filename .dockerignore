@@ -3,6 +3,7 @@
 !package.json
 !package-lock.json
 !edge.mjs
+!failover.mjs
 !server.mjs
 !gateway.mjs
 !public/

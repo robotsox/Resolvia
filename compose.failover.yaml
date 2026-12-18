@@ -1,0 +1,11 @@
+services:
+  failover:
+    build: .
+    command: ["node", "failover.mjs"]
+    env_file: failover.env
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true

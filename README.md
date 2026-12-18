@@ -76,7 +76,20 @@ docker compose -f compose.yaml -f compose.tls.yaml up -d --build
 
 Die TLS-Variante veröffentlicht 53, 853 und 443 auf TCP und UDP. Die Cluster-Variante unten veröffentlicht ausschließlich TCP und UDP 443. Auf dem Webspace selbst ist kein Docker erforderlich.
 
-## Cluster mit einer gemeinsamen Domain
+## Cluster mit DNS-Failover in der Hetzner Console
+
+Die gemeinsame Domain zeigt direkt auf die IPv4- und IPv6-Adressen aller erreichbaren Knoten. Ein separater Beobachter prüft jede konfigurierte IP auch dann, wenn sie nicht mehr im DNS steht. Ein zentraler HTTP-Verteiler ist dafür nicht nötig.
+
+1. Jeden Knoten mit eigenem Namen und eigener Verwaltungsadresse betreiben. Der Hauptserver erhält zum Beispiel `NODE_NAME=dns-1` und `PUBLIC_ORIGIN=https://dns-1.tl-systems.eu`. Auf dem zweiten Server `NODE_NAME=dns-2`, `PUBLIC_ORIGIN=https://dns-2.tl-systems.eu` und `CLUSTER_PRIMARY=https://dns-1.tl-systems.eu` setzen. Die individuellen Hostnamen bleiben fest. Beide Server bekommen denselben zufälligen CLUSTER_TOKEN, denselben DOH_TOKEN und `DOH_ORIGIN=https://dns.tl-systems.eu`. Admin-Passwörter separat wählen. Verwaltung und Synchronisierung verwenden die festen Namen. Geräte erhalten die gemeinsame Adresse.
+2. Jeder Server muss die gemeinsame Domain und seinen eigenen Hostnamen per HTTPS bedienen. Passende Zertifikate auf allen Knoten einrichten. Die A- und AAAA-Einträge der gemeinsamen Domain in der Hetzner Console prüfen, etwa 60 Sekunden TTL wählen und die bisherige TTL vor einem Umschalttest abwarten. Keinen CNAME unter dem gemeinsamen Namen verwenden. Bestehende TTLs bleiben unverändert.
+3. Auf einem unabhängigen Host mit Internetzugang, bei IPv6 auch nativer IPv6-Erreichbarkeit, genau einen Beobachter starten. `failover.env.example` nach `failover.env` kopieren. HETZNER_ZONE, FAILOVER_DOMAIN und die vollständige Liste FAILOVER_IPS eintragen. Der Beobachter benötigt nur einen DoH-Geräteschlüssel aus der Geräte-URL (Teil nach /dns-query/) und den HCLOUD_TOKEN des Hetzner-Projekts mit der Zone. Diesen Token nur auf dem Beobachter speichern. Für die Vorschau genügt Lesezugriff, für Änderungen ist Schreibzugriff nötig.
+4. Zum Test `docker compose -f compose.failover.yaml up --build` oder `node --env-file=failover.env failover.mjs` starten. Bei korrekter Vorschau `FAILOVER_APPLY=1` setzen und mit `docker compose -f compose.failover.yaml up -d --build` oder als dauerhaften Node-Prozess neu starten.
+
+Die Standardprüfung sendet alle 20 Sekunden nach Ende der letzten Runde eine DoH-Abfrage für example.org direkt an jede IP mit dem TLS-Namen der gemeinsamen Domain. Wähle mit FAILOVER_PROBE_NAME eine erlaubte, unabhängig auflösbare Domain mit A-Antwort. Die Abfrage umgeht den lokalen Resolvia-Cache. Nach drei Fehlern entfernt der Dienst die betroffene IP über die [Hetzner Cloud API](https://docs.hetzner.cloud/reference/cloud). Zwei Erfolge nehmen sie wieder auf. Der Dienst bestätigt zuerst hinzugefügte Ziele, bevor er andere entfernt. Er verwaltet nur Adressen in FAILOVER_IPS. Beim dauerhaften Ausscheiden eines Knotens dessen Adresse auch manuell aus der DNS-Zone entfernen. FAILOVER_TTL gilt für neu angelegte Einträge.
+
+Bei gleichzeitigem Ausfall aller Prüfungen bleiben die DNS-Einträge erhalten. Ein Ausfall des Beobachters stoppt Änderungen, der DNS-Dienst läuft weiter. Die Erkennung erfolgt über DoH. Ein isolierter Defekt anderer Protokolle löst keine Entfernung aus. DNS-Caches und bereits offene Verbindungen können die Umschaltung verzögern. Das Verfahren wählt keinen neuen Hauptserver für Konfigurationsänderungen.
+
+## Alternative mit HTTP-Verteiler
 
 Beispiel für zwei Knoten und einen vorgeschalteten Verteiler. Alle Namen sind Beispiele. Für jede Adresse müssen DNS-Einträge und gültige TLS-Zertifikate bestehen. Die beiden Knotennamen müssen direkt zum jeweiligen Server führen, damit keine Schleife entsteht.
 

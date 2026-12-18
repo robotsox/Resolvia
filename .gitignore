@@ -2,6 +2,7 @@
 .env.*
 !.env.example
 data/
+failover.env
 node_modules/
 *.key
 *.pem

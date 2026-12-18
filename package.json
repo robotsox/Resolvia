@@ -9,6 +9,7 @@
   "scripts": {
     "setup": "node scripts/setup.mjs",
     "start": "node server.mjs",
+    "failover": "node failover.mjs",
     "edge": "node edge.mjs",
     "gateway": "node gateway.mjs",
     "test": "node --test test/*.test.mjs"
