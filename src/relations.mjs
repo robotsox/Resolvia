@@ -3,7 +3,12 @@ import { randomUUID } from 'node:crypto'
 function check(ok) {
   if (!ok) throw Error('Ungültige Verknüpfungsabfrage.')
 }
-export function relationFilter({ field, name, alias = false, range = 'dashboard' }) {
+export function outcomeOf(event) {
+  if (event.kind === 'blocked') return 'blocked'
+  if (event.status === 'NOERROR' && ['forward', 'cached', 'rewritten'].includes(event.kind)) return 'allowed'
+}
+export function relationFilter({ field, name, alias = false, range = 'dashboard', outcome }) {
+  check(outcome === undefined || ['allowed', 'blocked'].includes(outcome))
   check(
     ['client', 'domain'].includes(field) &&
       typeof name === 'string' &&
@@ -16,7 +21,7 @@ export function relationFilter({ field, name, alias = false, range = 'dashboard'
     ['dashboard', 'log'].includes(range) ||
       (Number.isSafeInteger(range) && range > 0 && range % 86400000 === 0),
   )
-  return { field, name, alias, range }
+  return { field, name, alias, range, ...(outcome && { outcome }) }
 }
 const limit = 500
 const fields = ['total', 'blocked', 'cached', 'errors', 'elapsed', 'last']
@@ -35,6 +40,7 @@ export function relationRows() {
     return entries.get(key)
   }
   function record(event, filter) {
+    if (filter.outcome && outcomeOf(event) !== filter.outcome) return
     const client = filter.field === 'client'
     if (event[filter.field] !== filter.name || (client && !!event.publicName !== filter.alias)) return
     const row = group(client ? event.domain : event.client, !client && !!event.publicName)

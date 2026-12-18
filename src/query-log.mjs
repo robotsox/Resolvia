@@ -1,3 +1,4 @@
+import { clientNames } from './client-names.mjs'
 import { relationFilter, relationRows } from './relations.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { randomBytes, createCipheriv, createDecipheriv } from 'node:crypto'
@@ -9,6 +10,7 @@ import { setImmediate } from 'node:timers/promises'
 // The database index contains only sequence numbers and times. Compress and
 // encrypt small batches instead of doing a disk transaction per DNS reply.
 export function queryLog(settings, dir, clock = Date.now) {
+  const { find } = clientNames(settings)
   const recent = [],
     pending = []
   let db,
@@ -220,6 +222,7 @@ export function queryLog(settings, dir, clock = Date.now) {
       (!term ||
         event.domain.toLowerCase().includes(term) ||
         event.client.toLowerCase().includes(term) ||
+        find(event.client, event.publicName)?.toLowerCase().includes(term) ||
         event.rewrite?.name?.includes(term) ||
         event.rewrite?.target?.includes(term) ||
         event.rewrite?.addresses?.some((address) => address.toLowerCase().includes(term)) ||

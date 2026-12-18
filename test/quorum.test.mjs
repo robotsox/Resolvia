@@ -293,6 +293,7 @@ test('Drei Mitglieder, echter verschlüsselter Abgleich, Hetzner-Testanbieter un
   await b.c.change('settings', {
     action: 'rewrite',
     name: 'nas.home.arpa',
+    networks: ['10.42.42.0/24'],
     type: 'A',
     value: '10.42.42.53',
     ttl: 300,
@@ -304,10 +305,11 @@ test('Drei Mitglieder, echter verschlüsselter Abgleich, Hetzner-Testanbieter un
   await b.c.tick()
   assert(!rejoined.c.leader)
   assert.equal(rejoined.config.value.cacheLimit, 512)
-  assert.equal(rejoined.config.rewrite('nas.home.arpa')[0].value, '10.42.42.53')
+  assert.equal(rejoined.config.rewrite('nas.home.arpa', '10.42.42.2')[0].value, '10.42.42.53')
   await c.service.close()
   const reboot = await create('c')
   assert.equal(reboot.config.value.cacheLimit, 512)
-  assert.equal(reboot.config.rewrite('nas.home.arpa')[0].ttl, 300)
+  assert.equal(reboot.config.rewrite('nas.home.arpa', '10.42.42.2')[0].ttl, 300)
+  assert.equal(reboot.config.rewrite('nas.home.arpa', '203.0.113.1'), undefined)
   assert.equal(reboot.service.state().mode, 'active')
 })

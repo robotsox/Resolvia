@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { randomBytes, createHash, createHmac, timingSafeEqual } from 'node:crypto'
+import { clientNames } from './client-names.mjs'
+import { dohClient, validAddress } from './client-networks.mjs'
 import { media } from './upstream.mjs'
 import { probeSignature } from './failover.mjs'
 import { makeQuery } from './wire.mjs'
@@ -55,6 +57,7 @@ function limiter(max, ms) {
 }
 
 export function web({
+  clientIPMode,
   settings,
   protocols,
   passkeys,
@@ -73,6 +76,8 @@ export function web({
     throw Error(
       'ADMIN_PASSWORD (min. 16 Zeichen) und DOH_TOKEN (32–128 URL-sichere Zeichen) setzen oder npm run setup ausführen.',
     )
+  const sourceIP = dohClient(clientIPMode)
+  const { decorate } = clientNames(settings)
   const version = updates?.state()?.version
   const files = new Map(assets)
   if (version && /^\d+\.\d+\.\d+$/.test(version)) {
@@ -209,6 +214,7 @@ export function web({
         const basePath = path === '/dns-query'
         const key = basePath ? req.headers.authorization?.match(/^Bearer (.+)$/i)?.[1] : path.slice(11)
         const signedProbe = key?.startsWith('probe.') && (basePath || mode !== 'public')
+        const clientIP = sourceIP(req)
         let client
         let publicName = false
         if (!signedProbe && key) {
@@ -227,7 +233,7 @@ export function web({
           if (!protocols.admit(peer)) return error(429, 'Zu viele Anfragen')
           const label = publicDeviceName(key)
           publicName = !!label
-          client = label || 'Öffentlich · ' + peer
+          client = label || 'Öffentlich · ' + (clientIP || peer)
         } else if (!canQuery()) return error(429, 'Zu viele Anfragen')
         let packet
         if (req.method === 'POST') {
@@ -260,7 +266,7 @@ export function web({
         const latest = protocols?.mode(protocol) ?? 'private'
         if (latest === 'off' || (anonymous && latest !== 'public') || membership !== cluster.identity)
           return error(403, 'Kein Zugriff')
-        const { data } = await dns.answer(packet, protocol, client, publicName)
+        const { data } = await dns.answer(packet, protocol, client, publicName, clientIP)
         return send(200, data, media)
       }
       if (!path.startsWith('/api/')) return error(404, 'Unbekannte Adresse')
@@ -308,7 +314,11 @@ export function web({
         if (!(input.action === 'begin' ? canChallenge() : canLogin()))
           return error(429, 'Zu viele Versuche. Bitte eine Minute warten.')
         try {
-          if (input.action === 'begin') return send(200, await passkeys.begin(incomingOrigin))
+          if (input.action === 'begin') {
+            if (input.automatic && !passkeys.state().keys.some((k) => k.origin === incomingOrigin))
+              return send(200, { available: false })
+            return send(200, await passkeys.begin(incomingOrigin))
+          }
           if (input.action === 'finish') return login(await passkeys.finish(incomingOrigin, input))
         } catch {}
         return error(401, 'Passkey-Anmeldung fehlgeschlagen. Bitte erneut versuchen oder Passwort verwenden.')
@@ -363,19 +373,19 @@ export function web({
         if (!authenticated() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
         const result = await (stats ? stats.lookup(input) : dns.relations(input))
         if (!authenticated() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
-        return send(200, result)
+        return send(200, decorate(result, input.field === 'domain'))
       }
       if (path === '/api/queries' && post) {
         const membership = cluster.identity
         const rows = await dns.queryPage(await json())
         if (!authenticated() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
-        return send(200, rows)
+        return send(200, decorate(rows))
       }
       if (path === '/api/history' && req.method === 'GET') {
         const membership = cluster.identity
         const rows = await dns.dayRanks(Number(url.searchParams.get('day')))
         if (!authenticated() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
-        return send(200, rows)
+        return send(200, url.searchParams.has('names') ? decorate({ leaders: rows }) : rows)
       }
       if (path === '/api/rankings' && req.method === 'GET') {
         const membership = cluster.identity
@@ -384,32 +394,41 @@ export function web({
         if (!authenticated() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
         const data = scope ? view?.data : dns.snapshot(501, 0, true)
         if (!data) return error(503, 'Kein aktueller Bericht verfügbar.')
-        return send(200, {
-          leaders: data.leaders.map((rows) => rows.slice(0, 500)),
-          details: data.details?.map((rows) => rows.slice(0, 500)),
-          missing: view?.missing,
-          truncated: data.truncated || data.leaders.some((rows) => rows.length > 500),
-        })
+        return send(
+          200,
+          decorate({
+            domainRanks: data.domainRanks.map((rows) => rows.slice(0, 500)),
+            leaders: data.leaders.map((rows) => rows.slice(0, 500)),
+            details: data.details?.map((rows) => rows.slice(0, 500)),
+            missing: view?.missing,
+            truncated:
+              data.truncated || [...data.leaders, ...data.domainRanks].some((rows) => rows.length > 500),
+          }),
+        )
       }
       if (path === '/api/state' && req.method === 'GET')
-        return send(200, {
-          dashboard: await stats?.view(url.searchParams.get('view')),
-          hosts: stats?.hosts(),
-          cluster: cluster.state(),
-          passkeys: passkeys?.state(),
-          protocols: cluster.leader
-            ? { ...protocols.state(), modes: protocols.state().inherited, inherited: null }
-            : (protocols?.state() ?? null),
-          failover:
-            !cluster.ha && cluster.sync ? (settings.shared?.failover ?? null) : (failover?.state() ?? null),
-          updates: updates?.state() ?? null,
-          config: settings.value,
-          count: settings.count,
-          listLimits: settings.listLimits,
-          services,
-          uptime: Math.floor(process.uptime()),
-          ...dns.snapshot(5, 6),
-        })
+        return send(
+          200,
+          decorate({
+            dashboard:
+              cluster.state().role === 'single' ? undefined : await stats?.view(url.searchParams.get('view')),
+            hosts: stats?.hosts(),
+            cluster: cluster.state(),
+            passkeys: passkeys?.state(),
+            protocols: cluster.leader
+              ? { ...protocols.state(), modes: protocols.state().inherited, inherited: null }
+              : (protocols?.state() ?? null),
+            failover:
+              !cluster.ha && cluster.sync ? (settings.shared?.failover ?? null) : (failover?.state() ?? null),
+            updates: updates?.state() ?? null,
+            config: settings.value,
+            count: settings.count,
+            listLimits: settings.listLimits,
+            services,
+            uptime: Math.floor(process.uptime()),
+            ...dns.snapshot(5, 6),
+          }),
+        )
       if (!post) return error(405, 'POST verwenden')
       if (path === '/api/cluster' || path === '/api/updates') {
         const update = path === '/api/updates'
@@ -507,9 +526,21 @@ export function web({
             (id ? deviceKey(id) : (cluster.deviceToken ?? token)),
         })
       } else if (path === '/api/test') {
-        const { name, type } = await json()
-        const query = makeQuery(name, type === 'AAAA' ? 28 : type === 'CNAME' ? 5 : 1)
-        const { event, addresses } = await dns.answer(query, 'Test')
+        const { name, type, clientIP } = await json()
+        if (clientIP && !validAddress(clientIP)) return error(400, 'Ungültige Client-IP.')
+        const question = makeQuery(
+          name,
+          type === 'AAAA' ? 28 : type === 'CNAME' ? 5 : type === 'PTR' ? 12 : 1,
+        )
+        const query = Buffer.concat([question, Buffer.from('00002904d0000000000000', 'hex')])
+        query.writeUInt16BE(1, 10)
+        const { event, addresses } = await dns.answer(
+          query,
+          'Test',
+          'Admin-Test',
+          false,
+          clientIP || '127.0.0.1',
+        )
         return send(200, { event, addresses, query: query.toString('base64url') })
       } else if (path === '/api/settings') {
         const data = await json()
@@ -518,13 +549,14 @@ export function web({
         else if (data.action === 'clearCache') dns.clearCache()
         else {
           if (cluster.sync || cluster.joining) return error(403, 'Einstellungen am Hauptserver ändern')
-          if (['retention', 'rewrite', 'removeRewrite'].includes(data.action)) await confirmAction(data)
+          if (['retention', 'rewrite', 'removeRewrite', 'clientLabels'].includes(data.action))
+            await confirmAction(data)
           if (cluster.sync || cluster.joining) return error(403, 'Einstellungen am Master ändern')
           if (cluster.ha) await cluster.change('settings', data)
           else await settings.update(data)
           if (data.action === 'retention') dns.checkpoint(false)
           else if (data.action === 'cacheLimit') dns.reconcile()
-          else if (data.action !== 'listInterval') dns.clearCache()
+          else if (!['listInterval', 'clientLabels'].includes(data.action)) dns.clearCache()
           if (!settings.value.logging) dns.clearLog()
         }
       } else return error(404, 'Unbekannte Adresse')

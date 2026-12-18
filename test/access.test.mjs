@@ -299,6 +299,10 @@ test('Cluster zählt pro Host einmal, entfernt Pfade und schließt alte Berichte
   main.receive('two', data)
   const total = await main.view('*')
   assert.equal(total.data.cacheLimit, 4096)
+  assert.deepEqual(total.data.domainRanks[0], [])
+  assert.deepEqual(total.data.domainRanks[1][0].slice(0, 2), ['block.test', 2])
+  assert.equal((await main.view('two')).data.domainRanks[1][0][1], 1)
+  assert.throws(() => main.receive('two', { ...data, domainRanks: [[]] }))
   assert.equal(
     total.data.series.reduce((a, b) => a + b.total, 0),
     2,
@@ -346,4 +350,66 @@ test('Cluster zählt pro Host einmal, entfernt Pfade und schließt alte Berichte
   time += 90001
   assert.deepEqual((await main.view('*')).missing, ['two'])
   assert.equal((await main.view('two')).data, null)
+})
+
+test('Öffentliches DoH verwendet die bestätigte Quell-IP, nie Gerätenamen, Token oder gefälschte Header', async (t) => {
+  const cfg = settings(null)
+  await cfg.update({
+    action: 'rewrite',
+    name: '*.lab.test',
+    value: '192.0.2.1',
+    type: 'A',
+    ttl: 300,
+    enabled: true,
+    networks: 'all',
+  })
+  await cfg.update({
+    action: 'rewrite',
+    name: 'host.lab.test',
+    value: '10.0.0.5',
+    type: 'A',
+    ttl: 300,
+    enabled: true,
+    networks: ['10.42.42.0/24'],
+  })
+  const dns = resolver(cfg)
+  const token = 'z'.repeat(43)
+  const server = createServer(
+    web({
+      settings: cfg,
+      dns,
+      origin,
+      password,
+      token,
+      clientIPMode: '127.0.0.1',
+      cluster: {},
+      protocols: { mode: () => 'public', admit: () => true },
+    }),
+  )
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  const addr = 'http://127.0.0.1:' + server.address().port + '/dns-query/'
+  const packet = makeQuery('host.lab.test')
+  for (const [suffix, ip, expected] of [
+    ['10.42.42.42', undefined, '192.0.2.1'],
+    [token, '10.42.42.42, 203.0.113.1', '192.0.2.1'],
+    ['iphone', '10.42.42.42', '10.0.0.5'],
+    [token, '10.42.42.7', '10.0.0.5'],
+    ['', '203.0.113.3', '192.0.2.1'],
+  ]) {
+    const res = await fetch(addr + suffix, {
+      method: 'POST',
+      headers: { 'content-type': media, ...(ip && { 'x-forwarded-for': ip }) },
+      body: packet,
+    })
+    assert.equal(res.status, 200)
+    assert.equal(
+      Buffer.from(await res.arrayBuffer())
+        .subarray(-4)
+        .join('.'),
+      expected,
+    )
+    assert.equal(res.headers.get('cache-control'), 'no-store')
+  }
 })

@@ -5,6 +5,8 @@ const esc = (value) =>
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
   )
 const paths = {
+  edit: 'M15 5l4 4 M4 20l5-1L21 7a2.8 2.8 0 0 0-4-4L5 15z',
+  globe: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M2 12h20 M12 2c-6 6-6 14 0 20 6-6 6-14 0-20',
   dashboard: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
   log: 'M5 3h14v18H5z M9 8h6 M9 12h6 M9 16h4',
   rewrites: 'M4 6h16M16 2l4 4-4 4M20 18H4M8 14l-4 4 4 4',
@@ -78,7 +80,7 @@ const empty = (text) => `<div class="empty">${text}</div>`
 let state,
   page,
   period = 96,
-  scope = '',
+  scope = '*',
   filter = '',
   query = '',
   timer,
@@ -95,34 +97,37 @@ function theme(value) {
   localStorage.theme = value
 }
 theme(localStorage.theme || 'light')
-let pendingKey, renewKey
-function stopAutofill() {
-  clearTimeout(renewKey)
+let pendingKey,
+  promptOnShow = false
+function stopLoginKey() {
+  promptOnShow = false
   pendingKey?.abort()
   pendingKey = null
 }
 async function offerPasskeys() {
-  if (!passkeySupported() || pendingKey || document.hidden || $('#login').hidden) return
+  if (!promptOnShow || !passkeySupported() || pendingKey || document.hidden || $('#login').hidden) return
+  promptOnShow = false
   const request = new AbortController()
   pendingKey = request
   try {
-    if (!(await PublicKeyCredential.isConditionalMediationAvailable?.()) || request.signal.aborted) return
-    await usePasskey(null, request.signal)
+    if (!(await usePasskey(null, request.signal))) return
     if (request.signal.aborted) return
     $('#auth').reset()
     await load()
   } catch {
-    // Dismissal or unsupported autofill leaves the normal login form usable.
+    // Dismissal or unavailable passkey leaves the normal login form usable.
   } finally {
-    if (pendingKey === request) stopAutofill()
+    if (pendingKey === request) stopLoginKey()
   }
 }
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) void offerPasskeys()
 })
-function login() {
+function login(automatic = true) {
+  if (!$('#login').hidden) return
+  promptOnShow = automatic
   hideTip()
-  scope = ''
+  scope = '*'
   query = filter = ''
   logSeq++
   clearTimeout(searchDelay)
@@ -283,27 +288,40 @@ function chart(points) {
 }
 const publicMarker =
   '<span class="badge cached public-name" title="Frei gewählter Name aus der öffentlichen DoH-Adresse">Öffentlich</span>'
-const groups = ['Top Clients', 'Top Upstreams', 'Top-Domains']
+const groups = [
+  'Top Clients',
+  'Top Upstreams',
+  'Top-Domains',
+  'Top zugelassene Domains',
+  'Top blockierte Domains',
+]
+const outcomes = { 3: 'allowed', 4: 'blocked' }
 const groupHours = (i) =>
-  Math.min(24, state.config[['clientHours', 'retentionHours', 'domainHours'][i]] ?? 24)
+  Math.min(24, state.config[['clientHours', 'retentionHours', 'domainHours'][Math.min(i, 2)]] ?? 24)
 const inspectButton = (id, label = 'Details') => button('inspect', label + icon('arrow'), '', 'inspect', id)
-function relationAttrs(field, name, alias = false, range = 'dashboard') {
-  return `data-relation="${field}" data-name="${esc(name)}" data-alias="${!!alias}" data-range="${range}"`
+function relationAttrs(field, name, alias = false, range = 'dashboard', outcome = '') {
+  return `data-outcome="${outcome}" data-relation="${field}" data-name="${esc(name)}" data-alias="${!!alias}" data-range="${range}"`
 }
-function relationLink(field, name, alias, range) {
-  return `<button type="button" class="relation-link" ${relationAttrs(field, name, alias, range)}><bdi>${esc(name)}</bdi></button>`
+function clientLabel(name, alias) {
+  const host = !alias && Object.hasOwn(state?.clientNames ?? {}, name) && state.clientNames[name]
+  return host ? esc(host) + '<span class="client-address">' + esc(name) + '</span>' : esc(name)
 }
-function leaderCards(leaders, day) {
-  return leaders
-    .map((rows, i) =>
-      card(
+function relationLink(field, name, alias, range, outcome) {
+  return `<button type="button" class="relation-link" ${relationAttrs(field, name, alias, range, outcome)}><bdi>${field === 'client' ? clientLabel(name, alias) : esc(name)}</bdi></button>`
+}
+function leaderCards(leaders, day, domainRanks) {
+  const indices = domainRanks ? [0, 1, 3, 4] : [0, 1, 2]
+  return indices
+    .map((i) => {
+      const rows = i < 3 ? leaders[i] : domainRanks[i - 3].map(([name, total]) => [name, total])
+      return card(
         groups[i],
         (rows.length
           ? rows
               .map(([name, count, publicName], index) => {
-                const row = `<small>${index + 1}</small><span title="${esc(name)}">${esc(name)}</span>${publicName ? publicMarker : ''}<b>${num(count)}</b>`
+                const row = `<small>${index + 1}</small><span title="${esc(name)}">${i === 0 ? clientLabel(name, publicName) : esc(name)}</span>${publicName ? publicMarker : ''}<b>${num(count)}</b>`
                 if (i !== 1)
-                  return `<button class="rank" ${relationAttrs(i === 0 ? 'client' : 'domain', name, publicName, day ?? 'dashboard')}>${row}</button>`
+                  return `<button class="rank" ${relationAttrs(i === 0 ? 'client' : 'domain', name, publicName, day ?? 'dashboard', outcomes[i])}>${row}</button>`
                 return day
                   ? `<div class="rank">${row}</div>`
                   : `<button class="rank" data-click="inspect" data-id="${i}" data-name="${esc(name)}">${row}</button>`
@@ -312,8 +330,8 @@ function leaderCards(leaders, day) {
           : empty(state.config.logging ? 'Noch keine Daten' : 'Protokollierung deaktiviert')) +
           (!day && rows.length ? inspectButton(i, 'Alle ansehen') : ''),
         '<small>' + (day ? 'UTC' : groupHours(i) + ' Std.') + '</small>',
-      ),
-    )
+      )
+    })
     .join('')
 }
 function scopeName() {
@@ -353,6 +371,7 @@ async function openRelation(link) {
   const filter = {
     field,
     name,
+    ...(link.dataset.outcome && { outcome: link.dataset.outcome }),
     alias: alias === 'true',
     range: /^\d+$/.test(range) ? Number(range) : range,
     view: page === 'dashboard' ? scope : '',
@@ -367,11 +386,12 @@ async function openRelation(link) {
 async function explore(id, search = '', initialSort, relation) {
   const index = relation ? (relation.field === 'client' ? 2 : 0) : Number(id)
   const ranked = Number.isInteger(index)
+  const outcome = relation?.outcome ?? outcomes[index]
   const timings = id === 'timings'
   const minutes = id === 'minutes'
   const title = relation
     ? (index === 2 ? 'Domains von ' : 'Clients für ') +
-      `<bdi>${esc(relation.name)}</bdi>` +
+      `<bdi>${index === 2 ? clientLabel(relation.name, relation.alias) : esc(relation.name)}</bdi>` +
       (relation.alias ? ' ' + publicMarker : '')
     : ranked
       ? groups[index]
@@ -380,6 +400,7 @@ async function explore(id, search = '', initialSort, relation) {
         : minutes
           ? 'Abfragen pro Minute'
           : 'Abfrageverlauf'
+  const outcomeLabel = relation?.outcome ? (outcome === 'allowed' ? ' · Zugelassen' : ' · Blockiert') : ''
   const selected = relation ? relation.view : scope
   const data = selected ? state.dashboard?.data : state
   if (!data) return
@@ -395,7 +416,7 @@ async function explore(id, search = '', initialSort, relation) {
         : minutes
           ? 'Letzte Stunde'
           : period / 4 + ' Std. · je 15 Minuten'
-  insight.innerHTML = `<div class="row"><div><h2 id="detailTitle">${title}</h2><p>${esc(selected ? scopeName() : state.cluster.name)} · ${subtitle} · Stand ${clock(Date.now())}</p></div><button aria-label="Schließen" autofocus>${icon('close')}</button></div><div id="detailView">Wird geladen …</div>`
+  insight.innerHTML = `<div class="row"><div><h2 id="detailTitle">${title}${outcomeLabel}</h2><p>${esc(selected ? scopeName() : state.cluster.name)} · ${subtitle} · Stand ${clock(Date.now())}</p></div><button aria-label="Schließen" autofocus>${icon('close')}</button></div><div id="detailView">Wird geladen …</div>`
   insight.querySelector('button').onclick = () => insight.close()
   const view = $('#detailView')
   if (!insight.open) insight.showModal()
@@ -430,6 +451,7 @@ async function explore(id, search = '', initialSort, relation) {
       return
     }
     if (!view.isConnected || !insight.open) return
+    Object.assign(state.clientNames, report.clientNames)
     missing = report.missing
     columns = {
       name: ['Client', 'Upstream', 'Domain'][index],
@@ -438,6 +460,15 @@ async function explore(id, search = '', initialSort, relation) {
       errors: 'Fehler',
       avg: 'Ø Antwortzeit',
       last: 'Zuletzt',
+    }
+    if (outcome) {
+      columns = {
+        name: index === 0 ? 'Client' : 'Domain',
+        total: outcome === 'allowed' ? 'Zugelassen' : 'Blockiert',
+        ...(outcome === 'allowed' && { cached: 'Cache' }),
+        avg: 'Ø Antwortzeit',
+        last: 'Zuletzt',
+      }
     }
     if (relation) {
       rows = report.rows.map((r) => ({ ...r, avg: r.total ? r.elapsed / 10 / r.total : null }))
@@ -452,6 +483,17 @@ async function explore(id, search = '', initialSort, relation) {
         notes.push(
           'Nur noch gespeicherte Einzelabfragen sind enthalten. Wähle einen Namen, um die Gegenrichtung zu öffnen.',
         )
+    } else if (outcome) {
+      rows = report.domainRanks[index - 3].map(([name, total, cached, elapsed, last]) => ({
+        name,
+        total,
+        cached,
+        avg: last ? elapsed / 10 / total : null,
+        last: last || null,
+      }))
+      if (outcome === 'allowed')
+        notes.push('Erfolgreiche Antworten seit 0.5.2 einschließlich Cache und Umschreibungen.')
+      if (report.truncated) notes.push('Bis zu 500 Domains pro Kategorie und Host.')
     } else {
       rows = report.leaders[index].map(([name, total, alias], j) => {
         const [n, blocked, cached, errors, elapsed, last] = report.details?.[index]?.[j] ?? []
@@ -516,7 +558,7 @@ async function explore(id, search = '', initialSort, relation) {
       return num(v) + (['avg', 'latest', 'median', 'p95'].includes(k) ? ' ms' : k === 'rate' ? ' %' : '')
     if (k === 'name' && ranked && index !== 1)
       return (
-        relationLink(index === 2 ? 'domain' : 'client', v, row.alias, relation?.range) +
+        relationLink(index >= 2 ? 'domain' : 'client', v, row.alias, relation?.range, outcome) +
         (row.alias ? ' ' + publicMarker : '')
       )
     return esc(v) + (k === 'name' && row.alias ? ' ' + publicMarker : '')
@@ -533,7 +575,17 @@ async function explore(id, search = '', initialSort, relation) {
   function display() {
     const term = input?.value.trim().toLowerCase() || ''
     const filtered = rows.filter(
-      (r) => !term || [r.name, r.protocol, r.node, r.result].some((t) => t?.toLowerCase().includes(term)),
+      (r) =>
+        !term ||
+        [
+          r.name,
+          r.protocol,
+          r.node,
+          r.result,
+          index === 0 && !r.alias && Object.hasOwn(state.clientNames, r.name)
+            ? state.clientNames[r.name]
+            : undefined,
+        ].some((t) => t?.toLowerCase().includes(term)),
     )
     filtered.sort((a, b) => {
       const x = a[sort],
@@ -605,7 +657,7 @@ function analytics(state) {
         `<g><rect x="${i * 10 + 1}" width="7" y="${99 - (96 * total) / max}" height="${1 + (96 * total) / max}" rx="1"/><rect x="${i * 10}" width="10" height="100" fill="transparent" ${tipAttr(date(time), [['blue', 'Anfragen pro Minute', num(total)]])}/></g>`,
     )
     .join('')
-  const lists = leaderCards(state.leaders)
+  const lists = leaderCards(state.leaders, undefined, state.domainRanks)
   return (
     card(
       'Abfragen pro Minute',
@@ -614,7 +666,7 @@ function analytics(state) {
         badge(num(state.perMinute.at(-1).total) + ' aktuell', 'cached') +
         inspectButton('minutes') +
         '</div>',
-    ) + `<div class="leaders">${lists}</div>`
+    ) + `<div class="leaders split-leaders">${lists}</div>`
   )
 }
 let cacheName = '',
@@ -829,29 +881,24 @@ function passkeySupported() {
 async function usePasskey(input, signal) {
   if (!passkeySupported())
     throw Error('Für Passkeys einen aktuellen Browser und HTTPS oder localhost verwenden.')
-  if (!signal) stopAutofill()
+  if (!signal) stopLoginKey()
   const route = input ? 'passkey' : 'passkey/login'
   const options = input
     ? await securedApi(route, { ...input, action: 'begin' })
-    : await api(route, { action: 'begin' })
-  if (signal?.aborted) return
-  if (signal)
-    renewKey = setTimeout(() => {
-      stopAutofill()
-      void offerPasskeys()
-    }, options.timeout - 10000)
+    : await api(route, { action: 'begin', automatic: !!signal })
+  if (signal?.aborted || options.available === false) return false
   try {
     const cred = input
       ? await navigator.credentials.create({
           publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options),
         })
       : await navigator.credentials.get({
-          ...(signal ? { mediation: 'conditional', signal } : {}),
+          ...(signal ? { signal, mediation: 'required' } : {}),
           publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options),
         })
     if (signal?.aborted) return
-    clearTimeout(renewKey)
     await api(route, { action: 'finish', challenge: options.challenge, response: cred.toJSON() })
+    return true
   } catch (e) {
     if (e instanceof DOMException) throw Error('Passkey nicht verfügbar oder Vorgang abgebrochen.')
     throw e
@@ -1012,7 +1059,9 @@ function blockLabel(event) {
   return parts.join(' · ')
 }
 function answerLabel(event, addresses = []) {
-  if (event.kind === 'blocked') return blockLabel(event)
+  if (event.kind === 'blocked') return blockLabel(event) + (event.ede === 15 ? ' · EDE 15 (Blocked)' : '')
+  if (event.ede === 22) return 'EDE 22 · Kein Upstream erreichbar'
+  if (event.ede === 0) return 'EDE 0 · Auflösung fehlgeschlagen'
   if (event.rewrite)
     return (
       [event.rewrite.name, event.rewrite.target, event.rewrite.addresses?.join(', ')]
@@ -1042,8 +1091,9 @@ async function records(reset = false) {
   if (!target || !state) return
   const params = { before: logCursors.at(-1), search: query, kind: filter }
   try {
-    const { rows, next } = await api('queries', params)
+    const { rows, next, clientNames } = await api('queries', params)
     if (seq !== logSeq || !target.isConnected) return
+    Object.assign(state.clientNames, clientNames)
     target.innerHTML =
       (!rows.length && next
         ? empty('Keine Treffer in diesem Abschnitt. Mit „Weiter“ ältere Abfragen durchsuchen.')
@@ -1175,8 +1225,11 @@ function subscription(l) {
 }
 const rewriteTypes = { A: 'IPv4', AAAA: 'IPv6', CNAME: 'Alias' }
 const rewriteExamples = { A: '10.42.42.53', AAAA: 'fdcc:ad94:bacf:61a3::2', CNAME: 'server.home.arpa' }
+const scopes = { private: 'Private Netze', custom: 'Benutzerdefiniert', all: 'Alle Clients' }
+const networkMode = (r) => (Array.isArray(r.networks) ? 'custom' : (r.networks ?? 'private'))
 function rewriteEditor(rule = {}, removing = false) {
   const title = removing ? 'Regel löschen' : rule.id ? 'Regel bearbeiten' : 'Neue Regel'
+  const mode = networkMode(rule)
   const fields = removing
     ? `<p>Die Regel für <b>${esc(rule.name)}</b> (${esc(rule.type)} → ${esc(rule.value)}) löschen? Clients können die bisherige Antwort bis zum Ende der TTL behalten.</p>`
     : `<div class="rewrite-fields">
@@ -1187,47 +1240,85 @@ function rewriteEditor(rule = {}, removing = false) {
       <label>Ziel<input name="value" required placeholder="${rewriteExamples[rule.type ?? 'A']}" value="${esc(rule.value ?? '')}"></label>
       <label>TTL (Sekunden)<input type="number" required name="ttl" min="0" max="86400" value="${rule.ttl ?? 300}"></label>
     </div>
-    <label class="accept"><input type="checkbox" name="enabled" ${rule.enabled === false ? '' : 'checked'}>Regel aktiv</label>
-    <p class="notice">Die Regel gilt für alle Clients${state.cluster.managed ? ' im Cluster' : ''}. Auch öffentliche DNS-Zugänge liefern die hier eingetragenen Ziele aus.</p>`
+    <div class="net-options">
+      <label>Clientnetze<select name="networkMode">${Object.entries(scopes)
+        .map(([k, v]) => `<option value="${k}" ${mode === k ? 'selected' : ''}>${v}</option>`)
+        .join('')}</select></label>
+      <div data-net="private" ${mode === 'private' ? '' : 'hidden'}><strong>Nur private Quelladressen</strong><p>10.0.0.0/8 · 172.16.0.0/12 · 192.168.0.0/16 · fc00::/7 · Loopback</p></div>
+      <label data-net="custom" ${mode === 'custom' ? '' : 'hidden'}>IP-Adressen oder CIDR-Netze
+        <textarea name="ranges" rows="2" ${mode === 'custom' ? 'required' : 'disabled'} placeholder="10.42.42.0/24, fdcc:ad94:bacf:61a3::/64">${mode === 'custom' ? esc(rule.networks.join('\n')) : ''}</textarea>
+        <small>Mit Komma oder Zeilenumbruch trennen. Nur diese Netze erhalten die Umschreibung.</small>
+      </label>
+      <div data-net="all" ${mode === 'all' ? '' : 'hidden'}><strong class="danger">Auch öffentlich abrufbar</strong><p>Alle Clients erhalten dieses Ziel, auch bei unbekannter Quelladresse.</p></div>
+      <label class="accept"><input type="checkbox" name="enabled" ${rule.enabled === false ? '' : 'checked'}>Regel aktiv</label>
+    </div>`
   return card(
     title,
     `<form id="rewriteForm" class="manage" autocomplete="off" data-id="${esc(rule.id ?? '')}" data-action="${removing ? 'removeRewrite' : 'rewrite'}">
-    ${fields}<div class="rewrite-auth">${confirmation()}</div>
-    <div class="toolbar"><button type="submit" class="${removing ? 'danger' : 'primary'}">${removing ? 'Regel löschen' : 'Regel speichern'}</button>
-    <button type="button" data-click="closeRewrite">Abbrechen</button></div><p role="alert" class="danger"></p>
+    ${fields}<div class="rewrite-footer"><div class="rewrite-auth">${confirmation()}</div>
+    <div class="toolbar"><button type="button" data-click="closeRewrite">Abbrechen</button>
+    <button type="submit" class="${removing ? 'danger' : 'primary'}">${removing ? 'Regel löschen' : 'Regel speichern'}</button></div></div><p role="alert" class="danger"></p>
   </form>`,
   )
 }
-function rewriteRows(term = '') {
-  const rows = state.config.rewrites.filter((r) =>
-    [r.name, r.value, r.type].some((v) => v.toLowerCase().includes(term.trim().toLowerCase())),
+function rewriteRows(term = '', filter = '') {
+  const rows = state.config.rewrites.filter(
+    (r) =>
+      (!filter || networkMode(r) === filter) &&
+      [r.name, r.value, r.type, scopes[networkMode(r)], String(r.networks)].some((v) =>
+        v.toLowerCase().includes(term.trim().toLowerCase()),
+      ),
   )
+  if (!rows.length)
+    return empty(term || filter ? 'Keine passenden Regeln.' : 'Noch keine DNS-Umschreibungen eingerichtet.')
   return (
+    `<table class="rewrite-table" aria-label="DNS-Umschreibungen"><thead><tr><th>Domain</th><th>Typ</th><th>Ziel</th><th>Clientnetze</th><th>TTL</th><th>Status</th>${readonly() ? '' : '<th>Aktionen</th>'}</tr></thead><tbody>` +
     rows
-      .map(
-        (r) => `<div class="rewrite-row">
-    <div><h3>${esc(r.name)}</h3><small>${esc(r.type)} · TTL ${num(r.ttl)} s</small></div>
-    <div class="rewrite-value">${icon('arrow')}<bdi>${esc(r.value)}</bdi></div>
-    ${badge(r.enabled ? 'Aktiv' : 'Pausiert', r.enabled ? 'forward' : '')}
-    ${readonly() ? '' : `<div class="toolbar">${button('editRewrite', 'Bearbeiten', '', '', r.id)}${button('deleteRewrite', 'Löschen', '', 'danger', r.id)}</div>`}</div>`,
-      )
-      .join('') || empty(term ? 'Keine passenden Regeln.' : 'Noch keine DNS-Umschreibungen eingerichtet.')
+      .map((r) => {
+        const mode = networkMode(r)
+        const action = (key, title, symbol) =>
+          `<button data-click="${key}" data-id="${r.id}" title="${title}" aria-label="${title} · ${esc(r.name)}">${icon(symbol)}</button>`
+        const nets =
+          mode === 'custom'
+            ? r.networks.slice(0, 2).map(esc).join('<br>') +
+              (r.networks.length > 2
+                ? `<details><summary>+${r.networks.length - 2} weitere</summary>${r.networks.slice(2).map(esc).join('<br>')}</details>`
+                : '')
+            : `<span class="net-label ${mode}">${icon(mode === 'private' ? 'filters' : 'globe')}${scopes[mode]}</span>`
+        return `<tr class="rewrite-row"><td><bdi>${esc(r.name)}</bdi></td><td>${badge(r.type, 'cached')}</td>
+      <td class="rewrite-value" data-label="Ziel"><bdi>${esc(r.value)}</bdi></td>
+      <td data-label="Clientnetze"><div>${nets}</div></td><td data-label="TTL">${num(r.ttl)} s</td>
+      <td>${badge(r.enabled ? 'Aktiv' : 'Pausiert', r.enabled ? 'forward' : '')}</td>
+      ${readonly() ? '' : `<td><div class="rewrite-actions">${action('editRewrite', 'Bearbeiten', 'edit')}${action('deleteRewrite', 'Löschen', 'trash')}</div></td>`}</tr>`
+      })
+      .join('') +
+    '</tbody></table>'
   )
 }
 function rewrites() {
   const rules = state.config.rewrites
+  const editing = !readonly() && !rules.length
+  const doh = {
+    direct: 'DoH verwendet die direkte Verbindung.',
+    proxy: 'DoH wertet die vom vertrauenswürdigen Proxy angegebene Client-IP aus.',
+    off: 'Für DoH ist auf diesem Knoten keine Client-IP-Quelle eingerichtet. Nur Regeln für alle Clients gelten dort. Für Pangolin die Proxy-IP in DOH_CLIENT_IP setzen.',
+  }
   return (
-    `<div id="rewriteEditor" ${readonly() || rules.length ? 'hidden' : ''}>${readonly() || rules.length ? '' : rewriteEditor()}</div>` +
+    `<div id="rewriteEditor" ${editing ? '' : 'hidden'}>${editing ? rewriteEditor() : ''}</div>` +
     card(
-      'Lokale DNS-Regeln',
-      `<p>Exakte Namen haben Vorrang. <b>*.home.arpa</b> gilt für alle Subdomains, der Name <b>home.arpa</b> selbst bleibt unverändert. Blocklisten und manuelle Sperren werden zuerst geprüft.</p>
-    <div class="row"><input type="search" id="rewriteSearch" aria-label="Regeln durchsuchen" placeholder="Domain, Typ oder Ziel suchen">${badge(rules.filter((r) => r.enabled).length + ' von ' + rules.length + ' aktiv', 'cached')}</div>
-    <div id="rewriteRows">${rewriteRows()}</div>`,
+      `Lokale DNS-Regeln <small>· ${rules.filter((r) => r.enabled).length} von ${rules.length} aktiv</small>`,
+      `<div class="rewrite-tools"><label>${icon('search')}<input type="search" id="rewriteSearch" aria-label="Regeln durchsuchen" placeholder="Domain, Ziel oder Netz suchen"></label>
+      <select id="rewriteFilter" aria-label="Nach Freigabe filtern"><option value="">Alle Freigaben</option>${Object.entries(
+        scopes,
+      )
+        .map(([k, v]) => `<option value="${k}">${v}</option>`)
+        .join('')}</select></div>
+      <div id="rewriteRows">${rewriteRows()}</div>
+      <div class="rewrite-info">${icon('filters')}<p>${doh[state.services.dohClientMode ?? 'off']}</p></div>
+      <details class="rewrite-help"><summary>Wie werden Regeln und Rückwärtsabfragen ausgewertet?</summary>
+      <p>Blocklisten gelten zuerst. Unter den für den Client freigegebenen Regeln haben exakte Namen Vorrang vor Platzhaltern wie *.home.arpa. Ohne passende Regel gilt die normale DNS-Auflösung.</p>
+      <p>Für private IP-Adressen erzeugen aktive A- und AAAA-Regeln ohne Platzhalter automatisch lokale PTR-Einträge mit derselben Freigabe. Bei mehreren Namen gilt der erste passende. Fehlende private PTR-Einträge bleiben lokal.</p></details>`,
       readonly() ? '' : button('addRewrite', 'Neue Regel', 'plus', 'primary'),
-    ) +
-    card(
-      'Auflösung',
-      '<p>Lege für IPv4 und IPv6 je eine Regel an. Fehlt bei einem lokalen Namen der angefragte Eintrag, bleibt die Antwort leer. Ein CNAME darf nur allein stehen. Bei A- und AAAA-Abfragen wird sein Ziel lokal oder über die eingestellten Upstreams aufgelöst.</p>',
     )
   )
 }
@@ -1353,7 +1444,14 @@ function upstreams() {
   )
 }
 function clients() {
-  return protocolSettings() + deviceKeys()
+  const names = (state.config.clientLabels ?? []).map((r) => r.ip + ' ' + r.name).join('\n')
+  const labels = card(
+    'LAN-Anzeigenamen',
+    `<p>Top Clients und das Abfrageprotokoll zeigen die Namen aus exakten A- und AAAA-Regeln. Hier kannst du eigene Namen für private IP-Adressen vergeben. Sie haben Vorrang und ändern keine DNS-Antworten.</p>
+    <form class="manage" id="clientLabels"><label>Eine IP-Adresse und ein Name pro Zeile<textarea name="labels" placeholder="10.42.42.20 NAS im Büro" spellcheck="false">${esc(names)}</textarea></label>
+    ${readonly() ? '' : confirmation() + '<button type="submit" class="primary">Anzeigenamen speichern</button>'}<p class="danger" role="alert"></p></form>`,
+  )
+  return protocolSettings() + labels + deviceKeys()
 }
 function deviceKeys() {
   if (readonly() && state.cluster.managed)
@@ -1734,7 +1832,7 @@ function cluster() {
   const head = card(
     'Dieser Server',
     `<div class="item"><div><h3>${esc(c.name)} ${badge('v' + state.updates.version, 'cached')}</h3><p>${esc(c.origin ?? location.origin)}</p></div>${badge(roles[c.role], 'cached')}</div>
-    <p>Der Hauptserver verteilt Blocklisten, Regeln, Geräte, Zugriffsmodi, Upstreams, Cache-Größe, Aufbewahrung und Failover-Einstellungen. Öffentliche Freigaben gelten auf allen dafür eingerichteten Knoten. Admin-Passwörter, Passkeys, Ports und Clientnetze bleiben lokal. Bei aktiver Wahl erhalten alle Mitglieder die gemeinsamen Zugangsdaten verschlüsselt.</p>
+    <p>Der Hauptserver verteilt Blocklisten, Regeln, Geräte, Zugriffsmodi, Upstreams, Cache-Größe, Aufbewahrung und Failover-Einstellungen. Öffentliche Freigaben gelten auf allen dafür eingerichteten Knoten. DNS-Umschreibungen, ihre Clientnetze und LAN-Anzeigenamen werden synchronisiert. Admin-Passwörter, Passkeys, Ports, Proxy-Vertrauen und DNS_CLIENTS bleiben lokal. Bei aktiver Wahl erhalten alle Mitglieder die gemeinsamen Zugangsdaten verschlüsselt.</p>
     ${c.cleanupFailed ? '<p class="notice danger">Lokale Einstellungen sind aktiv. Die veraltete Datei replica.json konnte nicht entfernt werden. Bitte Dateirechte prüfen.</p>' : ''}
     <p id="clusterNotice" class="notice" role="status" hidden></p>
     ${c.legacy ? '<p class="notice">Dieser Cluster wird über Umgebungsvariablen verwaltet. Um den Server zu trennen, entferne CLUSTER_PRIMARY und CLUSTER_TOKEN aus der Umgebung und starte den Dienst neu.</p>' : ''}`,
@@ -1904,6 +2002,7 @@ function render() {
   $('#node').innerHTML =
     `<div class="led"></div><div><h3>${esc(c.name)}</h3><p>${roles[c.role]} · ${esc(state.updates?.version ?? 'Online')}</p></div>`
   const locked = readonly() && ['filters', 'rewrites', 'log', 'retention', 'upstreams'].includes(page)
+  $('#content').classList.toggle('wide-rewrites', page === 'rewrites')
   $('#content').innerHTML =
     `<div class="row heading"><h1>${pages[page]}</h1>${button('test', 'DNS testen', 'pulse', 'primary')}</div>
   <div id="updateNotice" class="toolbar notice" role="status" hidden></div>
@@ -1936,7 +2035,11 @@ async function load(auto = false) {
       state.cluster.peers?.length !== data.cluster.peers?.length)
   ) {
     insight.close()
-    scope = ''
+    scope = data.cluster.role === 'single' ? '' : '*'
+    if (scope && (!location.hash || location.hash === '#dashboard') && !data.dashboard) {
+      state = data
+      return load()
+    }
     auto = false
     if (state.cluster.role === 'replica' && data.cluster.role === 'single')
       notify('Cluster getrennt. Lokale Einstellungen sind aktiv.')
@@ -1949,6 +2052,7 @@ async function load(auto = false) {
     const shared = (s) => JSON.stringify([s.config, s.protocols, s.failover, s.services.dohOrigin])
     if (shared(state) !== shared(data)) auto = false
   }
+  if (data.cluster.role === 'single') scope = ''
   const updateChanged = JSON.stringify(state?.updates) !== JSON.stringify(data.updates)
   const logChanged =
     state?.config.logging !== data.config.logging || state?.config.queryLimit !== data.config.queryLimit
@@ -1959,7 +2063,7 @@ async function load(auto = false) {
     ((page === 'updates' && updateChanged && !$('#releasePreview form')) || (page === 'log' && logChanged))
   )
     auto = false
-  stopAutofill()
+  stopLoginKey()
   $('#login').hidden = true
   $('#shell').hidden = false
   if (auto && page === 'upstreams') displayTimes()
@@ -2028,13 +2132,15 @@ async function clientTest(query, method) {
       )
     if (reply.headers.get('content-type')?.split(';')[0] !== media) return 'Keine DNS-Antwort · Proxy prüfen'
     const bytes = new Uint8Array(await reply.arrayBuffer())
+    // The test query ends with an empty OPT. The reply can replace it or omit it.
+    const question = packet.subarray(0, packet.length - 11)
     if (
-      bytes.length < packet.length ||
+      bytes.length < question.length ||
       bytes.length > 65535 ||
       !(bytes[2] & 128) ||
       bytes[4] !== 0 ||
       bytes[5] !== 1 ||
-      packet.some((v, i) => (i < 2 || i >= 12) && bytes[i] !== v)
+      question.some((v, i) => (i < 2 || i >= 12) && bytes[i] !== v)
     )
       return 'Ungültige DNS-Antwort'
     const code = bytes[3] & 15
@@ -2052,14 +2158,35 @@ document.addEventListener('submit', async (e) => {
   const submit = form.querySelector('button[type="submit"]') ?? form.querySelector('button')
   submit.disabled = true
   try {
-    if (form.id === 'rewriteForm') {
+    if (form.id === 'clientLabels') {
+      const { labels, ...auth } = data
+      const clientLabels = labels
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const [ip, ...words] = line.split(/\s+/)
+          return { ip, name: words.join(' ') }
+        })
+      await securedApi('settings', { ...auth, action: 'clientLabels', clientLabels })
+      await load()
+      notify('LAN-Anzeigenamen gespeichert')
+    } else if (form.id === 'rewriteForm') {
       form.querySelector('[role=alert]').textContent = ''
       const action = form.dataset.action
+      const { networkMode, ranges, ...fields } = data
+      const networks =
+        networkMode === 'custom'
+          ? ranges
+              .split(/[,\n]/)
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : networkMode
       await securedApi('settings', {
         action,
         ...(form.dataset.id && { id: form.dataset.id }),
-        ...data,
-        ...(action === 'rewrite' && { ttl: Number(data.ttl), enabled: data.enabled === 'on' }),
+        ...fields,
+        ...(action === 'rewrite' && { networks, ttl: Number(data.ttl), enabled: data.enabled === 'on' }),
       })
       await load()
       notify(action === 'rewrite' ? 'DNS-Umschreibung gespeichert' : 'DNS-Umschreibung gelöscht')
@@ -2147,7 +2274,7 @@ document.addEventListener('submit', async (e) => {
       await submitManagement(form, data)
     } else if (form.id === 'auth') {
       $('#loginError').textContent = ''
-      stopAutofill()
+      stopLoginKey()
       await api('login', data)
       form.reset()
       await load()
@@ -2238,7 +2365,7 @@ document.addEventListener('click', async (e) => {
         if (id && !rule) return notify('Regel nicht mehr vorhanden. Bitte neu laden.')
         panel.innerHTML = rewriteEditor(rule, action === 'deleteRewrite')
         panel.hidden = false
-        panel.scrollIntoView({ block: 'center' })
+        scrollTo(0, 0)
         panel.querySelector('input:enabled,select:enabled')?.focus({ preventScroll: true })
         break
       }
@@ -2281,7 +2408,6 @@ document.addEventListener('click', async (e) => {
           await load()
         } catch (e) {
           $('#loginError').textContent = e.message
-          void offerPasskeys()
         }
         break
       case 'publicCopy':
@@ -2351,7 +2477,7 @@ document.addEventListener('click', async (e) => {
         break
       case 'logout':
         await api('logout', {})
-        login()
+        login(false)
         break
       case 'refresh':
         await load(page === 'failover' || page === 'cache')
@@ -2490,6 +2616,14 @@ document.addEventListener('change', (e) => {
     input.closest('label').hidden = input.disabled
     if (!input.disabled) input.focus()
   }
+  if (e.target.name === 'networkMode') {
+    const form = e.target.form
+    for (const hint of form.querySelectorAll('[data-net]')) hint.hidden = hint.dataset.net !== e.target.value
+    form.elements.ranges.disabled = e.target.value !== 'custom'
+    form.elements.ranges.required = !form.elements.ranges.disabled
+  }
+  if (e.target.id === 'rewriteFilter')
+    $('#rewriteRows').innerHTML = rewriteRows($('#rewriteSearch').value, e.target.value)
   if (e.target.form?.id === 'rewriteForm' && e.target.name === 'type')
     e.target.form.elements.value.placeholder = rewriteExamples[e.target.value]
   if (e.target.name === 'strategy') $('#strategyInfo').textContent = strategies[e.target.value][1]
@@ -2510,8 +2644,10 @@ document.addEventListener('change', (e) => {
       box = $('#archiveRanks')
     box.replaceChildren()
     if (!field.validity.valid || !Number.isFinite(day)) return
-    api('history?day=' + day)
-      .then((rows) => {
+    api('history?names=1&day=' + day)
+      .then(({ leaders: rows, clientNames }) => {
+        if (!state) return
+        Object.assign(state.clientNames, clientNames)
         if (field.isConnected && field.valueAsNumber === day)
           box.innerHTML = '<div class="leaders">' + leaderCards(rows, day) + '</div>'
       })
@@ -2527,7 +2663,8 @@ document.addEventListener('change', (e) => {
   }
 })
 document.addEventListener('input', (e) => {
-  if (e.target.id === 'rewriteSearch') $('#rewriteRows').innerHTML = rewriteRows(e.target.value)
+  if (e.target.id === 'rewriteSearch')
+    $('#rewriteRows').innerHTML = rewriteRows(e.target.value, $('#rewriteFilter').value)
   if (e.target.name === 'target') displayTimes()
   if (e.target.id === 'search') {
     query = e.target.value

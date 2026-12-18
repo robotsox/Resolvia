@@ -1,3 +1,4 @@
+import { displayNames } from './client-names.mjs'
 import { changeRewrite, compileRewrites } from './rewrites.mjs'
 import { strategies } from './upstream-pool.mjs'
 import { randomUUID } from 'node:crypto'
@@ -11,6 +12,7 @@ const defaults = {
   upstreams: ['https://cloudflare-dns.com/dns-query'],
   devices: [],
   rewrites: [],
+  clientLabels: [],
   lists: [],
   deny: [],
   allow: [],
@@ -31,6 +33,17 @@ const validPage = (n) => Number.isInteger(n) && n >= 1 && n <= 1000
 const validRetention = (n) => Number.isInteger(n) && n >= 1 && n <= 2160
 const validLimit = (n) => Number.isInteger(n) && n >= 0 && n <= 65536
 
+// Old nodes ignore unknown fields. They must see scoped records as disabled
+// during rolling upgrades and after a rollback.
+function serialized(config) {
+  return {
+    ...config,
+    rewrites: config.rewrites.map((r) =>
+      r.networks === 'all' ? r : { ...r, enabled: false, networkEnabled: r.enabled },
+    ),
+  }
+}
+
 function store(path, value) {
   if (!path) return
   const tmp = path + '.tmp'
@@ -49,6 +62,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
   function localConfig(read) {
     const value = read && file && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { ...defaults }
     value.devices ??= []
+    value.clientLabels = displayNames(value.clientLabels)
     for (const key of retentionKeys) if (!validRetention(value[key])) value[key] = defaults[key]
     if (!validPage(value.queryLimit)) value.queryLimit = defaults.queryLimit
     value.cacheLimit ??= defaults.cacheLimit
@@ -88,13 +102,18 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     const next = { ...config, ...changes }
     const rewrites = Object.hasOwn(changes, 'rewrites') ? compileRewrites(changes.rewrites) : policy
     next.rewrites = rewrites.rules
-    store(file, next)
+    store(file, serialized(next))
     policy = rewrites
     config = next
     if (filtersChanged) rebuild()
     else {
       revision++
-      if (!Object.hasOwn(changes, 'cacheLimit') && !Object.hasOwn(changes, 'retentionHours')) cacheRevision++
+      if (
+        !Object.hasOwn(changes, 'clientLabels') &&
+        !Object.hasOwn(changes, 'cacheLimit') &&
+        !Object.hasOwn(changes, 'retentionHours')
+      )
+        cacheRevision++
     }
   }
   function remember(id, entries, bytes = storedBytes(entries)) {
@@ -137,7 +156,8 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     return true
   }
   function install(snapshot, beforeApply, persist = true) {
-    const { version, config: next, entries } = snapshot
+    const { version, entries } = snapshot
+    const next = { ...snapshot.config, clientLabels: displayNames(snapshot.config.clientLabels) }
     if (
       version !== 1 ||
       (next.strategy !== undefined && !strategies.includes(next.strategy)) ||
@@ -222,7 +242,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
       const lists = addition ? [...config.lists, item] : config.lists.map((l) => (l.id === id ? item : l))
       store(path(id), entries)
       try {
-        store(file, { ...config, lists })
+        store(file, serialized({ ...config, lists }))
       } catch (error) {
         if (addition) unlinkSync(path(id))
         else store(path(id), cache.get(id))
@@ -277,6 +297,8 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     type,
     value,
     ttl,
+    networks,
+    clientLabels,
     upstreams,
     deny,
     allow,
@@ -290,9 +312,15 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     strategy = config.strategy,
   }) {
     switch (action) {
+      case 'clientLabels':
+        if (!Array.isArray(clientLabels)) throw Error('Anzeigenamen fehlen.')
+        save({ clientLabels: displayNames(clientLabels) })
+        break
       case 'rewrite':
       case 'removeRewrite':
-        save({ rewrites: changeRewrite(config.rewrites, { action, id, name, type, value, ttl, enabled }) })
+        save({
+          rewrites: changeRewrite(config.rewrites, { action, id, name, type, value, ttl, enabled, networks }),
+        })
         break
       case 'retention':
         if (!validPage(queryLimit)) throw Error('Bitte 1 bis 1000 Abfragen pro Seite wählen.')
@@ -402,14 +430,15 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     allowPrivate,
     blocked: (name) => matches(name) !== 0,
     blockReason,
-    rewrite: (name) => policy.lookup(name),
+    reverse: (name, clientIP) => policy.reverse(name, clientIP),
+    rewrite: (name, clientIP) => policy.lookup(name, clientIP),
     update,
     install,
     restoreLocal,
     get ready() {
       return !replica || installed
     },
-    exportData: () => ({ version: 1, config, entries: Object.fromEntries(cache) }),
+    exportData: () => ({ version: 1, config: serialized(config), entries: Object.fromEntries(cache) }),
     async refreshDue(now = Date.now(), active = () => true) {
       for (const { id } of config.lists) {
         if (!active() || busy.size) return

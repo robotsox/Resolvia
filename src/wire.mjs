@@ -95,6 +95,8 @@ export function parseQuery(buf) {
   if (extra === 1 && buf[q.end] === 0 && buf.readUInt16BE(q.end + 1) === 41) {
     const size = buf.readUInt16BE(q.end + 9)
     if (buf.length !== q.end + 11 + size) throw Error('Ungültiges EDNS')
+    q.edns = buf[q.end + 6] === 0
+    q.dnssec = (buf[q.end + 7] & 128) !== 0
     q.limit = Math.min(1232, Math.max(512, buf.readUInt16BE(q.end + 3)))
     q.cacheable = size === 0
   } else if (extra || buf.length !== q.end) throw Error('Ungültige Zusatzdaten')
@@ -151,6 +153,24 @@ export function localReply(buf, q, code, truncate = false) {
   reply.writeUInt16BE(0x8080 | (q.flags & 0x110) | (truncate ? 512 : 0) | code, 2)
   reply.fill(0, 6, 12)
   return reply
+}
+
+// RFC 8914. Only answer EDNS(0) requests with an OPT. Keep policy details
+// such as private list names and alias targets inside the admin portal.
+export function errorReply(buf, q, code, info, message) {
+  const reply = localReply(buf, q, code)
+  if (!q.edns) return reply
+  const text = Buffer.from(message, 'utf8')
+  const opt = Buffer.alloc(17)
+  opt.writeUInt16BE(41, 1)
+  opt.writeUInt16BE(1232, 3)
+  if (q.dnssec) opt[7] = 128
+  opt.writeUInt16BE(6 + text.length, 9)
+  opt.writeUInt16BE(15, 11)
+  opt.writeUInt16BE(2 + text.length, 13)
+  opt.writeUInt16BE(info, 15)
+  reply.writeUInt16BE(1, 10)
+  return Buffer.concat([reply, opt, text])
 }
 
 export function frame(buf) {

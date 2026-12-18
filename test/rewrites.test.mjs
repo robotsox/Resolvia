@@ -5,11 +5,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { settings } from '../src/settings.mjs'
 import { resolver } from '../src/resolver.mjs'
-import { inspectReply, makeQuery, parseQuery, localReply } from '../src/wire.mjs'
+import { clientNames } from '../src/client-names.mjs'
+import { dohClient } from '../src/client-networks.mjs'
+import { readName, inspectReply, makeQuery, parseQuery, localReply } from '../src/wire.mjs'
 import { report } from '../src/statistics.mjs'
 
 const rule = (name, value, type = 'A', ttl = 120) => ({
   action: 'rewrite',
+  networks: 'all',
   name,
   type,
   value,
@@ -192,4 +195,212 @@ test('Neue Regel verdrängt alte Cache-Antwort und laufende Upstream-Abfrage', a
   assert.deepEqual((await pending).addresses, ['10.42.42.53'])
   assert.deepEqual((await ask(dns, 'cached.test')).addresses, ['10.42.42.53'])
   assert.equal(dns.snapshot().cacheSize, 0)
+})
+
+test('Quellnetze schützen auch vor Cache-Treffern, öffentlichen Gerätenamen und CNAME-Umwegen', async (t) => {
+  const dir = folder(t)
+  const cfg = settings(dir)
+  const networks = ['10.42.42.0/24', 'fdcc:ad94:bacf:61a3::/64', '192.168.10.1']
+  await cfg.update({ ...rule('nas.test', '10.42.42.20'), networks })
+  await cfg.update({ ...rule('nas.test', '10.42.42.21'), networks: ['10.0.1.0/24'] })
+  await cfg.update(rule('alias.test', 'nas.test', 'CNAME'))
+  await cfg.update({ ...rule('*.vpn.test', '10.42.42.30'), networks })
+  const snap = cfg.exportData()
+  assert.equal(snap.config.rewrites[0].enabled, false)
+  const replica = settings(null)
+  replica.install(snap)
+  for (const config of [settings(dir), replica]) {
+    const dns = resolver(config, async (_, packet, q) => addressReply(packet, q))
+    const get = async (ip, name = 'nas.test', transport = 'UDP') =>
+      (await dns.answer(makeQuery(name), transport, ip)).addresses
+    assert.deepEqual(await get('198.51.100.1'), ['1.2.3.4'])
+    for (const ip of [
+      '10.42.42.42',
+      '::ffff:10.42.42.42',
+      '::ffff:a2a:2a2a',
+      'fdcc:ad94:bacf:61a3::f',
+      '192.168.10.1',
+    ]) {
+      assert.deepEqual(await get(ip), ['10.42.42.20'])
+      assert.deepEqual(await get(ip, 'alias.test', 'DoQ'), ['10.42.42.20'])
+      assert.deepEqual(await get(ip, 'abc.vpn.test', 'DoT'), ['10.42.42.30'])
+    }
+    assert.deepEqual(await get('10.0.1.33'), ['10.42.42.21'])
+    assert.deepEqual(await get('10.42.43.1', 'alias.test'), ['1.2.3.4'])
+    assert.deepEqual(await get('192.168.10.2'), ['1.2.3.4'])
+    assert.deepEqual((await dns.answer(makeQuery('nas.test'), 'DoH', '10.42.42.42', true)).addresses, [
+      '1.2.3.4',
+    ])
+    assert.deepEqual(
+      (await dns.answer(makeQuery('nas.test'), 'DoH3', 'iPhone', true, '10.42.42.42')).addresses,
+      ['10.42.42.20'],
+    )
+    assert.deepEqual(await get('198.51.100.1'), ['1.2.3.4'])
+  }
+})
+test('Alte Regeln werden privat, ungültige Netze werden atomar abgewiesen', async () => {
+  const cfg = settings(null)
+  const entry = rule('host.test', '10.0.0.1')
+  delete entry.networks
+  await cfg.update(entry)
+  const snap = cfg.exportData()
+  delete snap.config.rewrites[0].networkEnabled
+  delete snap.config.rewrites[0].networks
+  snap.config.rewrites[0].enabled = true
+  cfg.install(snap)
+  assert.equal(cfg.value.rewrites[0].networks, 'private')
+  for (const ip of ['10.0.0.1', '192.168.1.1', '172.31.0.1', 'fd00::1', '::1'])
+    assert(cfg.rewrite(entry.name, ip))
+  for (const ip of ['172.32.0.1', '2001:db8::1', '203.0.113.1', undefined])
+    assert(!cfg.rewrite(entry.name, ip))
+  for (const networks of [
+    null,
+    [],
+    [''],
+    ['10.0.0.0/33'],
+    ['fd00::/129'],
+    ['::/0'],
+    ['10.0.0.1/8/x'],
+    'invalid',
+    ['a'],
+    ['::1%lo0'],
+    ['1.1.1.1/'],
+    Array(65).fill('10.0.0.1'),
+  ])
+    await assert.rejects(cfg.update({ ...entry, id: cfg.value.rewrites[0].id, networks }))
+  assert.equal(cfg.value.rewrites[0].networks, 'private')
+})
+test('DoH vertraut ausschließlich der konfigurierten Proxykette von rechts', () => {
+  const peer = (remoteAddress, header) => ({
+    socket: { remoteAddress },
+    headers: { 'x-forwarded-for': header },
+  })
+  const proxy = dohClient('172.16.0.9,fd00::ff')
+  const good = peer('::ffff:172.16.0.9', '10.42.42.53, 198.51.100.1, fd00::ff')
+  assert.equal(dohClient()(good), undefined)
+  assert.equal(dohClient('direct')(good), '::ffff:172.16.0.9')
+  assert.equal(proxy(good), '198.51.100.1')
+  assert.equal(proxy(peer('172.16.0.9', '10.42.42.42')), '10.42.42.42')
+  for (const req of [
+    peer('172.16.0.8', '10.0.0.1'),
+    peer('172.16.0.9'),
+    peer('172.16.0.9', '10.0.0.1,unknown'),
+    peer('172.16.0.9', 'fd00::ff'),
+  ])
+    assert.equal(proxy(req), undefined)
+})
+test('Private PTR über beide ARPA-Zonen bleiben lokal. Anzeigenamen ändern nur Statistiken', async () => {
+  const cfg = settings(null)
+  await cfg.update({ ...rule('nas.test', '10.42.42.42'), networks: 'private' })
+  await cfg.update({ ...rule('nas.test', 'fd00::42', 'AAAA'), networks: ['10.42.42.0/24'] })
+  const v4 = '42.42.42.10.in-addr.arpa',
+    v6 = ('fd00' + '0'.repeat(26) + '42').split('').reverse().join('.') + '.ip6.arpa'
+  let calls = 0
+  const dns = resolver(cfg, async () => {
+    calls++
+  })
+  const ptr = async (name, ip) => {
+    const packet = makeQuery(name, 12),
+      q = parseQuery(packet)
+    const { data } = await dns.answer(packet, 'UDP', ip)
+    const { code } = inspectReply(data, q)
+    return code === 3 ? null : readName(data, q.end + 12).name
+  }
+  for (const addr of [v4, v6]) {
+    assert.equal(await ptr(addr, '::ffff:10.42.42.42'), 'nas.test')
+    assert.equal(await ptr(addr, '192.0.2.20'), null)
+  }
+  assert.equal(await ptr('111.42.42.10.in-addr.arpa', '10.42.42.42'), null)
+  const { decorate } = clientNames(cfg)
+  assert.equal(decorate(dns.snapshot()).clientNames['::ffff:10.42.42.42'], 'nas.test')
+  await cfg.update({ action: 'clientLabels', clientLabels: [{ ip: '10.42.42.42', name: 'Mein NAS' }] })
+  assert.equal(decorate(dns.snapshot()).clientNames['::ffff:10.42.42.42'], 'Mein NAS')
+  assert.equal(
+    decorate({ log: [{ client: '10.42.42.42', publicName: true }] }).clientNames['10.42.42.42'],
+    undefined,
+  )
+  assert.equal((await dns.queryPage({ search: 'MEIN nas' })).rows.length, 3)
+  assert.equal(await ptr(v4, '10.42.42.42'), 'nas.test')
+  assert.equal(calls, 0)
+})
+test('EDNS(0) überträgt EDE 15 ohne Listennamen und 22 bei fehlendem Upstream', async () => {
+  const cfg = settings(null)
+  await cfg.update({ action: 'rules', allow: '', deny: 'block.test' })
+  await cfg.update(rule('alias.test', 'block.test', 'CNAME'))
+  const dns = resolver(cfg, async () => {
+    throw Error('offline')
+  })
+  for (const name of ['block.test', 'alias.test', 'offline.test']) {
+    const plain = makeQuery(name)
+    const { data: legacy } = await dns.answer(plain, 'UDP')
+    assert.equal(legacy.readUInt16BE(10), 0)
+    const edns = Buffer.concat([plain, Buffer.from('00002904d0000080000000', 'hex')])
+    edns.writeUInt16BE(1, 10)
+    const { data, event } = await dns.answer(edns, 'DoH')
+    const opt = data.subarray(plain.length)
+    assert.equal(inspectReply(data, parseQuery(edns)).code, name === 'offline.test' ? 2 : 3)
+    assert.equal(data.readUInt16BE(10), 1)
+    assert.equal(opt.readUInt16BE(1), 41)
+    assert.equal(opt[7], 128)
+    assert.equal(opt.readUInt16BE(9), opt.length - 11)
+    assert.equal(opt.readUInt16BE(11), 15)
+    assert.equal(opt.readUInt16BE(13), opt.length - 15)
+    assert.equal(opt.readUInt16BE(15), name === 'offline.test' ? 22 : 15)
+    assert.equal(event.ede, opt.readUInt16BE(15))
+    assert.equal(
+      opt.subarray(17).toString(),
+      name === 'offline.test' ? 'No reachable upstream' : 'Blocked by Resolvia policy',
+    )
+  }
+  dns.closePool()
+})
+
+test('Getrennte Domain-Ranglisten zählen Erfolge und Sperren vor dem Limit und nach Neustart', async (t) => {
+  const dir = folder(t)
+  const cfg = settings(dir)
+  const dns = resolver(
+    cfg,
+    async (_, packet, q) =>
+      q.name === 'missing.test'
+        ? { ...addressReply(packet, q), data: localReply(packet, q, 3), code: 3, ttl: 0 }
+        : addressReply(packet, q),
+    undefined,
+    dir,
+  )
+  const ask = (name, client) => dns.answer(makeQuery(name), 'UDP', client)
+  await ask('mixed.test', '10.0.0.1')
+  await ask('mixed.test', '10.0.0.1')
+  await cfg.update(rule('local.test', '10.42.42.42'))
+  await ask('local.test', '10.0.0.2')
+  await ask('missing.test', '10.0.0.2')
+  await cfg.update({ action: 'rules', allow: '', deny: 'mixed.test\nblocked.test' })
+  await ask('mixed.test', '10.0.0.3')
+  for (let i = 0; i < 5; i++) await ask('blocked.test', '10.0.0.4')
+  const ranks = dns.snapshot(1).domainRanks
+  assert.deepEqual(
+    ranks.map((r) => r[0].slice(0, 3)),
+    [
+      ['mixed.test', 2, 1],
+      ['blocked.test', 5, 0],
+    ],
+  )
+  assert.deepEqual(
+    dns.snapshot().domainRanks[0].map((row) => row[0]),
+    ['mixed.test', 'local.test'],
+  )
+  dns.checkpoint()
+  dns.closeQueries()
+  const restored = resolver(settings(dir), undefined, undefined, dir)
+  t.after(() => restored.closeQueries())
+  assert.deepEqual(restored.snapshot(1).domainRanks, ranks)
+  const get = (outcome) => restored.relations({ field: 'domain', name: 'mixed.test', outcome })
+  assert.deepEqual(
+    (await get('allowed')).rows.map((r) => [r.name, r.total]),
+    [['10.0.0.1', 2]],
+  )
+  assert.deepEqual(
+    (await get('blocked')).rows.map((r) => [r.name, r.total]),
+    [['10.0.0.3', 1]],
+  )
+  await assert.rejects(get('other'))
 })

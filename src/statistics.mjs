@@ -1,6 +1,28 @@
 import { relationBroker } from './relations.mjs'
 const fields = ['total', 'blocked', 'cached', 'eligible', 'errors', 'ms', 'rewritten']
 const maxRanks = 500
+
+// Keep the two top lists independent of the overall top-N cut. One domain
+// can have both outcomes after a policy change or on different hosts.
+export function domainRanks() {
+  const groups = [new Map(), new Map()]
+  function add(i, label, count, cached, elapsed, last) {
+    if (!count) return
+    const map = groups[i]
+    const row = map.get(label) ?? [label, 0, 0, 0, 0]
+    row[1] += count
+    row[2] += cached
+    row[3] += elapsed
+    row[4] = Math.max(row[4], last)
+    map.set(label, row)
+  }
+  return {
+    add,
+    top: (limit) =>
+      groups.map((group) => [...group.values()].sort((a, b) => b[1] - a[1] || b[4] - a[4]).slice(0, limit)),
+    truncated: () => groups.some((group) => group.size > maxRanks),
+  }
+}
 // Separate user-chosen aliases from authenticated names even when the text matches.
 // Only public aliases add a third field to the existing [label, count] wire format.
 export function clientKey(name, publicName) {
@@ -43,6 +65,7 @@ function buckets(values, length, step, keys) {
 // Whitelist fields in both directions. Never transfer logs, access keys or upstream paths.
 export function report(data, aggregate = false, detailed = false) {
   check(data.leaders.length === 3)
+  if (data.domainRanks !== undefined) check(data.domainRanks.length === 2)
   const limit = aggregate && !detailed ? 5 : maxRanks
   if (data.details) check(data.details.length === 3)
   const details =
@@ -72,6 +95,12 @@ export function report(data, aggregate = false, detailed = false) {
     cacheLimit: number(data.cacheLimit),
     truncated: !!data.truncated,
     ...(details && { details }),
+    domainRanks: list(data.domainRanks ?? [[], []], 2, (rows) =>
+      list(rows, limit, ([label, total, cached, elapsed, last]) => {
+        check(typeof label === 'string' && label.length <= 256 && cached <= total)
+        return [label, number(total), number(cached), number(elapsed), number(last)]
+      }),
+    ),
     leaders: list(data.leaders, 3, (rows, i) =>
       list(rows, limit, (pair) => {
         check(Array.isArray(pair) && typeof pair[0] === 'string' && pair[0].length <= 256)
@@ -105,6 +134,7 @@ export function report(data, aggregate = false, detailed = false) {
   }
 }
 function combine(rows, template, detailed) {
+  const split = domainRanks()
   const metrics = [new Map(), new Map(), new Map()]
   const result = {
     leaders: [],
@@ -137,6 +167,9 @@ function combine(rows, template, detailed) {
       const row = days.get(day.time)
       for (const key of fields) row[key] = (row[key] ?? 0) + day[key]
     }
+    data.domainRanks.forEach((group, i) => {
+      for (const row of group) split.add(i, ...row)
+    })
     data.leaders.forEach((group, i) => {
       for (const [j, [label, n, publicName]] of group.entries()) {
         const key = i === 0 ? clientKey(label, publicName) : label
@@ -150,9 +183,10 @@ function combine(rows, template, detailed) {
     })
   }
   result.daily = [...days.values()].sort((a, b) => b.time - a.time).slice(0, 91)
+  result.domainRanks = split.top(detailed ? maxRanks : 5)
   result.leaders = counts.map((m, i) => topRows(m, detailed ? maxRanks : 5, i === 0))
   if (detailed) {
-    result.truncated ||= counts.some((m) => m.size > maxRanks)
+    result.truncated ||= split.truncated() || counts.some((m) => m.size > maxRanks)
     result.details = result.leaders.map((group, i) =>
       group.map(
         ([label, , alias]) => metrics[i].get(i === 0 ? clientKey(label, alias) : label) ?? [0, 0, 0, 0, 0, 0],
@@ -168,8 +202,11 @@ export function statistics(cluster, dns, config, now = Date.now) {
   function local(detailed = true) {
     const data = dns.snapshot(maxRanks + 1, 0, detailed)
     data.cacheLimit = config.value.cache === false ? 0 : config.value.cacheLimit
-    data.truncated = data.leaders.some(
+    data.truncated = [...data.leaders, ...data.domainRanks].some(
       (rows) => rows.length > maxRanks || rows.some(([key]) => key.length > 256),
+    )
+    data.domainRanks = data.domainRanks.map((rows) =>
+      rows.filter(([label]) => label.length <= 256).slice(0, maxRanks),
     )
     data.leaders = data.leaders.map((rows, i) => {
       if (data.details)

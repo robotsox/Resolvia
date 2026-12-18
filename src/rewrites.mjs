@@ -1,3 +1,5 @@
+import { canonical } from './client-names.mjs'
+import { networkSet, privateClients } from './client-networks.mjs'
 import { isIP } from 'node:net'
 import { randomUUID } from 'node:crypto'
 import { domain, localReply, readName } from './wire.mjs'
@@ -14,7 +16,13 @@ function hostname(value, wildcard = false) {
 }
 
 function normalize(rule) {
-  const { id, type, ttl, enabled } = rule
+  const { id, type, ttl, networks = 'private' } = rule
+  const enabled = rule.networkEnabled === undefined ? rule.enabled : rule.networkEnabled
+  if (
+    rule.networkEnabled !== undefined &&
+    (rule.enabled !== false || !Object.hasOwn(rule, 'networks') || networks === 'all')
+  )
+    throw Error('Ungültige Netzfreigabe.')
   if (
     typeof id !== 'string' ||
     !/^[a-f0-9-]{36}$/.test(id) ||
@@ -35,26 +43,42 @@ function normalize(rule) {
       throw Error(type === 'A' ? 'Eine IPv4-Adresse angeben.' : 'Eine IPv6-Adresse angeben.')
     if (type === 'AAAA') value = new URL('http://[' + value + ']').hostname.slice(1, -1)
   }
-  return { id, name, type, value, ttl, enabled }
+  return { id, name, type, value, ttl, enabled, networks }
 }
 
-export function changeRewrite(rules, { id, name, type, value, ttl, enabled, action }) {
+export function changeRewrite(rules, { id, name, type, value, ttl, enabled, networks, action }) {
   if (id !== undefined && !rules.some((r) => r.id === id)) throw Error('Umschreibung nicht mehr vorhanden.')
   if (action === 'removeRewrite') {
     if (!id) throw Error('Umschreibung fehlt.')
     return rules.filter((r) => r.id !== id)
   }
-  const rule = { id: id ?? randomUUID(), name, type, value, ttl, enabled }
+  const rule = {
+    id: id ?? randomUUID(),
+    name,
+    type,
+    value,
+    ttl,
+    enabled,
+    networks: networks === undefined && id ? rules.find((r) => r.id === id).networks : networks,
+  }
   return id ? rules.map((r) => (r.id === id ? rule : r)) : [...rules, rule]
 }
 
 // Validate the complete policy before persisting it locally or on a replica.
 export function compileRewrites(input = []) {
   if (!Array.isArray(input) || input.length > 1000) throw Error('Maximal 1000 DNS-Umschreibungen.')
+  const scopes = new Map()
   const rules = input.map(normalize)
+  for (const rule of rules) {
+    if (rule.networks === 'all') continue
+    const scope = rule.networks === 'private' ? privateClients : networkSet(rule.networks)
+    if (scope !== privateClients) rule.networks = scope.ranges
+    scopes.set(rule, scope.matches)
+  }
   const ids = new Set(),
     entries = new Set(),
-    index = new Map()
+    index = new Map(),
+    reverseIndex = new Map()
   for (const rule of rules) {
     const { id, name, type, value, ttl, enabled } = rule
     const key = name + '/' + type + '/' + value
@@ -69,15 +93,26 @@ export function compileRewrites(input = []) {
       throw Error('Einträge mit gleichem Namen und Typ benötigen dieselbe TTL.')
     if (group.filter((r) => r.type === type).length >= 16)
       throw Error('Maximal 16 Adressen pro Name und Typ.')
+    if (type !== 'CNAME' && !name.startsWith('*.') && privateClients.matches(value)) {
+      const ip = canonical(value)
+      const records = reverseIndex.get(ip) ?? []
+      records.push(rule)
+      reverseIndex.set(ip, records)
+    }
     group.push(rule)
     index.set(name, group)
   }
-  function lookup(name) {
+  function lookup(name, clientIP, validate = false) {
+    const visible = (group) => {
+      if (!group || validate) return group
+      const matches = group.filter((rule) => !scopes.has(rule) || scopes.get(rule)(clientIP))
+      return matches.length ? matches : undefined
+    }
     if (!index.size) return
-    const exact = index.get(name)
+    const exact = visible(index.get(name))
     if (exact) return exact
     for (let dot = name.indexOf('.'); dot >= 0; dot = name.indexOf('.', dot + 1)) {
-      const match = index.get('*' + name.slice(dot))
+      const match = visible(index.get('*' + name.slice(dot)))
       if (match) return match
     }
   }
@@ -85,10 +120,35 @@ export function compileRewrites(input = []) {
     let current = group
     for (let i = 0; current?.[0].type === 'CNAME'; i++) {
       if (i >= maxChain) throw Error('CNAME-Schleife oder mehr als 12 aufeinanderfolgende Aliase.')
-      current = lookup(current[0].value)
+      current = lookup(current[0].value, undefined, true)
     }
   }
-  return { rules, lookup }
+  function reverse(name, clientIP) {
+    const ip = reverseAddress(name)
+    if (!ip || !privateClients.matches(ip)) return
+    const records = reverseIndex.get(canonical(ip))
+    return records?.find((r) => !scopes.has(r) || scopes.get(r)(clientIP)) ?? null
+  }
+  return { rules, lookup, reverse }
+}
+
+function reverseAddress(name) {
+  if (name.endsWith('.in-addr.arpa')) {
+    const ip = name.slice(0, -13).split('.').reverse().join('.')
+    if (isIP(ip) === 4) return ip
+  }
+  if (name.endsWith('.ip6.arpa')) {
+    const digits = name.slice(0, -9).split('.')
+    if (digits.length === 32 && digits.every((d) => /^[a-f0-9]$/.test(d)))
+      return digits.reverse().join('').match(/.{4}/g).join(':')
+  }
+}
+
+export function ptrReply(packet, q, rule) {
+  const header = localReply(packet, q, rule ? 0 : 3)
+  if (!rule) return header
+  header.writeUInt16BE(1, 6)
+  return Buffer.concat([header, record(Buffer.from([0xc0, 0x0c]), 12, rule.ttl, encodeName(rule.name))])
 }
 
 function encodeName(name) {
@@ -177,7 +237,7 @@ function appendTarget(records, data, name, type, visited) {
   return addresses
 }
 
-export async function rewriteReply(packet, q, first, settings, resolveTarget) {
+export async function rewriteReply(packet, q, first, settings, resolveTarget, clientIP) {
   const records = [],
     visited = new Set()
   let group = first,
@@ -202,7 +262,7 @@ export async function rewriteReply(packet, q, first, settings, resolveTarget) {
     if (reason) return { block: { ...reason, alias: name } }
     records.push(record(owner, 5, rule.ttl, encodeName(name)))
     if (q.type !== 1 && q.type !== 28) break
-    group = settings.rewrite(name)
+    group = settings.rewrite(name, clientIP)
     if (!group) {
       const target = await resolveTarget(name)
       if (target.event.block)

@@ -109,6 +109,7 @@ export async function createApplication(env, updates, restart) {
         return new URL(cluster.dohOrigin).origin
       },
       hosted,
+      dohClientMode: env.DOH_CLIENT_IP === 'direct' ? 'direct' : env.DOH_CLIENT_IP ? 'proxy' : 'off',
       h3,
       doq: env.DOQ_PORT || null,
       secure: origin.startsWith('https://'),
@@ -117,6 +118,7 @@ export async function createApplication(env, updates, restart) {
     }
     const github = githubUpdates(updates)
     const app = web({
+      clientIPMode: env.DOH_CLIENT_IP,
       protocols,
       stats,
       passkeys: passkeys(dir, origin),
