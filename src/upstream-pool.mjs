@@ -26,6 +26,7 @@ export function upstreamPool(settings, exchange, { retryMs = 5000, hedgeMs = 100
       const n = sorted.length
       return {
         server,
+        dnssecActive: settings.value.dnssec === true,
         ...(sample?.checked >= since && sample.checked < until
           ? sample
           : last && { checked: last.time, ms: last.ms, result: last.result, transport: last.transport }),

@@ -384,6 +384,29 @@ insight.addEventListener('close', () => {
 function measured(m) {
   return !!m.checked && !m.retryAt && ['NOERROR', 'NXDOMAIN'].includes(m.result)
 }
+function transportName(server, transport) {
+  return transport || { tls: 'DoT', quic: 'DoQ', tcp: 'TCP', udp: 'UDP' }[server.split(':')[0]]
+}
+function transportTag(name, fallback = false) {
+  if (!name) return ''
+  return (
+    '<span class="query-tag transport">' +
+    esc(name) +
+    '</span>' +
+    (fallback ? ' ' + badge('Fallback', 'warning') : '')
+  )
+}
+function upstreamTags(rows) {
+  const tags = [...new Set(rows.map((r) => r.transport).filter(Boolean))].map((t) => transportTag(t))
+  const enabled = rows.filter((r) => r.dnssecActive).length
+  if (enabled)
+    tags.push(
+      '<span class="query-tag secure" title="Aktuelle lokale Validierung für diesen Upstream">' +
+        (enabled === rows.length ? 'DNSSEC aktiv' : 'DNSSEC teils aktiv') +
+        '</span>',
+    )
+  return tags.length ? '<span class="upstream-tags">' + tags.join('') + '</span>' : ''
+}
 function timingRows(data) {
   // Cluster reports omit URL paths and query strings. Use configuration order
   // to distinguish multiple profiles on the same origin without exposing them.
@@ -404,7 +427,9 @@ function timingRows(data) {
       name: slot > 1 ? name + ' · #' + slot : name,
       protocol,
       node,
-      transport: m.transport,
+      hostname: host,
+      dnssecActive: m.dnssecActive,
+      transport: transportName(m.server, m.transport),
       result: !m.checked ? 'Ausstehend' : m.retryAt ? 'Pausiert · ' + m.result : m.result,
       latest: measured(m) ? m.ms : null,
       median: m.median,
@@ -619,7 +644,7 @@ async function explore(id, search = '', initialSort, relation) {
       if (rows.some((r) => r.avg == null)) notes.push('Für ältere Daten liegen teilweise nur Summen vor.')
       if (index === 1)
         notes.push(
-          'Nach Hostname zusammengefasst. Ø Antwortzeit misst die gesamte DNS-Auflösung ohne Cache-Treffer.',
+          'Nach Hostname zusammengefasst. Tags zeigen den letzten Transport je Knoten und die aktuelle DNSSEC-Einstellung. Ø Antwortzeit misst die gesamte DNS-Auflösung ohne Cache-Treffer.',
         )
     }
   } else if (timings) {
@@ -635,6 +660,9 @@ async function explore(id, search = '', initialSort, relation) {
       ...(byServer && { last: 'Zeitpunkt' }),
     }
     rows = timingRows(data)
+    notes.push(
+      'DNSSEC aktiv zeigt die aktuelle Einstellung des Knotens. Die HTTP-Version stammt aus der letzten Messung im Zeitraum.',
+    )
   } else {
     columns = {
       time: 'Beginn',
@@ -659,7 +687,12 @@ async function explore(id, search = '', initialSort, relation) {
   }
   if (missing?.length) notes.push('Fehlende Berichte · ' + missing.join(', '))
   const keys = Object.keys(columns)
+  const upstreams = index === 1 ? timingRows(data) : []
   const format = (row, k) => {
+    if (k === 'name' && index === 1)
+      return esc(row.name) + upstreamTags(upstreams.filter((m) => m.hostname === row.name.toLowerCase()))
+    if (timings && k === 'transport') return upstreamTags([row]) || '–'
+    if (timings && k === 'protocol') return badge(row.protocol)
     const v = row[k]
     if (v == null) return '–'
     if (k === 'last' && timings) return traceDate.format(v)
@@ -690,6 +723,7 @@ async function explore(id, search = '', initialSort, relation) {
         [
           r.name,
           r.protocol,
+          r.transport,
           r.node,
           r.result,
           index === 0 && !r.alias && Object.hasOwn(state.clientNames, r.name)
@@ -1020,8 +1054,8 @@ function upstreamBars(data) {
     }
     function row(m) {
       const label = grouped
-        ? `<div class="upstream-node">${icon('cluster')}<b>${esc(m.node)}${m.transport ? '<small>' + esc(m.transport) + '</small>' : ''}</b></div>`
-        : `<div><b>${esc(m.name)}</b><small>${esc(m.protocol)}${m.transport ? ' · ' + esc(m.transport) : ''}</small></div>`
+        ? `<div class="upstream-node">${icon('cluster')}<b>${esc(m.node)}${upstreamTags([m])}</b></div>`
+        : `<div><b>${esc(m.name)}</b>${upstreamTags([m]) || '<small>' + esc(m.protocol) + '</small>'}</div>`
       const latest =
         m.latest != null
           ? '<b>' + num(m.latest) + ' ms</b>'
@@ -1758,7 +1792,7 @@ function timeBadge(url) {
   const good = m.result === 'NOERROR' || m.result === 'NXDOMAIN'
   return (
     badge((good ? '' : m.result + ' · ') + num(m.ms) + ' ms', good ? 'forward' : 'errors') +
-    `<small>${m.transport ? esc(m.transport) + ' · ' : ''}${m.test ? 'Test' : 'Anfrage'} · ${new Date(m.checked).toLocaleTimeString('de-AT')}</small>`
+    `<small>${transportTag(transportName(url, m.transport))} ${m.test ? 'Test' : 'Anfrage'} · ${new Date(m.checked).toLocaleTimeString('de-AT')}</small>`
   )
 }
 function upstreamRow(url) {
@@ -1810,19 +1844,18 @@ const probeLabels = {
   legacy: 'Update erforderlich',
   pending: 'Prüfung läuft …',
 }
-function probeRow(url, { node, status, reason, ms, transport }) {
+function probeRow(url, { node, status, reason, ms, transport, dnssecActive }) {
   const scheme = url.split(':')[0]
   const fallback = transport && scheme === 'h3' && transport !== 'HTTP/3'
-  const protocol =
-    transport ?? (ms != null ? { tls: 'DoT', quic: 'DoQ', tcp: 'TCP', udp: 'DNS' }[scheme] : undefined)
+  const protocol = transportName(url, transport)
   const message = probeReasons[reason]
   const port =
     scheme === 'tls' && ['timeout', 'refused', 'network'].includes(reason)
       ? ' · TCP ' + (new URL(url).port || 853)
       : ''
   return `<div class="probe-node" role="row"><span role="cell">${icon('cluster')}<b>${esc(node)}</b></span>
-    <div role="cell">${badge(probeLabels[status], status === 'supported' ? 'forward' : status === 'failed' ? 'errors' : '')}${message ? '<small>' + esc(message + port) + '</small>' : ''}</div>
-    <span role="cell">${esc(protocol ?? '–')}${fallback ? ' · Fallback' : ''}</span>
+    <div role="cell">${badge(status === 'supported' && dnssecActive ? 'DNSSEC aktiv' : probeLabels[status], status === 'supported' ? 'forward' : status === 'failed' ? 'errors' : '')}${message ? '<small>' + esc(message + port) + '</small>' : ''}</div>
+    <span role="cell">${transportTag(protocol, fallback) || '–'}</span>
     <span role="cell">${ms == null ? '–' : num(ms) + ' ms'}</span></div>`
 }
 function probeTable(url, values) {
@@ -1847,7 +1880,9 @@ function renderProbes() {
     const title =
       values?.length > 1
         ? 'DNSSEC · ' + passed + ' von ' + values.length + ' Knoten'
-        : (probeLabels[result?.status] ?? 'Adresse eingeben')
+        : supported && values?.[0]?.dnssecActive
+          ? 'DNSSEC aktiv'
+          : (probeLabels[result?.status] ?? 'Adresse eingeben')
     row.querySelector('.probe').innerHTML = badge(
       title,
       supported ? 'forward' : result?.status === 'failed' ? 'errors' : '',
@@ -1874,7 +1909,11 @@ function checkServers(force = false) {
       URL.canParse(server) &&
       new URL(server).hostname &&
       old?.status !== 'pending' &&
-      (force || !(old?.until > Date.now()))
+      (force ||
+        !(old?.until > Date.now()) ||
+        (old.retrySync <= Date.now() &&
+          state.config.upstreams.includes(server) &&
+          old.nodes.some((n) => !!n.dnssecActive !== state.config.dnssec)))
     )
   })
   const batch = { status: 'pending' }
@@ -1906,6 +1945,7 @@ function checkServers(force = false) {
         probes.set(url, {
           status,
           nodes: rows,
+          retrySync: Date.now() + 30000,
           until: Date.now() + (status === 'supported' ? 300000 : 30000),
         })
       })
@@ -2589,6 +2629,14 @@ async function load(auto = false) {
     if (shared(state) !== shared(data)) auto = false
   }
   if (data.cluster.role === 'single') scope = ''
+  if (
+    state &&
+    (state.config.dnssec !== data.config.dnssec ||
+      JSON.stringify(state.config.upstreams) !== JSON.stringify(data.config.upstreams))
+  ) {
+    probes.clear()
+    if (page === 'upstreams') auto = false
+  }
   const updateChanged = JSON.stringify(state?.updates) !== JSON.stringify(data.updates)
   const logChanged =
     state?.config.logging !== data.config.logging || state?.config.queryLimit !== data.config.queryLimit
@@ -2602,8 +2650,19 @@ async function load(auto = false) {
   stopLoginKey()
   $('#login').hidden = true
   $('#shell').hidden = false
-  if (auto && page === 'upstreams') displayTimes()
-  else if (auto && page === 'cache' && $('#cacheResults')) await showCache()
+  if (auto && page === 'upstreams') {
+    displayTimes()
+    // A replica may have answered the probe before its next configuration sync.
+    const pendingSync = data.config.upstreams.some((url) => {
+      const probe = probes.get(url)
+      return (
+        probe?.status === 'supported' &&
+        probe.nodes.some((n) => !!n.dnssecActive !== data.config.dnssec) &&
+        Date.now() >= probe.retrySync
+      )
+    })
+    if (pendingSync) checkServers()
+  } else if (auto && page === 'cache' && $('#cacheResults')) await showCache()
   else if (auto && page === 'log' && $('#records')) {
     if (logCursors.length === 1 || !state.config.logging) void records(!state.config.logging)
   } else if (auto && page === 'failover' && $('#failoverStatus'))

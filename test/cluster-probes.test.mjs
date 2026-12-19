@@ -92,7 +92,13 @@ test('Prüft pro Clusterknoten alle Upstreams, meldet tatsächlichen Transport u
   assert.throws(() => guard('https://different.example'))
   const fromReplica = members[0].stats.probes.probe(servers)
   await publish()
-  assert.deepEqual(await fromReplica, nodes)
+  assert(nodes.every((n) => n.results.every((r) => !r.dnssecActive)))
+  const after = await fromReplica
+  assert(after.every((n) => n.results.every((r) => r.dnssecActive === true)))
+  assert.deepEqual(
+    after,
+    nodes.map((n) => ({ ...n, results: n.results.map((r) => ({ ...r, dnssecActive: true })) })),
+  )
   await assert.rejects(members[0].stats.probes.probe(['https://other.example']))
   await assert.rejects(primary.probes.requested(['unknown']))
 })

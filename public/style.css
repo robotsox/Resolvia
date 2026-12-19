@@ -1672,6 +1672,17 @@ form#protocolForm.manage {
 .query-tag bdi {
   min-width: 0;
 }
+.upstream-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+}
+.query-tag.transport {
+  color: var(--accent);
+  background: var(--tint);
+}
 .query-tag.secure {
   color: #067647;
   background: #12b76a1a;

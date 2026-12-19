@@ -13,13 +13,19 @@ function validate(values) {
 }
 function clean(results, servers) {
   check(Array.isArray(results) && results.length === servers.length)
-  return results.map(({ status, ms, transport, reason }, i) => {
+  return results.map(({ status, ms, transport, reason, dnssecActive }, i) => {
     check(['supported', 'unknown', 'failed', 'missing', 'legacy'].includes(status))
     const http = /^(https|h3):/.test(servers[i])
     if (transport !== undefined) check(http && protocols.includes(transport))
     if (ms !== undefined) check(Number.isFinite(ms) && ms >= 0 && ms <= 120000)
     if (status === 'supported') check(ms !== undefined && (!http || transport !== undefined) && !reason)
-    return { status, ms, transport, ...(reasons.includes(reason) && { reason }) }
+    return {
+      status,
+      ms,
+      transport,
+      ...(dnssecActive === true && { dnssecActive: true }),
+      ...(reasons.includes(reason) && { reason }),
+    }
   })
 }
 
@@ -47,7 +53,8 @@ export function clusterProbes(cluster, config, dns, hosts, broker, capability) {
               .finally(() => active.delete(target)),
           )
         }
-        return active.get(target)
+        const result = await active.get(target)
+        return { ...result, dnssecActive: config.value.dnssec && config.value.upstreams.includes(target) }
       }),
     )
   }

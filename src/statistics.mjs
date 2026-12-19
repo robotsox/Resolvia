@@ -174,6 +174,7 @@ function windowReport(data, aggregate = false, detailed = false) {
         ['h3:', 'https:', 'tls:', 'udp:', 'tcp:', 'quic:'].includes(url.protocol) && url.host.length <= 256,
       )
       return {
+        ...(typeof m.dnssecActive === 'boolean' && { dnssecActive: m.dnssecActive }),
         server: url.protocol + '//' + url.host,
         checked: typeof m.checked === 'number' && m.checked ? timestamp(m.checked) : !!m.checked,
         ...(trace && { trace }),
