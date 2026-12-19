@@ -174,6 +174,12 @@ export function web({
         const data = await read(req, 4 * 1024 * 1024)
         if (!authorized()) return error(403, 'Kein Zugriff')
         const operation = url.searchParams.get('operation')
+        if (operation === 'dnssec') {
+          if (!canProbe()) return error(429, 'Bitte kurz warten und erneut prüfen.')
+          const result = await stats.probes.requested(JSON.parse(data).fingerprints)
+          if (!authorized()) return error(403, 'Kein Zugriff')
+          return send(200, result)
+        }
         if (operation === 'history') {
           const { period, data: supplied } = JSON.parse(data)
           const result = await stats.historical(
@@ -524,11 +530,20 @@ export function web({
         }
       } else if (path === '/api/upstream-dnssec') {
         if (!canProbe()) return error(429, 'Bitte kurz warten und erneut prüfen.')
-        const { server } = await json()
-        const source = endpoint(server, false, settings.allowPrivate).href
-        if ((cluster.sync || cluster.joining) && !settings.value.upstreams.includes(source))
+        const { server, servers } = await json()
+        const batch = servers ?? [server]
+        if (!Array.isArray(batch) || !batch.length || batch.length > 4)
+          return error(400, 'Bitte 1 bis 4 Server wählen.')
+        const sources = batch.map((s) => endpoint(s, false, settings.allowPrivate).href)
+        if ((cluster.sync || cluster.joining) && sources.some((s) => !settings.value.upstreams.includes(s)))
           return error(403, 'Nur gespeicherte Server prüfen.')
-        return send(200, await dns.probeDnssec(source))
+        const membership = cluster.identity
+        const local = cluster.state().name
+        const nodes = stats?.probes
+          ? await stats.probes.probe(sources)
+          : [{ node: local, results: await Promise.all(sources.map((s) => dns.probeDnssec(s))) }]
+        if (!authenticated() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
+        return send(200, { nodes, ...(!servers && nodes.find((n) => n.node === local)?.results[0]) })
       } else if (path === '/api/upstream-test') {
         if (!canBenchmark()) return error(429, 'Bitte kurz warten und erneut messen.')
         await json()
@@ -573,10 +588,22 @@ export function web({
         else if (data.action === 'clearCache') dns.clearCache()
         else {
           if (cluster.sync || cluster.joining) return error(403, 'Einstellungen am Hauptserver ändern')
-          if (data.action === 'upstreams' && data.dnssec && !canProbe())
-            return error(429, 'Bitte kurz warten und erneut prüfen.')
-          if (cluster.ha) await cluster.change('settings', data)
-          else await settings.update(data)
+          let checkDnssec
+          if (data.action === 'upstreams') {
+            if (data.dnssec === undefined) data.dnssec = settings.value.dnssec
+            if (data.dnssec) {
+              if (!canProbe()) return error(429, 'Bitte kurz warten und erneut prüfen.')
+              const membership = cluster.identity
+              const revision = settings.revision
+              if (stats?.probes) checkDnssec = await stats.probes.activation(data.upstreams)
+              if (!authenticated() || cluster.sync || cluster.joining || membership !== cluster.identity)
+                return error(403, 'Kein Zugriff')
+              if (revision !== settings.revision)
+                throw Error('Einstellungen wurden geändert. Bitte neu laden.')
+            }
+          }
+          if (cluster.ha) await cluster.change('settings', data, checkDnssec)
+          else await settings.update(data, checkDnssec)
           if (data.action === 'retention') dns.checkpoint(false)
           else if (data.action === 'cacheLimit') dns.reconcile()
           else if (!['listInterval', 'clientLabels'].includes(data.action)) dns.clearCache()

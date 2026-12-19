@@ -1326,14 +1326,7 @@ function dashboard() {
           .join(''),
       )
     : ''
-  return (
-    selector +
-    note +
-    (selected.truncated
-      ? '<p class="notice">Ranglisten berücksichtigen je Host die häufigsten 500 Einträge je Kategorie.</p>'
-      : '') +
-    dashboardBody(selected, detail)
-  )
+  return selector + note + dashboardBody(selected, detail)
 }
 function dashboardBody(state, detail) {
   const series = periodSeries(state)
@@ -1772,7 +1765,7 @@ function upstreamRow(url) {
     <input name="target" aria-label="Eigene Serveradresse ohne Protokoll" placeholder="${esc(presets[0])}" maxlength="2000" value="${esc(target)}" ${presets.includes(target) ? 'hidden' : ''} required></div>
     <div class="speed"><div class="timing">${timeBadge(url)}</div><div class="probe" aria-live="polite"></div></div>
     <div class="toolbar"><button type="button" aria-label="Priorität erhöhen" data-click="upPriority">↑</button><button type="button" aria-label="Priorität senken" data-click="downPriority">↓</button><button type="button" aria-label="Server entfernen" data-click="removeUpstream">${icon('trash')}</button></div>
-    </div>`
+    <div class="probe-nodes"></div></div>`
 }
 function selectedUpstream(row) {
   const scheme = row.querySelector('[name=scheme]').value
@@ -1790,6 +1783,45 @@ function displayTimes() {
   }
 }
 const probes = new Map()
+const probeReasons = {
+  timeout: 'Zeitüberschreitung',
+  refused: 'Verbindung abgelehnt',
+  tls: 'TLS-Prüfung fehlgeschlagen',
+  lookup: 'Servername nicht aufgelöst',
+  network: 'Verbindung fehlgeschlagen',
+  policy: 'Lokale Netzregel',
+  proof: 'Nachweis ungültig oder fehlt',
+  response: 'Nachweis nicht verfügbar',
+}
+const probeLabels = {
+  supported: 'DNSSEC möglich',
+  failed: 'DNSSEC fehlgeschlagen',
+  unknown: 'DNSSEC unbestimmt',
+  missing: 'Kein Bericht',
+  legacy: 'Update erforderlich',
+  pending: 'Prüfung läuft …',
+}
+function probeRow(url, { node, status, reason, ms, transport }) {
+  const scheme = url.split(':')[0]
+  const fallback = transport && scheme === 'h3' && transport !== 'HTTP/3'
+  const protocol =
+    transport ?? (ms != null ? { tls: 'DoT', quic: 'DoQ', tcp: 'TCP', udp: 'DNS' }[scheme] : undefined)
+  const message = probeReasons[reason]
+  const port =
+    scheme === 'tls' && ['timeout', 'refused', 'network'].includes(reason)
+      ? ' · TCP ' + (new URL(url).port || 853)
+      : ''
+  return `<div class="probe-node" role="row"><span role="cell">${icon('cluster')}<b>${esc(node)}</b></span>
+    <div role="cell">${badge(probeLabels[status], status === 'supported' ? 'forward' : status === 'failed' ? 'errors' : '')}${message ? '<small>' + esc(message + port) + '</small>' : ''}</div>
+    <span role="cell">${esc(protocol ?? '–')}${fallback ? ' · Fallback' : ''}</span>
+    <span role="cell">${ms == null ? '–' : num(ms) + ' ms'}</span></div>`
+}
+function probeTable(url, values) {
+  if (!values?.length) return ''
+  return `<div role="table" aria-label="DNSSEC-Prüfung nach Knoten"><div class="probe-node probe-head" role="row">
+    <span role="columnheader">Knoten</span><span role="columnheader">DNSSEC</span><span role="columnheader">Transport</span><span role="columnheader">Antwortzeit</span></div>
+    ${values.map((v) => probeRow(url, v)).join('')}</div>`
+}
 function renderProbes() {
   const form = $('#upstreams')
   if (!form) return
@@ -1801,58 +1833,75 @@ function renderProbes() {
     const supported = result?.status === 'supported'
     ready &&= supported
     pending ||= result?.status === 'pending'
+    const values = result?.nodes
+    const passed = values?.filter((n) => n.status === 'supported').length
     const title =
-      {
-        supported: 'DNSSEC möglich',
-        failed: 'DNSSEC fehlgeschlagen',
-        unknown: 'DNSSEC unbestimmt',
-        pending: 'DNSSEC wird geprüft …',
-      }[result?.status] ?? 'Adresse eingeben'
-    const transport = result?.transport
-    const fallback = transport && url.startsWith('h3:') && transport !== 'HTTP/3'
-    row.querySelector('.probe').innerHTML =
-      badge(title, supported ? 'forward' : result?.status === 'failed' ? 'errors' : '') +
-      (result?.ms != null
-        ? `<small>Test · ${transport ? esc(transport) + (fallback ? ' (Fallback)' : '') + ' · ' : ''}${num(result.ms)} ms</small>`
-        : '')
+      values?.length > 1
+        ? 'DNSSEC · ' + passed + ' von ' + values.length + ' Knoten'
+        : (probeLabels[result?.status] ?? 'Adresse eingeben')
+    row.querySelector('.probe').innerHTML = badge(
+      title,
+      supported ? 'forward' : result?.status === 'failed' ? 'errors' : '',
+    )
+    row.querySelector('.probe-nodes').innerHTML = probeTable(url, values)
   }
   const toggle = form.elements.dnssec
   toggle.disabled = readonly() || (!ready && !toggle.checked)
   const submit = form.querySelector('button[type=submit]')
   if (submit) submit.disabled = readonly() || (toggle.checked && !ready)
   $('#probeHint').textContent = ready
-    ? 'Alle ausgewählten Server haben den DNSSEC-Test bestanden.'
+    ? 'Alle angezeigten DNSSEC-Prüfungen waren erfolgreich.'
     : pending
-      ? 'DNSSEC wird nach erfolgreicher Prüfung aller Server verfügbar.'
-      : 'Für DNSSEC müssen alle Server den Test bestehen. Auswahl ändern, erneut messen oder DNSSEC deaktivieren.'
+      ? 'Die Knoten prüfen die Server. Der erste Clusterbericht kann bis zu 36 Sekunden dauern.'
+      : 'Für DNSSEC muss jeder Knoten alle Server erfolgreich prüfen. Auswahl ändern, erneut messen oder DNSSEC deaktivieren.'
 }
 function checkServers(force = false) {
   const rows = document.querySelectorAll('.upstream-row')
   const sources = new Set(Array.from(rows, selectedUpstream))
   for (const url of probes.keys()) if (!sources.has(url)) probes.delete(url)
-  for (const server of sources) {
+  const servers = [...sources].filter((server) => {
     const old = probes.get(server)
-    if (
-      !URL.canParse(server) ||
-      !new URL(server).hostname ||
-      old?.status === 'pending' ||
-      (!force && old?.until > Date.now())
+    return (
+      URL.canParse(server) &&
+      new URL(server).hostname &&
+      old?.status !== 'pending' &&
+      (force || !(old?.until > Date.now()))
     )
-      continue
-    const entry = { status: 'pending' }
-    probes.set(server, entry)
-    api('upstream-dnssec', { server })
-      .catch(() => ({ status: 'unknown' }))
-      .then((result) => {
-        if (probes.get(server) !== entry) return
-        probes.set(server, {
-          ...result,
-          until: Date.now() + (result.status === 'supported' ? 300000 : 30000),
-        })
-        renderProbes()
-      })
-  }
+  })
+  const batch = { status: 'pending' }
+  for (const server of servers) probes.set(server, batch)
   renderProbes()
+  if (!servers.length) return
+  const known = [
+    ...new Set([
+      state.cluster.name,
+      ...(state.hosts ?? []),
+      ...(state.cluster.peers ?? []).map((n) => n.name),
+    ]),
+  ]
+  api('upstream-dnssec', { servers })
+    .catch(() => ({ nodes: known.map((node) => ({ node, results: [] })) }))
+    .then(({ nodes }) => {
+      servers.forEach((url, index) => {
+        if (probes.get(url) !== batch) return
+        const rows = nodes.map(({ node, results }) => ({
+          node,
+          ...(results[index] ?? { status: 'missing' }),
+        }))
+        const status =
+          rows.length && rows.every((r) => r.status === 'supported')
+            ? 'supported'
+            : rows.some((r) => r.status === 'failed')
+              ? 'failed'
+              : 'unknown'
+        probes.set(url, {
+          status,
+          nodes: rows,
+          until: Date.now() + (status === 'supported' ? 300000 : 30000),
+        })
+      })
+      renderProbes()
+    })
 }
 function upstreams() {
   return (
@@ -1869,12 +1918,13 @@ function upstreams() {
     <p id="strategyInfo" class="notice">${strategies[state.config.strategy][1]}</p>
     <label class="accept"><input type="checkbox" name="dnssec" ${state.config.dnssec ? 'checked' : ''} ${readonly() ? 'disabled' : ''}>DNSSEC lokal validieren</label>
     <p>Prüft Signaturen bis zur DNS-Wurzel. Ungültige oder nicht prüfbare Antworten führen zu SERVFAIL. Nachweislich unsignierte Domains bleiben erreichbar. Nutze Upstreams, die DNSSEC-Daten vollständig liefern.</p>
+    ${state.cluster.role === 'primary' ? '<p>Die Knoten erhalten die ausgewählten Serveradressen inklusive Pfad bereits beim Test vor dem Speichern.</p>' : ''}
     <p id="probeHint" role="status" class="notice"></p>
     <div id="serverRows">${state.config.upstreams.map(upstreamRow).join('')}</div>
     ${readonly() ? '' : `<div class="row"><button type="button" data-click="addUpstream">${icon('plus')}Server hinzufügen</button><button class="primary" type="submit">Speichern</button></div>`}
     </form>
     <p>DoH nutzt HTTP/2 und wechselt bei Ankündigung auf HTTP/3. Die Auswahl HTTP/3 bevorzugt QUIC. Bei Verbindungsproblemen wechselt Resolvia zum selben Server über TLS mit HTTP/2 oder HTTP/1.1.</p><p>Bis zu vier Server. Eigene Adressen ohne Protokoll eintragen, bei DoH mit Pfad. Die Dauer enthält den Verbindungsaufbau, falls eine neue Verbindung nötig war.</p>
-    <p>Die Auswahl prüft example.org (A) automatisch mit Signaturen und Vertrauenskette. Eigene Adressen werden beim Verlassen des Felds geprüft. „Zeiten messen“ wiederholt die Prüfung und fragt example.org (A) parallel bei allen gespeicherten Servern ab. Lokaler Cache und Statistiken bleiben unverändert.</p>`,
+    <p>Jeder Knoten prüft example.org (A) mit Signaturen und Vertrauenskette. Die Zeilen zeigen den tatsächlichen Transport und die Antwortzeit dieser Testabfrage. Eigene Adressen werden beim Verlassen des Felds geprüft. „Zeiten messen“ wiederholt die Prüfung und fragt example.org (A) parallel bei allen gespeicherten Servern ab. Lokaler Cache und Statistiken bleiben unverändert.</p>`,
       button('measure', 'Zeiten messen', 'time'),
     ) +
     card(
@@ -2496,8 +2546,11 @@ async function load(auto = false) {
     state &&
     (state.cluster.instance !== data.cluster.instance ||
       state.cluster.role !== data.cluster.role ||
-      state.cluster.peers?.length !== data.cluster.peers?.length)
+      JSON.stringify(state.hosts) !== JSON.stringify(data.hosts) ||
+      JSON.stringify(state.cluster.peers?.map((n) => n.name)) !==
+        JSON.stringify(data.cluster.peers?.map((n) => n.name)))
   ) {
+    probes.clear()
     insight.close()
     scope = data.cluster.role === 'single' ? '' : '*'
     if (scope && (!location.hash || location.hash === '#dashboard') && !data.dashboard) {

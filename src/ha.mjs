@@ -255,7 +255,7 @@ export async function highAvailability({
       settingUp = false
     }
   }
-  async function change(kind, input) {
+  async function change(kind, input, checkDnssec) {
     if (!ballot) throw unavailable()
     return ballot.change(async (data) => {
       if (kind === 'failover') return { ...data, failover: input }
@@ -267,7 +267,7 @@ export async function highAvailability({
         const rev = draft.revision
         await draft.refreshDue(now(), ballot.writable)
         if (rev === draft.revision) return
-      } else await draft.update(input)
+      } else await draft.update(input, checkDnssec)
       return { ...data, snapshot: { ...data.snapshot, ...draft.exportData() } }
     })
   }
@@ -314,7 +314,7 @@ export async function highAvailability({
       const { data } = await download(target, {
         token: credential(group.secret, group.name),
         json,
-        timeout: operation === 'lookup' ? 30000 : 4000,
+        timeout: operation === 'dnssec' ? 42000 : operation === 'lookup' ? 30000 : 4000,
         limit: 1024 * 1024,
         allowPrivate: privateIPs,
       })

@@ -82,9 +82,9 @@ export function relationRows() {
   return { record, merge, result }
 }
 
-// Replicas connect outbound only. Deliver one-time filters over their existing
-// authenticated statistics exchange. Only grouped counts return to the primary.
-export function relationBroker(cluster, dns, hosts, available, archive) {
+// Replicas connect outbound only. Deliver one-time filters and upstream tests
+// over their authenticated statistics exchange. Never return individual queries.
+export function relationBroker(cluster, dns, hosts, available, archive, probe) {
   const pending = new Map()
   let followUp,
     generation = 0
@@ -96,9 +96,10 @@ export function relationBroker(cluster, dns, hosts, available, archive) {
   function forget(node) {
     for (const task of pending.values()) if (!node || task.nodes.has(node)) task.finish(node)
   }
-  function tasks(node) {
+  function tasks(node, canProbe = true) {
     const jobs = []
     for (const [id, task] of pending) {
+      if (task.filter.probe && !canProbe) continue
       if (task.nodes.has(node) && !task.sent.has(node)) {
         task.sent.add(node)
         jobs.push({ id, filter: task.filter })
@@ -119,9 +120,11 @@ export function relationBroker(cluster, dns, hosts, available, archive) {
       if (typeof id !== 'string' || id.length !== 36 || exchange !== cluster.stats) return
       let data
       try {
-        data = filter?.archive
-          ? await archive(bounds(filter.archive))
-          : await dns.relations(relationFilter(filter), limit)
+        data = filter?.probe
+          ? await probe(filter.probe)
+          : filter?.archive
+            ? await archive(bounds(filter.archive))
+            : await dns.relations(relationFilter(filter), limit)
       } catch {}
       if (before !== generation || exchange !== cluster.stats) return
       await exchange({ id, data }, '', false, 'result')
@@ -176,12 +179,12 @@ export function relationBroker(cluster, dns, hosts, available, archive) {
     )
     return { ...summary.result(), missing }
   }
-  async function gather(nodes, missing, filter, merge, prepare) {
+  async function gather(nodes, missing, filter, merge, prepare, timeout = 25000) {
     check(pending.size < 4)
     const id = randomUUID()
     const waiting = new Promise((resolve) => {
       if (!nodes.size) return resolve()
-      const timer = setTimeout(() => finish(), 25000)
+      const timer = setTimeout(() => finish(), timeout)
       function finish(node, data) {
         if (!node) {
           missing.push(...nodes)

@@ -1,3 +1,4 @@
+import { clusterProbes } from './cluster-probes.mjs'
 import { grid, bounds } from './period.mjs'
 import { relationBroker } from './relations.mjs'
 const fields = [
@@ -338,7 +339,15 @@ export function statistics(cluster, dns, config, now = Date.now) {
       now() - item.seen <= 90000
     )
   }
-  const broker = relationBroker(cluster, dns, hosts, available, archived)
+  const broker = relationBroker(cluster, dns, hosts, available, archived, (servers) => probes.local(servers))
+  const probes = clusterProbes(cluster, config, dns, hosts, broker, (node) => {
+    const peer = peers.get(node)
+    if (!peer) return
+    if (now() - peer.seen > 90000) return 'missing'
+    if (!peer.probe) return 'legacy'
+    return 'ready'
+  })
+  const tasks = (node) => broker.tasks(node, peers.get(node)?.probe === true)
   // Reuse the outbound job channel for historical queries. Only the requested
   // window travels over the wire, never the underlying log or full archive.
   async function historical(view, detailed, period, requester, supplied) {
@@ -421,9 +430,16 @@ export function statistics(cluster, dns, config, now = Date.now) {
     const windows = {}
     if (input.windows) for (const period of [4, 24]) windows[period] = windowReport(input.windows[period])
     check([4, 24, 96].includes(input.period ?? 96))
-    peers.set(node, { seen: now(), data: report(input), archive: input.archive === 1, relations, windows })
+    peers.set(node, {
+      seen: now(),
+      data: report(input),
+      archive: input.archive === 1,
+      probe: input.probe === 1,
+      relations,
+      windows,
+    })
     const response = primary(view, detailed, input.period)
-    if (relations) response.jobs = broker.tasks(node)
+    if (relations) response.jobs = tasks(node)
     return response
   }
   async function exchange(view, detailed, period = 96) {
@@ -431,7 +447,7 @@ export function statistics(cluster, dns, config, now = Date.now) {
     // Keep the 24-hour report readable by older masters. Short windows have
     // independent top-N rankings, never inferred from the last activity.
     const result = await exchangeStats(
-      { ...local(true, 96, true), relations: 1, archive: 1, period },
+      { ...local(true, 96, true), relations: 1, archive: 1, probe: 1, period },
       view,
       detailed,
     )
@@ -499,7 +515,8 @@ export function statistics(cluster, dns, config, now = Date.now) {
     view,
     forget,
     lookup: broker.lookup,
-    tasks: broker.tasks,
+    tasks,
+    probes,
     deliver: broker.deliver,
     reset() {
       broker.stop()

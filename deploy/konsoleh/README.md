@@ -1,4 +1,4 @@
-# Resolvia 0.5.7 auf einem Hetzner Managed Server
+# Resolvia 0.5.8 auf einem Hetzner Managed Server
 
 Dieses Paket startet das Adminportal und DNS-over-HTTPS (DoH) als Node.js-Webanwendung. HTTPS übernimmt Hetzner. Für dieses Beispiel bleibt der vServer unter `dns-01.tl-systems.eu` der Hauptserver. Der Managed Server bekommt die separate Adresse `dns-02.tl-systems.eu`. Für einen Einzelserver dieselben Schritte ohne Clusterbeitritt durchführen. Die Beispielnamen an die eigene Installation anpassen.
 
@@ -65,6 +65,10 @@ Im klassischen Cluster unter **Cluster → Cluster verlassen** kann sich der Kno
 ## Ports und Wartung
 
 Der konsoleH-Modus stellt HTTP für den vorgeschalteten Webserver bereit. Klassisches DNS auf TCP/UDP 53, DoT auf TCP 853 und DoQ auf UDP 853 auf dem vServer belassen. Eingehende Firewalländerungen für Managed Server erfordern laut [Hetzner](https://docs.hetzner.com/de/managed/administration-on-konsoleh/managed-firewall/) eine autorisierte Supportanfrage. Eine Portfreigabe alleine startet keinen Listener. Externes HTTP/3 hängt vom HTTPS-Frontend ab. Für die optionalen QUIC-Upstreams sind zusätzlich das native npm-Modul und passende ausgehende UDP-Freigaben nötig.
+
+**Ausgehendes DoT zu einem Upstream** wird direkt unter **Upstream-Server → DoT · TLS** eingerichtet. Dafür ist kein lokaler Listener erforderlich. `DOT_PORT` bei `KONSOLEH=1` weglassen, sonst verweigert Resolvia den Start. Für die Standardverbindung muss der Hosting-Nutzer den gewählten Upstream über TCP 853 erreichen. Bei Zeitüberschreitungen die Zieladresse und gegebenenfalls die ausgehende Firewallregel über eine autorisierte Supportanfrage in konsoleH prüfen lassen. [Hetzner-Portfreigaben unter 1024](https://docs.hetzner.com/de/managed/administration-on-konsoleh/openports/) erfordern einen Managed Server. Für DoT einen vom Anbieter unterstützten TLS-Hostnamen verwenden. Als Alternative steht DoH über HTTPS zur Verfügung.
+
+**Eingehendes DoT von Endgeräten** erfordert einen eigenen TLS-Dienst. Der konsoleH-Webserver leitet HTTP an die App weiter. Für DoT einen separaten Namen verwenden, der ausschließlich auf DoT-fähige Knoten zeigt.
 
 Vor Updates `.env`, `data/` und `.resolvia-updates/` sichern, soweit vorhanden. Das signierte Webupdate unter **Updates** prüfen und bestätigen. Beim Wechsel von 0.4.4 auf 0.4.5 noch einmal in konsoleH neu starten. Sobald 0.4.5 läuft, aktiviert Resolvia bestätigte Webupdates automatisch im selben Node.js-Prozess. Während des Neustarts kann der Dienst kurz nicht erreichbar sein. Anschließend wieder anmelden. Änderungen an der Basisinstallation und den Umgebungsvariablen benötigen weiterhin einen Neustart in konsoleH.
 

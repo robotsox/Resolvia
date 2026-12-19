@@ -1354,6 +1354,80 @@ form#upstreams {
   padding: 18px 0;
   border-top: 1px solid var(--line);
 }
+.probe-nodes {
+  grid-column: 1/-1;
+  min-width: 0;
+}
+.probe-nodes:empty {
+  display: none;
+}
+.probe-nodes [role='table'] {
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  overflow: hidden;
+}
+.probe-node {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 0.7fr);
+  gap: 10px;
+  padding: 10px 14px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.probe-node + .probe-node {
+  border-top: 1px solid var(--line);
+}
+.probe-node > :first-child {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.probe-node svg {
+  width: 16px;
+  height: 16px;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.probe-node small {
+  display: block;
+  color: var(--gray);
+  margin-top: 3px;
+}
+.probe-node > :last-child {
+  text-align: right;
+}
+.probe-head {
+  background: var(--bg);
+  color: var(--gray);
+  font-size: 12px;
+  font-weight: 500;
+}
+@media (max-width: 680px) {
+  .probe-node {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+    gap: 5px 10px;
+    padding: 11px;
+  }
+  .probe-node > :nth-child(2) {
+    text-align: right;
+  }
+  .probe-head {
+    display: none;
+  }
+  .probe-head + .probe-node {
+    border-top: 0;
+  }
+  .probe-node > :nth-child(n + 3) {
+    color: var(--gray);
+    font-size: 12px;
+  }
+  .probe-node .badge {
+    white-space: normal;
+  }
+}
 .upstream-row select,
 .upstream-row input {
   width: 100%;

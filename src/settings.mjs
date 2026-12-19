@@ -378,10 +378,10 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
         if (typeof dnssec !== 'boolean') throw Error('Ungültige DNSSEC-Einstellung')
         const unique = [...new Set(values)]
         if (dnssec) {
-          const transport = dnsTransport(allowPrivate)
+          const transport = probe === probeDnssec ? dnsTransport(allowPrivate) : null
           const version = revision
           try {
-            const results = await Promise.all(unique.map((value) => probe(value, transport.exchange)))
+            const results = await Promise.all(unique.map((value) => probe(value, transport?.exchange)))
             const failed = results.findIndex((r) => r.status !== 'supported')
             if (failed >= 0)
               throw Error(
@@ -391,7 +391,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
               )
             if (version !== revision) throw Error('Einstellungen wurden geändert. Bitte neu laden.')
           } finally {
-            transport.close()
+            transport?.close()
           }
         }
         save({ upstreams: unique, strategy, dnssec })

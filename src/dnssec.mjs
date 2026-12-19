@@ -209,12 +209,31 @@ export function dnssecValidator(exchange, root = anchors) {
 // A fresh chain per diagnostic tests the selected endpoint including DNSKEY
 // and DS availability. Keep it independent of production health and statistics.
 export async function probeDnssec(source, exchange) {
-  const validator = dnssecValidator(exchange)
+  let transport, ms, reason
+  // Return only stable categories, never upstream URLs, response bodies or tokens.
+  async function diagnostic(...args) {
+    try {
+      return await exchange(...args)
+    } catch (e) {
+      if (
+        ['AbortError', 'TimeoutError'].includes(e.name) ||
+        e.code === 'ETIMEDOUT' ||
+        e.message === 'Zeitüberschreitung'
+      )
+        reason = 'timeout'
+      else if (e.code === 'ECONNREFUSED') reason = 'refused'
+      else if (/CERT|TLS|UNABLE_TO_VERIFY|SELF_SIGNED|SSL/.test(e.code)) reason = 'tls'
+      else if (['ENOTFOUND', 'EAI_AGAIN'].includes(e.code)) reason = 'lookup'
+      else if (e.message === 'Keine öffentliche IP-Adresse') reason = 'policy'
+      else reason = 'network'
+      throw e
+    }
+  }
+  const validator = dnssecValidator(diagnostic)
   const packet = securityQuery('example.org', 1)
-  let transport, ms
   const started = performance.now()
   const request = async (body, q) => {
-    const reply = await exchange(source, body, q, { timeout: 3000 })
+    const reply = await diagnostic(source, body, q, { timeout: 3000 })
     transport = reply.transport
     ms = Math.round((performance.now() - started) * 10) / 10
     return { source, reply }
@@ -223,8 +242,13 @@ export async function probeDnssec(source, exchange) {
     const result = await validator.request(request, packet, parseQuery(packet))
     if (result.reply?.dnssec === 'secure' && result.reply.addresses.length)
       return { status: 'supported', transport, ms }
-    return { status: result.dnssec === 'indeterminate' ? 'unknown' : 'failed', transport, ms }
+    return {
+      status: result.dnssec === 'indeterminate' ? 'unknown' : 'failed',
+      transport,
+      ms,
+      reason: reason ?? (result.dnssec === 'indeterminate' ? 'response' : 'proof'),
+    }
   } catch {
-    return { status: 'unknown', transport, ms }
+    return { status: 'unknown', transport, ms, reason: reason ?? 'network' }
   }
 }
