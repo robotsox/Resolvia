@@ -275,7 +275,7 @@ test('Gemeinsame Domain wird getrennt geprüft, manueller Start vom Replikat err
         assert.equal(operation, 'http3')
         return { ...(await checks[0].trigger()), hosts: members.map((p) => p.name) }
       }
-    checks.push(http3Checks(c, access, run, () => t))
+    checks.push(http3Checks(c, access, run, () => t, { resolve: async () => [] }))
   }
   async function cycle() {
     for (const i of [1, 2]) {
@@ -330,4 +330,121 @@ test('Cluster-Test ist auf ein Paket beschränkt und ersetzt keine Knotenprüfun
   assert.equal(service.redeem(check, packet, 'DoH'), 'proxy.' + domain.proof)
   assert(!service.redeem(check, packet, 'DoH'))
   assert.equal(service.redeem(id, packet, 'DoH'), 'proxy.' + proof)
+})
+
+test('Festes HTTP/3-Ziel behält Domain und Port, ohne erneute Auswahl oder Fallback', async () => {
+  const origin = 'https://group.example:7443'
+  const id = 'a'.repeat(32)
+  let lookups = 0
+  const calls = []
+  const run = (address) =>
+    checkHttp3(
+      { origin, id, address },
+      async () => {
+        lookups++
+      },
+      undefined,
+      async (url, target) => {
+        calls.push([url.href, target])
+        throw Error('timeout')
+      },
+    )
+  for (const a of [
+    '127.0.0.1',
+    '10.1.1.2',
+    '::1',
+    '::ffff:127.0.0.1',
+    'fe80::1%eth0',
+    'host.example',
+    '',
+    null,
+  ])
+    assert.equal((await run(a)).status, 'address')
+  for (const address of ['1.1.1.1', '2606:4700:4700::1111'])
+    assert.equal((await run(address)).status, 'timeout')
+  assert.deepEqual(calls, [
+    ['h3://group.example:7443/dns-query', { address: '1.1.1.1', family: 4 }],
+    ['h3://group.example:7443/dns-query', { address: '2606:4700:4700::1111', family: 6 }],
+  ])
+  assert.equal(lookups, 0)
+})
+
+test('Cluster-Domain prüft alle DNS- und Failover-IPs separat und teilt die Ergebnisse mit Replikaten', async () => {
+  let t = 1000000,
+    failed = false
+  const domain = 'https://group.example'
+  const cfg = { host: 'GROUP.EXAMPLE.', addresses: ['1.1.1.1', '8.8.8.8', '2606:4700:4700:0:0:0:0:1111'] }
+  const resolve = async (host, family) => {
+    assert.equal(host, 'group.example')
+    if (failed && family === 6) throw Error('timeout')
+    return family === 4 ? ['1.1.1.1', '9.9.9.9', '10.1.1.1'] : ['2606:4700:4700::1111', '::1']
+  }
+  const members = ['alpha', 'beta', 'gamma'].map((name) => ({ name, origin: 'https://' + name + '.example' }))
+  const checks = [],
+    calls = []
+  const run = async (job) => {
+    if (job.address) {
+      calls.push([job.address, job.origin])
+      if (job.address === '9.9.9.9') return { status: 'timeout' }
+    }
+    const target =
+      job.origin === domain
+        ? job.address === '8.8.8.8'
+          ? 1
+          : 2
+        : members.findIndex((m) => m.origin === job.origin)
+    const marker = checks[target].redeem(job.id, packet, 'DoH')
+    const [status, proof] = marker.split('.')
+    if (checks[target].redeem(job.id, packet, 'DoH')) return { status: 'identity' }
+    return { status, proof }
+  }
+  for (const [i, p] of members.entries()) {
+    const c = {
+      dohOrigin: domain,
+      state: () => ({ ...p, role: i ? 'replica' : 'primary', peers: members.slice(1) }),
+    }
+    checks.push(http3Checks(c, access, run, () => t, { failover: () => cfg, resolve }))
+  }
+  async function cycle() {
+    for (const i of [1, 2]) {
+      const res = checks[0].receive(members[i].name, checks[i].send())
+      checks[i].accept(
+        structuredClone(res),
+        members.map((m) => m.name),
+      )
+    }
+    await checks[0].tick()
+    await new Promise((resolve) => setImmediate(resolve))
+    t += 20000
+  }
+  for (let n = 0; n < 5; n++) await cycle()
+  assert.equal(calls.length, 4)
+  assert(calls.every(([, origin]) => origin === domain))
+  for (const c of checks) {
+    const row = c.rows().at(-1)
+    assert.equal(row.status, 'proxy')
+    assert.deepEqual(
+      row.addresses.map((a) => [a.address, a.configured, a.published, a.status, a.responder]),
+      [
+        ['1.1.1.1', true, true, 'proxy', 'gamma'],
+        ['8.8.8.8', true, false, 'proxy', 'beta'],
+        ['2606:4700:4700::1111', true, true, 'proxy', 'gamma'],
+        ['9.9.9.9', false, true, 'timeout', undefined],
+      ],
+    )
+    assert(!JSON.stringify(row).includes('proof'))
+  }
+  failed = true
+  cfg.host = 'other.example'
+  await checks[0].trigger()
+  for (let n = 0; n < 4; n++) await cycle()
+  const row = checks[0].rows().at(-1)
+  assert(row.incomplete)
+  assert.deepEqual(
+    row.addresses.map((a) => a.address),
+    ['1.1.1.1', '9.9.9.9'],
+  )
+  assert(row.addresses.every((a) => !a.configured))
+  checks[0].reset()
+  assert(!checks[0].rows().at(-1).addresses)
 })

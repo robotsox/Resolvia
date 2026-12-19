@@ -1138,6 +1138,44 @@ function localH3Tag() {
   const [label, color] = h3Labels[local?.status] ?? h3Labels.pending
   return badge(label, color)
 }
+function h3Result(r) {
+  const common = r.node === '@cluster'
+  const pin = !!r.address
+  const [label, color] = h3Labels[r.status] ?? h3Labels.missing
+  const checked = r.checked
+    ? new Date(r.checked).toLocaleString('de-AT', { dateStyle: 'short', timeStyle: 'medium' })
+    : r.status === 'running'
+      ? 'Warte auf Antwort'
+      : 'Noch keine Messung'
+  const by = r.by ? (r.by === r.node ? 'Selbsttest' : 'Geprüft von ' + r.by) : ''
+
+  const title = pin ? r.address : common ? 'Cluster-Domain' : r.node
+  const subtitle = pin
+    ? (r.address.includes(':') ? 'IPv6' : 'IPv4') +
+      ' · ' +
+      (r.configured ? (r.published ? 'Failover + DNS' : 'Failover') : 'DNS')
+    : r.origin
+      ? new URL(r.origin).host
+      : 'Keine öffentliche HTTPS-Adresse'
+  const row = `<div class="h3-result${pin ? ' h3-ip' : ''}"><div>${pin ? '' : icon(common ? 'globe' : 'cluster')}<b>${esc(title)}</b><small>${esc(subtitle)}</small></div>
+        <span>${badge(label, color)}${(common || pin) && r.responder ? '<small>Antwort von ' + esc(r.responder) + '</small>' : ''}</span>
+        <div><time>${esc(checked)}</time><small>${esc(by)}</small></div></div>`
+  if (!common || !r.addresses) return row
+  const list = r.addresses
+  const active = list.filter((a) => ['native', 'proxy'].includes(a.status)).length
+  const failed = list.some((a) => !['native', 'proxy', 'pending', 'running', 'off'].includes(a.status))
+  const summary = list.length
+    ? active + ' von ' + list.length + ' IPs aktiv'
+    : 'Keine öffentliche IP ermittelt'
+  return (
+    row +
+    `<div class="h3-addresses"><div class="h3-summary"><strong>Einzelprüfung</strong>
+    ${badge(summary, failed ? 'warning' : active && active === list.length ? 'forward' : '')}</div>
+    ${r.incomplete ? '<p>Die DNS-Abfrage war unvollständig. Erneuter Versuch in einer Minute.</p>' : ''}
+    ${r.truncated ? '<p>Die Anzeige ist auf 128 öffentliche IP-Adressen begrenzt.</p>' : ''}
+    ${list.map(h3Result).join('')}</div>`
+  )
+}
 function externalStatus() {
   const rows = state.http3Checks ?? []
   const nodes = rows.filter((r) => r.node !== '@cluster')
@@ -1145,21 +1183,7 @@ function externalStatus() {
   return card(
     'DoH über HTTP/3 · Erreichbarkeit',
     '<p>Die Knoten testen ihre öffentlichen Adressen über QUIC. Bei einem Proxy regelt „DoH · HTTPS“ den Zugriff in Resolvia.</p>' +
-      [...rows.filter((r) => r.node === '@cluster'), ...nodes]
-        .map((r) => {
-          const common = r.node === '@cluster'
-          const [label, color] = h3Labels[r.status] ?? h3Labels.missing
-          const checked = r.checked
-            ? new Date(r.checked).toLocaleString('de-AT', { dateStyle: 'short', timeStyle: 'medium' })
-            : r.status === 'running'
-              ? 'Warte auf Antwort'
-              : 'Noch keine Messung'
-          const by = r.by ? (r.by === r.node ? 'Selbsttest' : 'Geprüft von ' + r.by) : ''
-          return `<div class="h3-result"><div>${icon(common ? 'globe' : 'cluster')}<b>${common ? 'Cluster-Domain' : esc(r.node)}</b><small>${esc(r.origin ? new URL(r.origin).host : 'Keine öffentliche HTTPS-Adresse')}</small></div>
-        <span>${badge(label, color)}${common && r.responder ? '<small>Antwort von ' + esc(r.responder) + '</small>' : ''}</span>
-        <div><time>${esc(checked)}</time><small>${esc(by)}</small></div></div>`
-        })
-        .join('') +
+      [...rows.filter((r) => r.node === '@cluster'), ...nodes].map(h3Result).join('') +
       '<p>Automatische Prüfung etwa alle 5 Minuten. Bei Fehlern wird früher erneut geprüft.</p>',
     '<div class="chart-tools h3-actions">' +
       badge(

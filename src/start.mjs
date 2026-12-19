@@ -99,7 +99,9 @@ export async function createApplication(env, updates, restart) {
       version: updates.state().version,
       reset: () => stats?.reset(),
     })
-    const checks = http3Checks(cluster, protocols)
+    const checks = http3Checks(cluster, protocols, undefined, undefined, {
+      failover: () => failover?.state().config,
+    })
     stats = statistics(cluster, dns, config, Date.now, checks)
     const poll = () => !cluster.ha && cluster.sync?.().catch((e) => console.warn(e.message))
     if (cluster.sync && !config.ready) await cluster.sync()

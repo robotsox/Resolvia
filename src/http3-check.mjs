@@ -1,6 +1,8 @@
-import { randomBytes } from 'node:crypto'
+import { Resolver } from 'node:dns/promises'
+import { isIP } from 'node:net'
+import { createHmac, randomBytes } from 'node:crypto'
 import { makeQuery, parseQuery, inspectReply } from './wire.mjs'
-import { endpoint, destination, media } from './upstream.mjs'
+import { endpoint, destination, media, publicIP } from './upstream.mjs'
 import { quicRequest } from './quic.mjs'
 
 const packet = makeQuery('example.org')
@@ -10,14 +12,29 @@ const random = () => randomBytes(24).toString('base64url')
 const valid = (s) => typeof s === 'string' && /^[\w-]{32}$/.test(s)
 const success = (s) => s === 'native' || s === 'proxy'
 const shared = '@cluster'
+const maxAddresses = 128
+function canonical(address) {
+  if (typeof address !== 'string' || address.includes('%') || !publicIP(address)) return
+  return isIP(address) === 6 ? new URL('http://[' + address + ']/').hostname.slice(1, -1) : address
+}
+async function resolveFamily(host, family) {
+  const resolver = new Resolver({ timeout: 1800, tries: 1 })
+  try {
+    return await (family === 4 ? resolver.resolve4(host) : resolver.resolve6(host))
+  } catch (e) {
+    if (e.code === 'ENODATA' || e.code === 'ENOTFOUND') return []
+    throw e
+  }
+}
+// Multiple IPs may lead to one responder. Derive a separate one-use
+// challenge and proof for each job without sending the seeds to the visitor.
+const derive = (seed, nonce) => createHmac('sha256', seed).update(nonce).digest('base64url').slice(0, 32)
 function validCheckId(id) {
-  return (
-    valid(id) ||
-    (typeof id === 'string' &&
-      id.startsWith('c.') &&
-      id.length <= 3334 &&
-      id.slice(2).split('.').every(valid))
-  )
+  if (valid(id)) return true
+  if (typeof id !== 'string' || id.length > 3400 || !(id.startsWith('c.') || id.startsWith('p.')))
+    return false
+  const parts = id.slice(2).split('.')
+  return (id[0] !== 'p' || parts.length >= 2) && parts.every(valid)
 }
 const failures = [
   'reset',
@@ -44,17 +61,21 @@ function external(origin) {
 
 // Never use the adaptive upstream transport here. An HTTP/2 retry would
 // incorrectly report HTTP/3 as available. Resolve and pin a public IP once.
-export async function checkHttp3({ origin, id }, resolve = destination, ca) {
+export async function checkHttp3({ origin, id, address }, resolve = destination, ca, exchange = quicRequest) {
   if (!external(origin) || !validCheckId(id)) return { status: 'address' }
   const url = new URL('h3:' + origin.slice(6) + '/dns-query')
   let target
   try {
-    target = await resolve(url, false)
+    if (address === undefined) target = await resolve(url, false)
+    else {
+      if (!canonical(address)) return { status: 'address' }
+      target = { address, family: isIP(address) }
+    }
   } catch {
     return { status: 'address' }
   }
   try {
-    const { data, verification } = await quicRequest(url, target, packet, {
+    const { data, verification } = await exchange(url, target, packet, {
       timeout: 5500,
       media,
       ca,
@@ -80,9 +101,62 @@ export async function checkHttp3({ origin, id }, resolve = destination, ca) {
 // Each target grants a short-lived, single-use test of one exact packet.
 // Only the coordinator learns the expected response marker. The visitor
 // receives no admin, cluster or device credentials.
-export function http3Checks(cluster, protocols, run = checkHttp3, now = Date.now) {
+export function http3Checks(
+  cluster,
+  protocols,
+  run = checkHttp3,
+  now = Date.now,
+  { failover = () => null, resolve = resolveFamily } = {},
+) {
   const targets = new Map()
   const grants = new Map()
+  let pins = new Map(),
+    discovery,
+    lookupVersion = 0
+  async function discover() {
+    const origin = members().find((m) => m.name === shared)?.origin
+    if (!external(origin)) {
+      pins.clear()
+      discovery = undefined
+      lookupVersion++
+      return
+    }
+    const host = new URL(origin).hostname.replace(/\.$/, '')
+    const cfg = failover()
+    const configured = cfg?.host?.toLowerCase().replace(/\.$/, '') === host ? cfg.addresses : []
+    const key = JSON.stringify([origin, configured])
+    if (discovery?.key === key && discovery.until > now()) return
+    const generation = ++lookupVersion
+    if (discovery?.origin !== origin) pins.clear()
+    discovery = { origin, key, until: now() + interval, loading: true }
+    const records = await Promise.allSettled([4, 6].map(async (family) => resolve(host, family)))
+    if (generation !== lookupVersion || cluster.state().role === 'replica') return
+    const next = new Map()
+    const include = (value, field) => {
+      const address = canonical(value)
+      if (!address) return
+      const node = '@ip:' + address
+      if (!next.has(node)) {
+        if (next.size >= maxAddresses) {
+          discovery.truncated = true
+          return
+        }
+        next.set(node, { ...pins.get(node), node, address, origin, configured: false, published: false })
+      }
+      next.get(node)[field] = true
+    }
+    for (const address of configured) include(address, 'configured')
+    for (const record of records) {
+      if (record.status === 'fulfilled') {
+        for (const address of record.value) include(address, 'published')
+      } else {
+        discovery.incomplete = true
+        discovery.until = now() + 60000
+      }
+    }
+    discovery.loading = false
+    pins = next
+  }
   let manualAfter = 0,
     firstSeen = now(),
     remote,
@@ -109,10 +183,22 @@ export function http3Checks(cluster, protocols, run = checkHttp3, now = Date.now
   }
   function ticket() {
     const modes = ['DoH', 'DoH3'].map((k) => protocols.mode(k)).join('/')
-    return { ...permit('node', modes), modes, domain: permit(shared, modes) }
+    return { ...permit('node', modes), modes, domain: permit(shared, modes), pin: permit('pin', modes) }
   }
   function redeem(id, body, protocol) {
     if (!validCheckId(id) || !packet.equals(body) || protocols.mode(protocol) === 'off') return
+    if (id.startsWith('p.')) {
+      const [nonce, ...list] = id.slice(2).split('.')
+      const pair = grants.get('pin')
+      for (const grant of [pair, pair?.previous]) {
+        if (!grant || now() - grant.created > 120000 || !list.includes(derive(grant.id, nonce))) continue
+        grant.used ??= new Set()
+        if (grant.used.has(nonce) || grant.used.size >= 256) return
+        grant.used.add(nonce)
+        return (protocol === 'DoH3' ? 'native' : 'proxy') + '.' + derive(grant.proof, nonce)
+      }
+      return
+    }
     const common = id.startsWith('c.')
     const list = common ? id.slice(2).split('.') : [id]
     const pair = grants.get(common ? shared : 'node')
@@ -139,7 +225,11 @@ export function http3Checks(cluster, protocols, run = checkHttp3, now = Date.now
       valid(permit.domain?.id) && valid(permit.domain?.proof)
         ? { id: permit.domain.id, proof: permit.domain.proof }
         : undefined
-    Object.assign(target, { permit: { id: permit.id, proof: permit.proof, domain }, seen: now() })
+    const pin =
+      valid(permit.pin?.id) && valid(permit.pin?.proof)
+        ? { id: permit.pin.id, proof: permit.pin.proof }
+        : undefined
+    Object.assign(target, { permit: { id: permit.id, proof: permit.proof, domain, pin }, seen: now() })
     targets.set(node, target)
   }
   function members() {
@@ -154,7 +244,7 @@ export function http3Checks(cluster, protocols, run = checkHttp3, now = Date.now
   }
   function finish(worker, result) {
     if (!result || !valid(result.id)) return
-    const t = targets.get(result.node)
+    const t = targets.get(result.node) ?? pins.get(result.node)
     if (!t?.job || t.job.by !== worker || t.job.request !== result.id || t.job.until < now()) return
     const responder = t.job.proofs.get(result.proof)
     const status =
@@ -167,7 +257,7 @@ export function http3Checks(cluster, protocols, run = checkHttp3, now = Date.now
       by: worker,
       status,
       checked: now(),
-      ...(t.node === shared && success(status) && { responder }),
+      ...((t.node === shared || t.address) && success(status) && { responder }),
     }
     t.job = null
   }
@@ -188,12 +278,24 @@ export function http3Checks(cluster, protocols, run = checkHttp3, now = Date.now
       t.seen = now()
       targets.set(shared, t)
     }
-    if ([...targets.values()].some((t) => t.job?.by === worker && t.job.until > now())) return
-    const candidates = [...targets.values()].filter((t) => {
+    const active = [...targets.values()]
+    if (domain && discovery?.origin === domain.origin && !discovery.loading) {
+      for (const pin of pins.values()) {
+        const modes = targets.get(shared).modes
+        if (pin.modes !== modes) {
+          pin.modes = modes
+          pin.result = pin.job = null
+        }
+        active.push(pin)
+      }
+    }
+    if (active.some((t) => t.job?.by === worker && t.job.until > now())) return
+    const candidates = active.filter((t) => {
       if (!external(t.origin) || t.modes === 'off/off' || t.job?.until > now()) return false
       if (
-        t.node === shared &&
-        (!targets.get(worker)?.permit.domain || (nodes.length < all.length - 1 && now() - firstSeen < 45000))
+        (t.node === shared || t.address) &&
+        (!targets.get(worker)?.permit[t.address ? 'pin' : 'domain'] ||
+          (nodes.length < all.length - 1 && now() - firstSeen < 45000))
       )
         return false
       const r = t.result
@@ -210,15 +312,20 @@ export function http3Checks(cluster, protocols, run = checkHttp3, now = Date.now
     })
     const t = candidates.sort((a, b) => (a.result?.checked || 0) - (b.result?.checked || 0))[0]
     if (!t) return
-    const common = t.node === shared
+    const request = random()
+    const common = t.node === shared || !!t.address
+    const kind = t.address ? 'pin' : 'domain'
     const entries = common
-      ? nodes.filter((n) => n.permit.domain && n.modes !== 'off/off').map((n) => [n.node, n.permit.domain])
+      ? nodes.filter((n) => n.permit[kind] && n.modes !== 'off/off').map((n) => [n.node, n.permit[kind]])
       : [[t.node, t.permit]]
     if (!entries.length) return
-    const proofs = new Map(entries.map(([name, p]) => [p.proof, name]))
-    const id = common ? 'c.' + entries.map(([, p]) => p.id).join('.') : t.permit.id
-    t.job = { id, proofs, request: random(), by: worker, until: now() + 50000 }
-    return { node: t.node, origin: t.origin, id: t.job.id, request: t.job.request }
+    const token = (value) => (t.address ? derive(value, request) : value)
+    const proofs = new Map(entries.map(([name, p]) => [token(p.proof), name]))
+    const id = common
+      ? (t.address ? 'p.' + request + '.' : 'c.') + entries.map(([, p]) => token(p.id)).join('.')
+      : t.permit.id
+    t.job = { proofs, request, by: worker, until: now() + 50000 }
+    return { node: t.node, origin: t.origin, id, request, ...(t.address && { address: t.address }) }
   }
   async function perform(job, callback) {
     if (
@@ -228,7 +335,12 @@ export function http3Checks(cluster, protocols, run = checkHttp3, now = Date.now
       !validCheckId(job.id) ||
       !valid(job.request) ||
       !external(job.origin) ||
-      (job.node !== shared && !/^[-\w.]{1,60}$/.test(job.node))
+      (job.address !== undefined
+        ? !canonical(job.address) ||
+          job.node !== '@ip:' + job.address ||
+          job.origin !== members().find((m) => m.name === shared)?.origin ||
+          !job.id.startsWith('p.' + job.request + '.')
+        : job.node !== shared && !/^[-\w.]{1,60}$/.test(job.node))
     )
       return
     const generation = epoch
@@ -248,13 +360,27 @@ export function http3Checks(cluster, protocols, run = checkHttp3, now = Date.now
       const t = targets.get(node)
       const base = { node, origin: external(origin) ? origin : undefined }
       if (c.role === 'replica' || (t && now() - t.seen > fresh)) return { ...base, status: 'missing' }
+      if (node === shared && discovery?.origin === origin) {
+        if (!discovery.loading || pins.size)
+          base.addresses = [...pins.values()].map((pin) => ({
+            address: pin.address,
+            configured: pin.configured,
+            published: pin.published,
+            ...measurement(pin),
+          }))
+        base.incomplete = !!discovery.incomplete
+        base.truncated = !!discovery.truncated
+      }
       if (!t || t.origin !== origin) return { ...base, status: node === c.name ? 'pending' : 'missing' }
       if (!external(origin)) return { ...base, status: 'address' }
-      if (t.modes === 'off/off') return { ...base, status: 'off' }
-      if (t.job?.until > now()) return { ...base, status: 'running', by: t.job.by }
-      if (!t.result || now() - t.result.checked > interval + fresh) return { ...base, status: 'pending' }
-      return { ...base, ...t.result }
+      return { ...base, ...measurement(t) }
     })
+  }
+  function measurement(t) {
+    if (t.modes === 'off/off') return { status: 'off' }
+    if (t.job?.until > now()) return { status: 'running', by: t.job.by }
+    if (!t.result || now() - t.result.checked > interval + fresh) return { status: 'pending' }
+    return t.result
   }
   return {
     redeem,
@@ -276,15 +402,16 @@ export function http3Checks(cluster, protocols, run = checkHttp3, now = Date.now
       }
       if (now() < manualAfter) return { started: false, rows: rows() }
       manualAfter = now() + 15000
-      for (const t of targets.values()) t.result = null
+      for (const t of [...targets.values(), ...pins.values()]) t.result = null
+      if (discovery) discovery.until = 0
       nextJob = 0
       void this.tick().catch(() => {})
       return { started: true, rows: rows() }
     },
-    tick() {
+    async tick() {
       const c = cluster.state()
       if (c.role === 'replica' || busy || now() < nextJob) return
-      return perform(assign(c.name), (result) => finish(c.name, result))
+      await Promise.all([discover(), perform(assign(c.name), (result) => finish(c.name, result))])
     },
     send: () => ({ permit: ticket(), result: completed }),
     receive(node, report) {
@@ -299,22 +426,38 @@ export function http3Checks(cluster, protocols, run = checkHttp3, now = Date.now
     accept(data, hosts) {
       if (!Array.isArray(data?.rows) || data.rows.length > 102) return
       const allowed = new Set([...hosts, shared])
+      const clean = ({ status, by, checked, responder }) => ({
+        status:
+          success(status) || [...failures, 'off', 'pending', 'running'].includes(status) ? status : 'missing',
+        ...(allowed.has(responder) && { responder }),
+        by: allowed.has(by) ? by : undefined,
+        checked:
+          Number.isSafeInteger(checked) && checked > 0 && checked < 8640000000000000 ? checked : undefined,
+      })
       const rows = data.rows
         .filter((r) => allowed.has(r?.node))
-        .map(({ node, origin, status, by, checked, responder }) => ({
-          node,
-          origin: external(origin) ? origin : undefined,
-          status:
-            success(status) || [...failures, 'off', 'pending', 'running'].includes(status)
-              ? status
-              : 'missing',
-          ...(node === shared && allowed.has(responder) && { responder }),
-          by: allowed.has(by) ? by : undefined,
-          checked:
-            Number.isSafeInteger(checked) && checked > 0 && checked < 8640000000000000 ? checked : undefined,
-        }))
+        .map((r) => {
+          const row = { node: r.node, origin: external(r.origin) ? r.origin : undefined, ...clean(r) }
+          if (r.node === shared && Array.isArray(r.addresses)) {
+            row.addresses = r.addresses
+              .slice(0, maxAddresses)
+              .filter((a) => canonical(a?.address))
+              .map((a) => ({
+                address: a.address,
+                configured: a.configured === true,
+                published: a.published === true,
+                ...clean(a),
+              }))
+            row.incomplete = r.incomplete === true
+            row.truncated = r.truncated === true
+          }
+          return row
+        })
       remote = { time: now(), rows }
-      if (allowed.has(data.job?.node))
+      if (
+        allowed.has(data.job?.node) ||
+        rows.some((r) => r.node === shared && r.addresses?.some((a) => a.address === data.job?.address))
+      )
         void perform(data.job, (result) => {
           completed = result
         })
@@ -322,6 +465,9 @@ export function http3Checks(cluster, protocols, run = checkHttp3, now = Date.now
     forget: (node) => targets.delete(node),
     reset() {
       epoch++
+      lookupVersion++
+      pins.clear()
+      discovery = undefined
       targets.clear()
       grants.clear()
       manualAfter = 0
