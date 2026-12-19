@@ -4,6 +4,7 @@ import { storage } from './storage.mjs'
 import { address, deviceKey } from './cluster-admin.mjs'
 import { credential, authorized, mesh } from './mesh.mjs'
 import { election } from './election.mjs'
+import { normalizeZones } from './zones.mjs'
 import { settings } from './settings.mjs'
 import { snapshotLimit } from './blocklists.mjs'
 import { httpsData, endpoint } from './upstream.mjs'
@@ -97,6 +98,7 @@ export async function highAvailability({
     id ??= random()
     if (!valid(id) || !value.snapshot || Buffer.byteLength(JSON.stringify(value)) > snapshotLimit - 65536)
       throw Error('Ungültiger oder zu großer Clusterstand.')
+    normalizeZones(value.snapshot.config.zones)
     for (const u of value.snapshot.config.upstreams) endpoint(u, false, config.allowPrivate)
     // Keep the committed and any pending file until the hard state points at the new one.
     for (const name of readdirSync(dir)) {

@@ -49,6 +49,71 @@ export async function doq(credentials, port, host, allow, answer) {
   return server
 }
 
+// Share the handshake and multiplex independent streams. Scope by full endpoint
+// and validated IP. A draining connection must finish its existing streams.
+export function quicPool() {
+  const entries = new Set()
+  let closed = false
+  function discard(entry) {
+    entries.delete(entry)
+    clearTimeout(entry.timer)
+    if (!entry.active) void entry.pending.then((s) => s.close()).catch(() => {})
+  }
+  return {
+    async acquire(key, dial) {
+      if (closed) throw Error('QUIC-Pool geschlossen')
+      let entry
+      for (const item of entries) {
+        if (item.key === key && item.active < 32) {
+          entry = item
+          break
+        }
+      }
+      if (!entry) {
+        if (entries.size >= 12) {
+          const idle = [...entries].find((e) => !e.active)
+          if (!idle) throw Error('QUIC-Pool ausgelastet')
+          discard(idle)
+        }
+        entry = {
+          key,
+          active: 0,
+          pending: dial().then((session) => {
+            session.on('error', () => discard(entry))
+            session.once('close', () => discard(entry))
+            session.once('goaway', () => discard(entry))
+            return session
+          }),
+        }
+        entries.add(entry)
+      }
+      clearTimeout(entry.timer)
+      entry.active++
+      let session
+      try {
+        session = await entry.pending
+        if (session.closed || closed) throw Error('QUIC-Verbindung geschlossen')
+      } catch (e) {
+        entry.active--
+        discard(entry)
+        throw e
+      }
+      return {
+        session,
+        release(failed) {
+          entry.active--
+          if (failed || !entries.has(entry)) discard(entry)
+          else if (!entry.active) entry.timer = setTimeout(() => discard(entry), 10000).unref()
+        },
+      }
+    },
+    close() {
+      closed = true
+      for (const entry of entries) discard(entry)
+    },
+  }
+}
+let roots
 export async function quicRequest(url, target, body, options) {
   const { connectAsync, connectQuicAsync } = await import('@currentspace/http3')
   const { rootCertificates } = await import('node:tls')
@@ -60,15 +125,19 @@ export async function quicRequest(url, target, body, options) {
   const opts = {
     servername,
     signal,
-    ca: options.ca ?? rootCertificates.join('\n'),
+    ca: options.ca ?? (roots ??= rootCertificates.join('\n')),
     connectTimeoutMs: options.timeout,
-    maxIdleTimeoutMs: options.timeout,
+    maxIdleTimeoutMs: options.pool ? 15000 : options.timeout,
   }
-  const session = h3
-    ? await connectAsync(address, opts)
-    : await connectQuicAsync(address, { ...opts, alpn: ['doq'] })
-  session.on('error', () => session.close())
+  const dial = () =>
+    h3 ? connectAsync(address, opts) : connectQuicAsync(address, { ...opts, alpn: ['doq'] })
+  const lease = await options.pool?.acquire(url.href + '|' + address, dial)
+  const session = lease?.session ?? (await dial())
+  if (!lease) session.on('error', () => session.close())
+  let cancel,
+    failed = false
   try {
+    signal.throwIfAborted()
     let headers
     const stream = h3
       ? session.request({
@@ -84,7 +153,8 @@ export async function quicRequest(url, target, body, options) {
       stream.on('response', (fields) => {
         headers = fields
       })
-    signal.addEventListener('abort', () => stream.destroy(Error('Zeitüberschreitung')), { once: true })
+    cancel = () => stream.destroy(Error('Zeitüberschreitung'))
+    signal.addEventListener('abort', cancel, { once: true })
     stream.end(h3 ? body : frame(body))
     let size = 0
     const chunks = []
@@ -100,7 +170,12 @@ export async function quicRequest(url, target, body, options) {
     }
     if (data.readUInt16BE() !== data.length - 2) throw Error('Ungültige DoQ-Antwort')
     return { data: data.subarray(2), age: 0 }
+  } catch (error) {
+    failed = true
+    throw error
   } finally {
-    await session.close()
+    if (cancel) signal.removeEventListener('abort', cancel)
+    if (lease) lease.release(failed)
+    else await session.close()
   }
 }

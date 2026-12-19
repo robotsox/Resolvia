@@ -2192,13 +2192,16 @@ body:has(#insight[open]) {
   font-weight: 400;
 }
 #content.wide-rewrites,
+form#zoneForm.manage:not(#auth),
 form#rewriteForm.manage:not(#auth) {
   max-width: none;
 }
+#zoneEditor,
 #rewriteEditor {
   scroll-margin-top: 94px;
   container-type: inline-size;
 }
+form#zoneForm.manage:not(#auth),
 form#rewriteForm.manage:not(#auth) {
   margin: 0;
   align-items: stretch;
@@ -2206,7 +2209,6 @@ form#rewriteForm.manage:not(#auth) {
 }
 .rewrite-fields,
 .net-options,
-.rewrite-auth,
 .rewrite-tools {
   display: grid;
   min-width: 0;
@@ -2246,15 +2248,10 @@ form#rewriteForm.manage:not(#auth) {
   gap: 8px;
 }
 .rewrite-footer {
-  justify-content: space-between;
+  justify-content: flex-end;
   align-items: end;
   gap: 14px;
   flex-wrap: wrap;
-}
-.rewrite-auth {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
-  flex: 1 1 260px;
-  max-width: 620px;
 }
 #rewriteEditor .toolbar {
   margin: 0;
@@ -2284,6 +2281,7 @@ form#rewriteForm.manage:not(#auth) {
 nav a[href='#rewrites'] span {
   font-size: 14px;
 }
+.zone-rows,
 #rewriteRows {
   margin-top: 18px;
   container-type: inline-size;
@@ -2297,6 +2295,14 @@ nav a[href='#rewrites'] span {
   background: var(--bg);
   font-weight: 500;
   padding-block: 10px;
+}
+.zone-rows .rewrite-table th:nth-child(2),
+.zone-rows .rewrite-table th:nth-child(5),
+.zone-rows .rewrite-table th:nth-child(6) {
+  width: 106px;
+}
+#zoneForm .accept {
+  margin-right: auto;
 }
 .rewrite-table th:nth-child(2) {
   width: 85px;
@@ -2424,7 +2430,6 @@ nav a[href='#rewrites'] span {
     padding: 12px;
   }
   .rewrite-footer,
-  .rewrite-auth,
   #rewriteEditor .toolbar {
     width: 100%;
   }

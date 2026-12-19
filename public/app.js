@@ -9,6 +9,7 @@ const paths = {
   globe: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M2 12h20 M12 2c-6 6-6 14 0 20 6-6 6-14 0-20',
   dashboard: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
   log: 'M5 3h14v18H5z M9 8h6 M9 12h6 M9 16h4',
+  zones: 'M3 4h7v6H3z M14 14h7v6h-7z M6 10v7h8 M14 7h7 M18 4l3 3-3 3',
   rewrites: 'M4 6h16M16 2l4 4-4 4M20 18H4M8 14l-4 4 4 4',
   filters: 'M12 2l9 4v5c0 5-4 9-9 11-5-2-9-6-9-11V6z M9 12l2 2 4-5',
   upstreams:
@@ -45,6 +46,7 @@ const pages = {
   retention: 'Aufbewahrung',
   filters: 'Blocklisten',
   rewrites: 'DNS-Umschreibungen',
+  zones: 'DNS-Zonen',
   upstreams: 'Upstream-Server',
   clients: 'Geräte verbinden',
   cache: 'DNS-Cache',
@@ -866,7 +868,7 @@ function protocolSettings() {
     ${[modes.DoH, modes.DoH3].includes('public') ? `<div class="toolbar"><input id="publicUrl" aria-label="Öffentliche DoH-Adresse" readonly value="${url}">${button('publicCopy', 'Kopieren', 'copy')}</div><p>Hänge einen Gerätenamen an die Adresse an. Mit /dns-query/iphone erscheint „iphone“ unter „Top Clients“. Öffentliche Namen sind frei wählbar und werden im Cluster zusammengezählt. Verwende keine persönlichen Daten oder Geheimnisse.</p>` : ''}
     <form class="manage" id="protocolForm"><div class="modes">${rows}</div>
     <p>Clientnetze · ${esc(networks)}<br>Öffentlich gelten 60 Anfragen pro Sekunde je Gegenstelle und 300 je Host. Hinter Pangolin teilen sich Geräte das Proxy-Limit. Der Proxy steuert externes HTTP/3.</p>
-    ${inherited ? '' : confirmation() + '<button type="submit" class="primary">Zugriff speichern</button><p class="danger" role="alert"></p>'}</form>`,
+    ${inherited ? '' : '<button type="submit" class="primary">Zugriff speichern</button><p class="danger" role="alert"></p>'}</form>`,
     badge(state.cluster.name, 'cached'),
   )
 }
@@ -884,7 +886,7 @@ async function usePasskey(input, signal) {
   if (!signal) stopLoginKey()
   const route = input ? 'passkey' : 'passkey/login'
   const options = input
-    ? await securedApi(route, { ...input, action: 'begin' })
+    ? await api(route, { ...input, action: 'begin' })
     : await api(route, { action: 'begin', automatic: !!signal })
   if (signal?.aborted || options.available === false) return false
   try {
@@ -907,7 +909,7 @@ async function usePasskey(input, signal) {
 function passkeys() {
   const { keys, failed, origin } = state.passkeys
   const form = (id, fields, submit) =>
-    `<form class="manage" id="${id}">${fields}${confirmation()}<button class="primary" type="submit">${submit}</button><p class="danger" role="alert"></p></form>`
+    `<form class="manage" id="${id}">${fields}<button class="primary" type="submit">${submit}</button><p class="danger" role="alert"></p></form>`
   if (failed)
     return card(
       'Passkeys',
@@ -916,7 +918,7 @@ function passkeys() {
   const canAdd = passkeySupported() && origin === location.origin && keys.length < 16
   return `<div class="manage-grid">${card(
     'Passkey hinzufügen',
-    `<p>Melde dich mit Fingerabdruck, Gesichtserkennung oder Geräte-PIN an. Der Passkey gilt für ${esc(origin)}. Geschützte Änderungen kannst du mit Passkey oder Passwort bestätigen. Bewahre das Admin-Passwort für die Wiederherstellung auf.</p>` +
+    `<p>Melde dich mit Fingerabdruck, Gesichtserkennung oder Geräte-PIN an. Der Passkey gilt für ${esc(origin)}. Bewahre das Admin-Passwort für die Wiederherstellung auf.</p>` +
       (canAdd
         ? form(
             'registerKey',
@@ -1155,7 +1157,7 @@ function retention() {
       ${retentionSelect('queryLimit', 'Abfragen pro Seite', [10, 25, 50, 100, 250, 500, 1000], num)}
       <small>Die Anzahl pro Seite beeinflusst die Speicherung nicht.</small>
       <p class="danger" role="alert"></p>
-      ${readonly() ? '' : confirmation() + '<button type="submit" class="primary">Speichern</button>'}
+      ${readonly() ? '' : '<button type="submit" class="primary">Speichern</button>'}
     </form>`,
   )
 }
@@ -1255,7 +1257,7 @@ function rewriteEditor(rule = {}, removing = false) {
   return card(
     title,
     `<form id="rewriteForm" class="manage" autocomplete="off" data-id="${esc(rule.id ?? '')}" data-action="${removing ? 'removeRewrite' : 'rewrite'}">
-    ${fields}<div class="rewrite-footer"><div class="rewrite-auth">${confirmation()}</div>
+    ${fields}<div class="rewrite-footer">
     <div class="toolbar"><button type="button" data-click="closeRewrite">Abbrechen</button>
     <button type="submit" class="${removing ? 'danger' : 'primary'}">${removing ? 'Regel löschen' : 'Regel speichern'}</button></div></div><p role="alert" class="danger"></p>
   </form>`,
@@ -1317,7 +1319,7 @@ function rewrites() {
       <div class="rewrite-info">${icon('filters')}<p>${doh[state.services.dohClientMode ?? 'off']}</p></div>
       <details class="rewrite-help"><summary>Wie werden Regeln und Rückwärtsabfragen ausgewertet?</summary>
       <p>Blocklisten gelten zuerst. Unter den für den Client freigegebenen Regeln haben exakte Namen Vorrang vor Platzhaltern wie *.home.arpa. Ohne passende Regel gilt die normale DNS-Auflösung.</p>
-      <p>Für private IP-Adressen erzeugen aktive A- und AAAA-Regeln ohne Platzhalter automatisch lokale PTR-Einträge mit derselben Freigabe. Bei mehreren Namen gilt der erste passende. Fehlende private PTR-Einträge bleiben lokal.</p></details>`,
+      <p>Für private IP-Adressen erzeugen aktive A- und AAAA-Regeln ohne Platzhalter automatisch lokale PTR-Einträge mit derselben Freigabe. Bei mehreren Namen gilt der erste passende. Für weitere private PTR-Einträge kannst du <a href="#zones">DNS-Zonen</a> einrichten.</p></details>`,
       readonly() ? '' : button('addRewrite', 'Neue Regel', 'plus', 'primary'),
     )
   )
@@ -1443,13 +1445,60 @@ function upstreams() {
     )
   )
 }
+function zoneEditor(z = {}) {
+  return card(
+    z.id ? 'Zone bearbeiten' : 'Neue Weiterleitung',
+    `
+  <form class="manage" id="zoneForm" data-id="${z.id ?? ''}">
+    <div class="rewrite-fields">
+    <label>Zone oder Netz<input name="name" required maxlength="254" value="${esc(z.name ?? '')}" placeholder="192.168.50.0/24" autocomplete="off"></label>
+    <label>Protokoll<select name="protocol"><option value="udp">UDP</option><option value="tcp" ${z.protocol === 'tcp' ? 'selected' : ''}>TCP</option></select></label>
+    <label>DNS-Server im LAN<input name="server" required placeholder="192.168.50.1" value="${esc(z.server ?? '')}" autocomplete="off"></label>
+    <label>Port<input type="number" name="port" required min="1" max="65535" value="${z.port ?? 53}"></label>
+    </div>
+    <p>Beispiel für dasselbe Netz als Reverse-Zone ist <code>50.168.192.in-addr.arpa</code>. Für eine interne Domain kannst du etwa <code>lan.example</code> eintragen.</p>
+    <div class="rewrite-footer"><label class="accept"><input type="checkbox" name="enabled" ${z.enabled !== false ? 'checked' : ''}>Aktiv</label>
+    <button type="button" data-click="closeZone">Abbrechen</button><button type="submit" class="primary">Zone speichern</button></div>
+    <p role="alert" class="danger"></p>
+  </form>`,
+  )
+}
+function zones() {
+  const rules = state.config.zones
+  const editing = !readonly() && !rules.length
+  const rows = rules
+    .map((z) => {
+      const action = (key, title, symbol) =>
+        `<button data-click="${key}" data-id="${z.id}" title="${title}" aria-label="${title} · ${esc(z.name)}">${icon(symbol)}</button>`
+      return `<tr class="rewrite-row"><td><bdi>${esc(z.name)}</bdi></td><td>${badge(/\.(in-addr|ip6)\.arpa$/.test(z.name) ? 'Reverse' : 'Domain', 'cached')}</td>
+      <td data-label="DNS-Server"><bdi>${esc(z.server)}</bdi></td>
+      <td data-label="Verbindung">${z.protocol.toUpperCase()} · ${z.port}</td>
+      <td>${!z.enabled ? badge('Pausiert') : state.privateUpstreams ? badge('Aktiv', 'forward') : badge('Gesperrt', 'blocked')}</td>
+      ${readonly() ? '' : `<td><div class="rewrite-actions">${action('editZone', 'Bearbeiten', 'edit')}${action('deleteZone', 'Löschen', 'trash')}</div></td>`}</tr>`
+    })
+    .join('')
+  return (
+    (!state.privateUpstreams
+      ? '<p class="notice">Private DNS-Ziele sind auf diesem Knoten gesperrt. Setze <code>ALLOW_PRIVATE_UPSTREAMS=1</code> in der Serverumgebung und starte den Dienst neu. Zonen können bereits gespeichert werden.</p>'
+      : '') +
+    `<div id="zoneEditor" ${editing ? '' : 'hidden'}>${editing ? zoneEditor() : ''}</div>` +
+    card(
+      'Weiterleitungszonen',
+      `<p>Resolvia fragt für passende Netze den angegebenen DNS-Server nach Gerätenamen. Die Namen erscheinen in Top Clients und im Abfrageprotokoll. <a href="#clients">Manuelle Anzeigenamen</a> haben Vorrang.</p>
+    ${rows ? `<div class="zone-rows"><table class="rewrite-table" aria-label="Weiterleitungszonen"><thead><tr><th>Zone</th><th>Typ</th><th>DNS-Server</th><th>Verbindung</th><th>Status</th>${readonly() ? '' : '<th>Aktionen</th>'}</tr></thead><tbody>${rows}</tbody></table></div>` : empty('Noch keine Zonen eingerichtet.')}
+    <div class="rewrite-info">${icon('filters')}<p>Nur Clients mit ermittelter privater Quell-IP erhalten Antworten aus den Zonen. Die genaueste Zone entscheidet. Pausierte und unerreichbare Zonen werden nicht an andere Server weitergeleitet.</p></div>
+    <p>Wähle unter „DNS testen“ den Typ PTR und gib die IP eines Geräts ein. Das Ziel muss den PTR-Eintrag kennen und darf für diese Zone nicht auf Resolvia zurückverweisen.</p>`,
+      readonly() ? '' : button('addZone', 'Neue Zone', 'plus', 'primary'),
+    )
+  )
+}
 function clients() {
   const names = (state.config.clientLabels ?? []).map((r) => r.ip + ' ' + r.name).join('\n')
   const labels = card(
     'LAN-Anzeigenamen',
-    `<p>Top Clients und das Abfrageprotokoll zeigen die Namen aus exakten A- und AAAA-Regeln. Hier kannst du eigene Namen für private IP-Adressen vergeben. Sie haben Vorrang und ändern keine DNS-Antworten.</p>
+    `<p>Top Clients und das Abfrageprotokoll zeigen Namen aus exakten A- und AAAA-Regeln oder <a href="#zones">DNS-Zonen</a>. Hier kannst du eigene Namen für private IP-Adressen vergeben. Sie haben Vorrang und ändern keine DNS-Antworten.</p>
     <form class="manage" id="clientLabels"><label>Eine IP-Adresse und ein Name pro Zeile<textarea name="labels" placeholder="10.42.42.20 NAS im Büro" spellcheck="false">${esc(names)}</textarea></label>
-    ${readonly() ? '' : confirmation() + '<button type="submit" class="primary">Anzeigenamen speichern</button>'}<p class="danger" role="alert"></p></form>`,
+    ${readonly() ? '' : '<button type="submit" class="primary">Anzeigenamen speichern</button>'}<p class="danger" role="alert"></p></form>`,
   )
   return protocolSettings() + labels + deviceKeys()
 }
@@ -1618,40 +1667,11 @@ function failover() {
   </form>`
 }
 
-function confirmation() {
-  const canUse = passkeySupported() && state.passkeys?.keys.some((k) => k.origin === location.origin)
-  const choice = canUse
-    ? '<label>Bestätigen mit<select name="verifyWith"><option value="key">Passkey</option><option value="password">Admin-Passwort</option></select></label>'
-    : ''
-  return (
-    choice +
-    `<label ${canUse ? 'hidden' : ''}>Lokales Admin-Passwort<input type="password" name="password" autocomplete="current-password" required ${canUse ? 'disabled' : ''}></label>`
-  )
-}
-async function securedApi(route, { verifyWith, password, ...values }) {
-  if (verifyWith !== 'key') return api(route, { ...values, password })
-  const bytes = new TextEncoder().encode(JSON.stringify(['/api/' + route, values]))
-  const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (b) =>
-    b.toString(16).padStart(2, '0'),
-  ).join('')
-  const options = await api('passkey/confirm', { digest })
-  let credential
-  try {
-    credential = await navigator.credentials.get({
-      publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options),
-    })
-  } catch {
-    throw Error(
-      'Bestätigung abgebrochen oder Passkey nicht verfügbar. Du kannst auch dein Passwort verwenden.',
-    )
-  }
-  return api(route, { ...values, approval: { challenge: options.challenge, response: credential.toJSON() } })
-}
 const nodeField = (value = '') =>
   `<label>Knotenname<input name="name" maxlength="60" required value="${esc(value)}" placeholder="dns-2" autocomplete="off"></label>`
 function managementForm(action, fields, label, disabled = false) {
   return `<form class="manage" data-manage="${action}" autocomplete="off">
-    ${fields}${confirmation()}<button type="submit" class="primary" ${disabled ? 'disabled' : ''}>${label}</button>
+    ${fields}<button type="submit" class="primary" ${disabled ? 'disabled' : ''}>${label}</button>
     <p class="danger" role="alert"></p></form>`
 }
 const syncErrors = {
@@ -1944,7 +1964,7 @@ async function submitManagement(form, data) {
     return
   }
   if (action === 'install') {
-    const result = await securedApi('updates', { action, ...data })
+    const result = await api('updates', { action, ...data })
     if (!result.restart) return load()
     $('#releasePreview').textContent = 'Neustart läuft …'
     const ready = async () => {
@@ -1959,7 +1979,7 @@ async function submitManagement(form, data) {
   }
   if (['leave', 'dissolve'].includes(action) && data.name !== state.cluster.name)
     throw Error('Bitte den Knotennamen exakt eingeben.')
-  const result = await securedApi('cluster', {
+  const result = await api('cluster', {
     ...data,
     action,
     confirmed: data.confirmed === 'on',
@@ -2001,14 +2021,15 @@ function render() {
   const c = state.cluster
   $('#node').innerHTML =
     `<div class="led"></div><div><h3>${esc(c.name)}</h3><p>${roles[c.role]} · ${esc(state.updates?.version ?? 'Online')}</p></div>`
-  const locked = readonly() && ['filters', 'rewrites', 'log', 'retention', 'upstreams'].includes(page)
-  $('#content').classList.toggle('wide-rewrites', page === 'rewrites')
+  const locked =
+    readonly() && ['filters', 'rewrites', 'zones', 'log', 'retention', 'upstreams'].includes(page)
+  $('#content').classList.toggle('wide-rewrites', ['rewrites', 'zones'].includes(page))
   $('#content').innerHTML =
     `<div class="row heading"><h1>${pages[page]}</h1>${button('test', 'DNS testen', 'pulse', 'primary')}</div>
   <div id="updateNotice" class="toolbar notice" role="status" hidden></div>
   ${state.storageError ? '<p class="notice">Statistiken konnten nicht geladen oder gespeichert werden. Bitte das Datenvolume prüfen.</p>' : ''}
   ${locked ? '<p class="notice">Dieses Replikat übernimmt seine Einstellungen vom Hauptserver.</p>' : ''}
-  ${{ dashboard, log: logs, retention, filters, rewrites, upstreams, clients, cache, cluster, failover, updates, passkeys }[page]()}`
+  ${{ dashboard, log: logs, retention, filters, rewrites, zones, upstreams, clients, cache, cluster, failover, updates, passkeys }[page]()}`
   updateNotice()
   if (page === 'log') void records(true)
   if (page === 'cache') void showCache()
@@ -2047,7 +2068,17 @@ async function load(auto = false) {
   if (
     auto &&
     data.cluster.role === 'replica' &&
-    ['clients', 'filters', 'rewrites', 'upstreams', 'failover', 'cache', 'log', 'retention'].includes(page)
+    [
+      'clients',
+      'filters',
+      'rewrites',
+      'zones',
+      'upstreams',
+      'failover',
+      'cache',
+      'log',
+      'retention',
+    ].includes(page)
   ) {
     const shared = (s) => JSON.stringify([s.config, s.protocols, s.failover, s.services.dohOrigin])
     if (shared(state) !== shared(data)) auto = false
@@ -2158,8 +2189,17 @@ document.addEventListener('submit', async (e) => {
   const submit = form.querySelector('button[type="submit"]') ?? form.querySelector('button')
   submit.disabled = true
   try {
-    if (form.id === 'clientLabels') {
-      const { labels, ...auth } = data
+    if (form.id === 'zoneForm') {
+      await save({
+        action: 'zone',
+        id: form.dataset.id || undefined,
+        ...data,
+        server: data.server.trim(),
+        port: Number(data.port),
+        enabled: data.enabled === 'on',
+      })
+    } else if (form.id === 'clientLabels') {
+      const { labels } = data
       const clientLabels = labels
         .split('\n')
         .map((line) => line.trim())
@@ -2168,7 +2208,7 @@ document.addEventListener('submit', async (e) => {
           const [ip, ...words] = line.split(/\s+/)
           return { ip, name: words.join(' ') }
         })
-      await securedApi('settings', { ...auth, action: 'clientLabels', clientLabels })
+      await api('settings', { action: 'clientLabels', clientLabels })
       await load()
       notify('LAN-Anzeigenamen gespeichert')
     } else if (form.id === 'rewriteForm') {
@@ -2182,7 +2222,7 @@ document.addEventListener('submit', async (e) => {
               .map((s) => s.trim())
               .filter(Boolean)
           : networkMode
-      await securedApi('settings', {
+      await api('settings', {
         action,
         ...(form.dataset.id && { id: form.dataset.id }),
         ...fields,
@@ -2201,12 +2241,10 @@ document.addEventListener('submit', async (e) => {
         !confirm('Ältere Statistiken werden dauerhaft gelöscht. Aufbewahrung verkürzen?')
       )
         return
-      await securedApi('settings', {
+      await api('settings', {
         action: 'retention',
         ...hours,
         queryLimit: Number(data.queryLimit),
-        verifyWith: data.verifyWith,
-        password: data.password,
       })
       await load()
       notify('Aufbewahrungsdauer gespeichert')
@@ -2238,10 +2276,8 @@ document.addEventListener('submit', async (e) => {
         )
       )
         return
-      await securedApi('protocols', {
+      await api('protocols', {
         modes,
-        verifyWith: data.verifyWith,
-        password: data.password,
         confirmed: !!opened.length,
       })
       await load()
@@ -2251,10 +2287,8 @@ document.addEventListener('submit', async (e) => {
       await load()
       notify('Passkey gespeichert')
     } else if (form.id === 'deleteKey') {
-      await securedApi('passkey', {
+      await api('passkey', {
         action: 'remove',
-        verifyWith: data.verifyWith,
-        password: data.password,
         id: data.keyId,
       })
       await load()
@@ -2334,7 +2368,6 @@ document.addEventListener('submit', async (e) => {
       $('#failoverError').textContent = error.message
     else notify(error.message)
   } finally {
-    if (form.classList.contains('manage') && form.elements.password) form.elements.password.value = ''
     submit.disabled = false
   }
 })
@@ -2357,6 +2390,32 @@ document.addEventListener('click', async (e) => {
   btn.disabled = true
   try {
     switch (action) {
+      case 'addZone':
+      case 'editZone':
+      case 'deleteZone': {
+        const rule = state.config.zones.find((r) => r.id === id)
+        if (id && !rule) return notify('Zone nicht mehr vorhanden.')
+        if (action === 'deleteZone') {
+          if (
+            confirm(
+              'Zone ' +
+                rule.name +
+                ' löschen? Ohne passende Zone können Anfragen wieder reguläre Upstreams erreichen.',
+            )
+          )
+            await save({ action: 'removeZone', id })
+          break
+        }
+        const panel = $('#zoneEditor')
+        panel.innerHTML = zoneEditor(rule)
+        panel.hidden = false
+        panel.querySelector('input').focus()
+        break
+      }
+      case 'closeZone':
+        $('#zoneEditor').hidden = true
+        $('#zoneEditor').replaceChildren()
+        break
       case 'addRewrite':
       case 'editRewrite':
       case 'deleteRewrite': {
@@ -2416,8 +2475,8 @@ document.addEventListener('click', async (e) => {
         break
       case 'removeKey':
         $('#removeArea').innerHTML =
-          `<form id="deleteKey" class="manage"><input type="hidden" name="keyId" value="${esc(id)}"><p>${esc(state.passkeys.keys.find((k) => k.id === id).name)} entfernen? Die damit angemeldeten Sitzungen enden sofort.</p>${confirmation()}<button type="submit" class="primary">Entfernen bestätigen</button><p role="alert" class="danger"></p></form>`
-        $('#deleteKey select, #deleteKey input[type=password]:enabled').focus()
+          `<form id="deleteKey" class="manage"><input type="hidden" name="keyId" value="${esc(id)}"><p>${esc(state.passkeys.keys.find((k) => k.id === id).name)} entfernen? Die damit angemeldeten Sitzungen enden sofort.</p><button type="submit" class="primary">Entfernen bestätigen</button><p role="alert" class="danger"></p></form>`
+        $('#deleteKey button[type=submit]').focus()
         break
       case 'cacheAll':
         $('#cacheLookup input').value = ''
@@ -2461,7 +2520,7 @@ document.addEventListener('click', async (e) => {
             '<input type="hidden" name="name" value="' + esc(id) + '">',
             'Zugang widerrufen',
           )
-        $('#withdraw select, #withdraw input[type=password]:enabled').focus()
+        $('#withdraw button[type=submit]').focus()
         break
       case 'menu':
         if (matchMedia('(max-width: 1000px)').matches) {
@@ -2600,7 +2659,6 @@ document.addEventListener(
       const form = e.target.querySelector('form')
       form.reset()
       form.querySelector('[role=alert]').textContent = ''
-      form.elements.verifyWith?.dispatchEvent(new Event('change', { bubbles: true }))
     }
   },
   true,
@@ -2608,13 +2666,6 @@ document.addEventListener(
 document.addEventListener('change', (e) => {
   if (e.target.form?.id === 'retention' && Object.hasOwn(durations, e.target.name)) {
     $('#effectiveDuration').textContent = effectiveRetention(Object.fromEntries(new FormData(e.target.form)))
-  }
-  if (e.target.name === 'verifyWith') {
-    const input = e.target.form.elements.password
-    input.value = ''
-    input.disabled = e.target.value === 'key'
-    input.closest('label').hidden = input.disabled
-    if (!input.disabled) input.focus()
   }
   if (e.target.name === 'networkMode') {
     const form = e.target.form

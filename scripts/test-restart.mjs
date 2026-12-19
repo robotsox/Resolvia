@@ -27,7 +27,6 @@ if (before) {
     retentionHours: 168,
     clientHours: 72,
     domainHours: 12,
-    password,
   })
   const query = makeQuery('block.test').toString('base64url')
   const response = await fetch(origin + '/dns-query?dns=' + query, {

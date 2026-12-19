@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process'
 import { protocolManager } from '../src/protocols.mjs'
 import { listeners } from '../src/listeners.mjs'
 import { makeQuery, parseQuery, localReply } from '../src/wire.mjs'
-import { forward, media, httpsData } from '../src/upstream.mjs'
+import { dnsTransport, forward, media, httpsData } from '../src/upstream.mjs'
 import { resolver } from '../src/resolver.mjs'
 import { settings } from '../src/settings.mjs'
 import { cluster } from '../src/cluster.mjs'
@@ -128,6 +128,15 @@ test(
     const url = origin + '/dns-query'
     assert.equal((await forward(url, packet, parseQuery(packet), { ...opts, token })).code, 3)
     const path = '/dns-query/' + token
+    const pooled = dnsTransport(true, ca)
+    try {
+      for (const address of ['https://localhost:' + port + path, 'tls://127.0.0.1:' + DOT_PORT]) {
+        for (let i = 0; i < 3; i++)
+          assert.equal((await pooled.exchange(address, packet, parseQuery(packet))).code, 3)
+      }
+    } finally {
+      pooled.close()
+    }
     assert.equal((await send('/dns-query', packet)).status, 403)
     assert.equal((await send(path, packet)).status, 415)
     assert.equal((await send(path + '?dns=garbage')).status, 400)
@@ -282,6 +291,22 @@ test('DNS over QUIC und DoH über HTTP/3 mit Zertifikatsprüfung', { timeout: 15
     const reply = await forward(address, original, parseQuery(original), { allowPrivate: true, ca })
     assert.equal(reply.code, 3)
     assert.equal(reply.data.readUInt16BE(), original.readUInt16BE())
+  }
+  const transport = dnsTransport(true, ca)
+  try {
+    for (const url of ['quic://localhost:' + port, 'h3://localhost:' + h3port + '/dns-query/' + token]) {
+      for (let i = 0; i < 2; i++)
+        await Promise.all(
+          Array.from({ length: 3 }, async () => {
+            const query = makeQuery('block.test')
+            const reply = await transport.exchange(url, query, parseQuery(query))
+            assert.equal(reply.code, 3)
+            assert.equal(reply.data.readUInt16BE(), query.readUInt16BE())
+          }),
+        )
+    }
+  } finally {
+    transport.close()
   }
   const h3Query = () =>
     forward('h3://localhost:' + h3port + '/dns-query', packet, parseQuery(packet), { allowPrivate: true, ca })

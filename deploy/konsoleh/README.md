@@ -1,4 +1,4 @@
-# Resolvia 0.5.2 auf einem Hetzner Managed Server
+# Resolvia 0.5.3 auf einem Hetzner Managed Server
 
 Dieses Paket startet das Adminportal und DNS-over-HTTPS (DoH) als Node.js-Webanwendung. HTTPS übernimmt Hetzner. Für dieses Beispiel bleibt der vServer unter `dns-01.tl-systems.eu` der Hauptserver. Der Managed Server bekommt die separate Adresse `dns-02.tl-systems.eu`. Für einen Einzelserver dieselben Schritte ohne Clusterbeitritt durchführen. Die Beispielnamen an die eigene Installation anpassen.
 
@@ -44,7 +44,7 @@ PORT, DNS_PORT, DOT_PORT, DOQ_PORT, WEB_TLS und HTTP3 nicht selbst setzen. Für 
 
 ## 4. Zugriff testen
 
-1. Die feste Adminadresse `https://dns-02.tl-systems.eu` öffnen und mit dem neuen Passwort anmelden. Unter **Passkeys** den ersten Passkey für diesen Host registrieren. Die folgenden geschützten Änderungen können mit einem Passkey oder dem lokalen Passwort bestätigt werden.
+1. Die feste Adminadresse `https://dns-02.tl-systems.eu` öffnen und mit dem neuen Passwort anmelden. Unter **Passkeys** den ersten Passkey für diesen Host registrieren. Für Änderungen reicht die angemeldete Sitzung.
 2. Unter **Upstream-Server** HTTPS verwenden und über **DNS testen** eine A-Abfrage für `example.org` ausführen. Für Anfragen, Updates und Clusterzugriffe muss ausgehendes HTTPS möglich sein.
 3. Ohne Schlüssel sollte `curl -i https://dns-02.tl-systems.eu/dns-query` im Standardmodus HTTP 403 liefern. Unter **Geräte verbinden** eine persönliche DoH-Adresse einrichten. Öffentlichen DoH-Zugriff nur bei Bedarf aktivieren. Hinter Proxys können Clients das Anfragelimit einer gemeinsamen Quelladresse teilen.
 
@@ -56,11 +56,11 @@ Die feste Knotenadresse und die gemeinsame Clusteradresse auf derselben IP getre
 
 ## 5. Optional dem Cluster beitreten
 
-Auf dem Hauptserver die Replikat-Einladung für `dns-02` erstellen. Auf dem Managed Server **Cluster → Cluster beitreten** öffnen, den Knotennamen, die feste Hauptserveradresse und den Einmalcode eingeben. Die Übernahme mit Passkey oder Passwort bestätigen. Prüfen, ob die Einstellungen und die Dashboardberichte ankommen. Bei Pangolin am Hauptserver die Pfade `/cluster/v1/join`, `/cluster/v1/settings`, `/cluster/v1/stats` und `/cluster/v1/leave` für die authentifizierte Serverkommunikation erreichbar machen. Die Admin-API geschützt lassen.
+Auf dem Hauptserver die Replikat-Einladung für `dns-02` erstellen. Auf dem Managed Server **Cluster → Cluster beitreten** öffnen, den Knotennamen, die feste Hauptserveradresse und den Einmalcode eingeben. Die Übernahme bestätigen. Prüfen, ob die Einstellungen und die Dashboardberichte ankommen. Bei Pangolin am Hauptserver die Pfade `/cluster/v1/join`, `/cluster/v1/settings`, `/cluster/v1/stats` und `/cluster/v1/leave` für die authentifizierte Serverkommunikation erreichbar machen. Die Admin-API geschützt lassen.
 
 Die gemeinsame DoH-Adresse kommt beim Beitritt vom Hauptserver. Einen neuen Host erst in die DNS-Verteilung aufnehmen, wenn der gemeinsame Name über genau diese IP mit gültigem TLS-Zertifikat und funktionierendem DoH bedient wird. Ein A- oder AAAA-Eintrag gilt auch für andere Dienste unter demselben Namen. Wenn Geräte diese Domain für Port 53 oder 853 nutzen, gehören dort nur Knoten hinein, die diese Dienste ebenfalls anbieten.
 
-Im klassischen Cluster unter **Cluster → Cluster verlassen** kann sich der Knoten mit dem bisherigen lokalen Stand selbstständig machen. Den Knotennamen eingeben und mit Passkey oder Passwort bestätigen. Bei ausbleibender Bestätigung durch den Hauptserver den Zugang dort manuell widerrufen. Vor der Auflösung des gesamten Clusters alle Knoten auf mindestens 0.4.2 aktualisieren und die Verteilung sowie das Failover prüfen.
+Im klassischen Cluster unter **Cluster → Cluster verlassen** kann sich der Knoten mit dem bisherigen lokalen Stand selbstständig machen. Den Knotennamen eingeben und bestätigen. Bei ausbleibender Bestätigung durch den Hauptserver den Zugang dort manuell widerrufen. Vor der Auflösung des gesamten Clusters alle Knoten auf mindestens 0.4.2 aktualisieren und die Verteilung sowie das Failover prüfen.
 
 ## Ports und Wartung
 
@@ -78,7 +78,7 @@ Das Datenverzeichnis mit dem Unterordner `statistics` und dem darin enthaltenen 
 
 Unter **Aufbewahrung** die Frist der Einzelabfragen und die Anzeigegröße einstellen. Die kürzeste Frist für Abfragen, Clients und Domains gilt für die Einträge. Standard sind 24 Stunden und 250 Zeilen pro Seite. Das lokale Datenverzeichnis mit dem SQLite-Protokoll und allen Schlüsseln beim Update beibehalten. Das Abfragevolumen bestimmt den Platzbedarf. Für den GitHub-Versionscheck ausgehendes HTTPS zu `raw.githubusercontent.com` erlauben.
 
-Die Anwendung lädt neue signierte Pakete im Hintergrund. Unter **Updates** mit Passkey oder Admin-Passwort installieren.
+Die Anwendung lädt neue signierte Pakete im Hintergrund. Unter **Updates** installieren.
 
 
 ## Cluster ab 0.4.5
@@ -91,7 +91,7 @@ Das integrierte DNS-Failover braucht einen über die Weboberfläche eingerichtet
 
 1. Alle Datenverzeichnisse samt Schlüsseln und Umgebungsvariablen sichern. Erst die Replikate, dann den bisherigen Hauptserver aktualisieren. Alle Knoten brauchen bei der Einrichtung dieselbe Version, eine synchronisierte Uhr und je eine eigene feste HTTPS-Adresse in `PUBLIC_ORIGIN`. Die gemeinsame DoH-Domain muss auf allen Ziel-IP-Adressen mit gültigem TLS funktionieren.
 2. Hinter Pangolin auf **jedem** festen Knotennamen die Pfade `POST /cluster/v1/quorum` und `POST /cluster/v1/stats` untereinander freigeben. Den Authorization-Header, Query-Parameter und den Body unverändert durchreichen. Keinen Browser-Login, Redirect oder Cache auf diesen Pfaden einsetzen. Wenn möglich auf die Quell-IP-Adressen der Knoten beschränken. Die Admin-API geschützt lassen. Bei großen Blocklisten das Body-Limit des Proxys und den freien Arbeitsspeicher prüfen. Für interne Verwaltungsadressen ist auf den beteiligten Knoten `CLUSTER_PRIVATE=1` nötig.
-3. Externe Beobachter für die Domain stoppen. Offene Einladungen widerrufen. Auf dem bisherigen Hauptserver unter **Cluster → Automatische Masterwahl** die festen Adressen der Mitglieder prüfen und mit Passwort oder Passkey bestätigen. Zur Ersteinrichtung müssen alle erreichbar sein. Bei einer Unterbrechung die Verbindungen wiederherstellen und die automatische Wiederholung abwarten.
+3. Externe Beobachter für die Domain stoppen. Offene Einladungen widerrufen. Auf dem bisherigen Hauptserver unter **Cluster → Automatische Masterwahl** die festen Adressen der Mitglieder prüfen und bestätigen. Zur Ersteinrichtung müssen alle erreichbar sein. Bei einer Unterbrechung die Verbindungen wiederherstellen und die automatische Wiederholung abwarten.
 4. Unter **Cluster** auf jedem Knoten Master, Amtszeit, bestätigte Stimmen, Erreichbarkeit, Version und Konfigurationsstand prüfen. Am gewählten Master unter **DNS-Failover** die Vorschau einrichten, Ergebnisse prüfen und erst dann **Automatik** bestätigen. Ein bisher lokal gespeichertes Failover des Hauptservers wird pausiert übernommen.
 5. Die Mitgliedschaft bleibt nach Aktivierung fest. Einladungen, Austritt, Widerruf und Auflösung sind in diesem Modus gesperrt. Pro Datenverzeichnis nur eine Instanz starten. Einen ausgefallenen Knoten mit seinem aktuellen persistenten Speicher und derselben Adresse zurückbringen. Bei dauerhaftem Verlust den restlichen Verbund vor einem Neuaufbau vollständig stoppen und isolieren. Keine ältere Sicherung eines einzelnen Wahlknotens in einen laufenden Verbund einspielen. Der Rückweg zum gesicherten klassischen Cluster setzt einen koordinierten Stopp aller Wahlknoten voraus und verliert spätere Änderungen.
 
@@ -103,3 +103,7 @@ Jedes Mitglied ist vertrauenswürdig zu betreiben. Der DoH-Hauptschlüssel des u
 Ab 0.5.2 gelten bestehende und neue Umschreibungen standardmäßig für private Netze. Für öffentliche Regeln ausdrücklich **Alle Clients** wählen. DNS-Regeln und LAN-Anzeigenamen werden im Cluster verteilt. Aktualisiere erst alle Knoten, bevor du dich auf die Einschränkungen verlässt.
 
 Ohne `DOH_CLIENT_IP` bleiben netzbeschränkte Umschreibungen für DoH gesperrt. Auf einem direkt erreichbaren Node ohne Proxy und mit unveränderter Quelladresse kannst du `DOH_CLIENT_IP=direct` setzen. Hinter konsoleH, Pangolin oder anderen Proxys diesen Wert vermeiden. Wenn du der Quelle von X-Forwarded-For nicht sicher vertrauen kannst, lasse die Variable leer.
+
+## Optionale DNS-Zonen ab 0.5.3
+
+Für PTR-Abfragen an eigene LAN-Server unter **DNS-Zonen** die Netzadresse oder ARPA-Zone und den zuständigen privaten DNS-Server eintragen. Jeder beteiligte Knoten benötigt eine Route zum Ziel und `ALLOW_PRIVATE_UPSTREAMS=1` in seiner Umgebung. Diese Freigabe erlaubt auch normale private Upstreams. Ein Managed Server ohne Route zum privaten DNS-Server kann dessen PTR-Einträge nicht abrufen. Erst alle Knoten aktualisieren. Einstellungen sind nach einmaliger Anmeldung ohne weitere Passwort- oder Passkey-Abfrage änderbar.

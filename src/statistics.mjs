@@ -4,6 +4,21 @@ const maxRanks = 500
 
 // Keep the two top lists independent of the overall top-N cut. One domain
 // can have both outcomes after a policy change or on different hosts.
+function leaders(rows, limit, compare) {
+  // The dashboard needs five rows. Keep ties in insertion order without sorting
+  // tens of thousands of names on every poll. Larger detail views use native sort.
+  if (limit > 16 || limit === undefined) return [...rows].sort(compare).slice(0, limit)
+  if (!limit) return []
+  const best = []
+  for (const row of rows) {
+    if (best.length === limit && compare(row, best[limit - 1]) >= 0) continue
+    let i = best.length
+    while (i && compare(row, best[i - 1]) < 0) i--
+    best.splice(i, 0, row)
+    if (best.length > limit) best.pop()
+  }
+  return best
+}
 export function domainRanks() {
   const groups = [new Map(), new Map()]
   function add(i, label, count, cached, elapsed, last) {
@@ -19,7 +34,7 @@ export function domainRanks() {
   return {
     add,
     top: (limit) =>
-      groups.map((group) => [...group.values()].sort((a, b) => b[1] - a[1] || b[4] - a[4]).slice(0, limit)),
+      groups.map((group) => leaders(group.values(), limit, (a, b) => b[1] - a[1] || b[4] - a[4])),
     truncated: () => groups.some((group) => group.size > maxRanks),
   }
 }
@@ -29,7 +44,7 @@ export function clientKey(name, publicName) {
   return (publicName ? '1' : '0') + name
 }
 export function topRows(counts, limit, clients) {
-  const rows = [...counts].sort((a, b) => b[1] - a[1]).slice(0, limit)
+  const rows = leaders(counts, limit, (a, b) => b[1] - a[1])
   if (!clients) return rows
   return rows.map(([key, n]) => (key[0] === '1' ? [key.slice(1), n, true] : [key.slice(1), n]))
 }

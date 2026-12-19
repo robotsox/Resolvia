@@ -71,8 +71,8 @@ test('Passkey mit ES256, Origin, Benutzerprüfung, Sitzungsbindung, Ablauf, Wied
   await keys.finish(origin, registration, sid)
   assert.equal(keys.state().keys[0].name, 'Phone')
   assert.equal(keys.state().keys[0].publicKey, undefined)
-  const request = async (flags = 5, site = origin, approval, counter = 1) => {
-    const { challenge } = await keys.begin(origin, approval ? sid : undefined, undefined, approval)
+  const request = async (flags = 5, site = origin, counter = 1) => {
+    const { challenge } = await keys.begin(origin)
     const bytes = client(challenge, 'webauthn.get', site)
     const data = Buffer.concat([rp, Buffer.from([flags, 0, 0, 0, counter])])
     const signature = sign('sha256', Buffer.concat([data, hash(bytes)]), privateKey)
@@ -98,14 +98,6 @@ test('Passkey mit ES256, Origin, Benutzerprüfung, Sitzungsbindung, Ablauf, Wied
   assert.equal(await keys.finish(origin, valid), id64)
   await assert.rejects(keys.finish(origin, valid))
   await assert.rejects(keys.finish(origin, await request()))
-  const digest = hash('cluster-invite').toString('hex')
-  const proof = await request(5, origin, digest, 2)
-  await assert.rejects(keys.finish(origin, proof))
-  await assert.rejects(keys.finish(origin, proof, 'other', () => true, digest))
-  await assert.rejects(keys.finish(origin, proof, sid, () => true, hash('other').toString('hex')))
-  assert.equal(await keys.finish(origin, proof, sid, () => true, digest), id64)
-  await assert.rejects(keys.finish(origin, proof, sid, () => true, digest))
-  await assert.rejects(keys.finish(origin, await request(5, origin, digest, 3), sid, () => false, digest))
   const restored = passkeys(dir, origin)
   assert.equal(restored.state().keys[0].last, time)
   restored.remove(id64)
@@ -154,15 +146,12 @@ test('Öffentliches DoH mit beliebigen Unterpfaden, private Zugänge und Admin b
     })
   assert.equal((await get()).status, 403)
   assert.equal((await get('/dns-query/test')).status, 403)
-  const input = { password, modes: { ...protocols.state().modes, DoH: 'public' } }
-  assert.equal((await post('passkey/confirm', { digest: '1'.repeat(64) })).status, 401)
+  const input = { modes: { ...protocols.state().modes, DoH: 'public' } }
+  assert.equal((await post('settings', { action: 'clientLabels', clientLabels: [] })).status, 401)
   assert.equal((await post('protocols', input)).status, 401)
-  assert.equal((await post('passkey', { action: 'begin', password, name: 'Phone' })).status, 401)
+  assert.equal((await post('passkey', { action: 'begin', name: 'Phone' })).status, 401)
   const session = (await post('login', { password })).headers.get('set-cookie').split(';')[0]
-  assert.equal(
-    (await post('passkey', { action: 'begin', password: 'wrong', name: 'Phone' }, session)).status,
-    403,
-  )
+  assert.equal((await post('passkey', { action: 'begin', name: 'Phone' }, session)).status, 200)
   assert.equal((await post('protocols', input, session)).status, 400)
   input.confirmed = true
   assert.equal((await post('protocols', input, session)).status, 200)

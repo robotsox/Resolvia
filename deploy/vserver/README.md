@@ -1,6 +1,6 @@
-# Resolvia 0.5.2 auf einem vServer
+# Resolvia 0.5.3 auf einem vServer
 
-Für Linux auf x86-64 (AMD64), Docker Engine, Docker Compose ab 2.24.4 und OpenSSL. Das Paket verwendet das öffentliche Image `robotsox/resolvia:0.5.2`. Das Image wird direkt geladen. Auf dem Server werden weder Node.js noch ein GitHub-Zugang benötigt.
+Für Linux auf x86-64 (AMD64), Docker Engine, Docker Compose ab 2.24.4 und OpenSSL. Das Paket verwendet das öffentliche Image `robotsox/resolvia:0.5.3`. Das Image wird direkt geladen. Auf dem Server werden weder Node.js noch ein GitHub-Zugang benötigt.
 
 Für das vorhandene Docker-Netzwerk pangolin siehe [Pangolin](PANGOLIN.md). Bei einem Update von 0.2.0, 0.3.0, 0.4.0, 0.4.1, 0.4.2 oder 0.4.3 die vorhandene .env und das Volume behalten. Die neuen Compose-Dateien übernehmen, dann docker compose pull und docker compose up -d --wait ausführen.
 
@@ -8,7 +8,7 @@ Für das vorhandene Docker-Netzwerk pangolin siehe [Pangolin](PANGOLIN.md). Bei 
 
 Bei einem Cluster zuerst alle Replikate aktualisieren, dann den Hauptserver. Vor dem Import großer Listen die Versionen prüfen. Ab 0.4.1 sind bis zu 64 MiB pro Blockliste und insgesamt 2.000.000 Einträge möglich. Für die HaGeZi-Pro-Liste `https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt` verwenden.
 
-Die bestehende .env, alle Schlüssel und das bisherige Volume sichern und beibehalten. Im bisherigen Compose-Verzeichnis den Image-Tag in compose.yaml auf `robotsox/resolvia:0.5.2` ändern. Kein neues Setup ausführen. Den Volume-Namen im Ergebnis von `docker compose config --volumes` und die Zuordnung in compose.yaml prüfen. Nie `down -v` verwenden.
+Die bestehende .env, alle Schlüssel und das bisherige Volume sichern und beibehalten. Im bisherigen Compose-Verzeichnis den Image-Tag in compose.yaml auf `robotsox/resolvia:0.5.3` ändern. Kein neues Setup ausführen. Den Volume-Namen im Ergebnis von `docker compose config --volumes` und die Zuordnung in compose.yaml prüfen. Nie `down -v` verwenden.
 
 ```sh
 docker compose config --quiet
@@ -78,11 +78,11 @@ Bei einem bereits belegten Port 443 die Basisvariante mit `COMPOSE_FILE=compose.
 
 ## Cluster und Hetzner
 
-Pro Knoten eine eigene .env erzeugen und einen festen ADMIN_DOMAIN wie `dns-1.tl-systems.eu` wählen. Bei Pangolin stattdessen PUBLIC_ORIGIN auf die vollständige externe HTTPS-Adresse des Knotens setzen. In **Cluster** auf dem Hauptserver den Cluster mit der gemeinsamen DoH-Adresse anlegen und für jeden weiteren Knoten eine gesonderte Einladung erstellen. Das Zertifikat jedes Knotens muss beide Namen abdecken. Auf jedem Replikat **Cluster beitreten** wählen, die feste Adresse des Hauptservers, den eingeladenen Namen und den Einmalcode eintragen und mit Passkey oder lokalem Admin-Passwort bestätigen. Alte Installationen mit CLUSTER_TOKEN oder CLUSTER_PRIMARY bleiben umgebungsgesteuert.
+Pro Knoten eine eigene .env erzeugen und einen festen ADMIN_DOMAIN wie `dns-1.tl-systems.eu` wählen. Bei Pangolin stattdessen PUBLIC_ORIGIN auf die vollständige externe HTTPS-Adresse des Knotens setzen. In **Cluster** auf dem Hauptserver den Cluster mit der gemeinsamen DoH-Adresse anlegen und für jeden weiteren Knoten eine gesonderte Einladung erstellen. Das Zertifikat jedes Knotens muss beide Namen abdecken. Auf jedem Replikat **Cluster beitreten** wählen, die feste Adresse des Hauptservers, den eingeladenen Namen und den Einmalcode eintragen. Alte Installationen mit CLUSTER_TOKEN oder CLUSTER_PRIMARY bleiben umgebungsgesteuert.
 
 ## Klassischen Cluster löschen oder verlassen
 
-Vor dem Löschen alle Knoten auf mindestens 0.4.2 aktualisieren. DNS-Verteilung und Failover separat prüfen, da eine laufende Automatik aktiv bleibt. Am Hauptserver unter **Cluster → Cluster löschen** den Knotennamen eingeben, den Hinweis bestätigen und mit Passkey oder Passwort freigeben. Die lokalen Einstellungen bleiben gespeichert. Replikate laden beim nächsten erfolgreichen Abgleich ihre jeweiligen Einstellungen von vor dem Beitritt. Offline-Knoten bei Bedarf mit **Cluster verlassen** trennen. Falls die Meldung über den Austritt den Hauptserver nicht erreicht, dort den Zugang manuell widerrufen. Für per Umgebung eingerichtete Cluster CLUSTER_PRIMARY und CLUSTER_TOKEN aus der Umgebung entfernen und die Container neu erstellen.
+Vor dem Löschen alle Knoten auf mindestens 0.4.2 aktualisieren. DNS-Verteilung und Failover separat prüfen, da eine laufende Automatik aktiv bleibt. Am Hauptserver unter **Cluster → Cluster löschen** den Knotennamen eingeben, den Hinweis bestätigen. Die lokalen Einstellungen bleiben gespeichert. Replikate laden beim nächsten erfolgreichen Abgleich ihre jeweiligen Einstellungen von vor dem Beitritt. Offline-Knoten bei Bedarf mit **Cluster verlassen** trennen. Falls die Meldung über den Austritt den Hauptserver nicht erreicht, dort den Zugang manuell widerrufen. Für per Umgebung eingerichtete Cluster CLUSTER_PRIMARY und CLUSTER_TOKEN aus der Umgebung entfernen und die Container neu erstellen.
 
 ## Daten und Wartung
 
@@ -109,7 +109,7 @@ Das integrierte DNS-Failover braucht einen über die Weboberfläche eingerichtet
 
 1. Alle Datenverzeichnisse samt Schlüsseln und Umgebungsvariablen sichern. Erst die Replikate, dann den bisherigen Hauptserver aktualisieren. Alle Knoten brauchen bei der Einrichtung dieselbe Version, eine synchronisierte Uhr und je eine eigene feste HTTPS-Adresse in `PUBLIC_ORIGIN`. Die gemeinsame DoH-Domain muss auf allen Ziel-IP-Adressen mit gültigem TLS funktionieren.
 2. Hinter Pangolin auf **jedem** festen Knotennamen die Pfade `POST /cluster/v1/quorum` und `POST /cluster/v1/stats` untereinander freigeben. Den Authorization-Header, Query-Parameter und den Body unverändert durchreichen. Keinen Browser-Login, Redirect oder Cache auf diesen Pfaden einsetzen. Wenn möglich auf die Quell-IP-Adressen der Knoten beschränken. Die Admin-API geschützt lassen. Bei großen Blocklisten das Body-Limit des Proxys und den freien Arbeitsspeicher prüfen. Für interne Verwaltungsadressen ist auf den beteiligten Knoten `CLUSTER_PRIVATE=1` nötig.
-3. Externe Beobachter für die Domain stoppen. Offene Einladungen widerrufen. Auf dem bisherigen Hauptserver unter **Cluster → Automatische Masterwahl** die festen Adressen der Mitglieder prüfen und mit Passwort oder Passkey bestätigen. Zur Ersteinrichtung müssen alle erreichbar sein. Bei einer Unterbrechung die Verbindungen wiederherstellen und die automatische Wiederholung abwarten.
+3. Externe Beobachter für die Domain stoppen. Offene Einladungen widerrufen. Auf dem bisherigen Hauptserver unter **Cluster → Automatische Masterwahl** die festen Adressen der Mitglieder prüfen und bestätigen. Zur Ersteinrichtung müssen alle erreichbar sein. Bei einer Unterbrechung die Verbindungen wiederherstellen und die automatische Wiederholung abwarten.
 4. Unter **Cluster** auf jedem Knoten Master, Amtszeit, bestätigte Stimmen, Erreichbarkeit, Version und Konfigurationsstand prüfen. Am gewählten Master unter **DNS-Failover** die Vorschau einrichten, Ergebnisse prüfen und erst dann **Automatik** bestätigen. Ein bisher lokal gespeichertes Failover des Hauptservers wird pausiert übernommen.
 5. Die Mitgliedschaft bleibt nach Aktivierung fest. Einladungen, Austritt, Widerruf und Auflösung sind in diesem Modus gesperrt. Pro Datenverzeichnis nur eine Instanz starten. Einen ausgefallenen Knoten mit seinem aktuellen persistenten Speicher und derselben Adresse zurückbringen. Bei dauerhaftem Verlust den restlichen Verbund vor einem Neuaufbau vollständig stoppen und isolieren. Keine ältere Sicherung eines einzelnen Wahlknotens in einen laufenden Verbund einspielen. Der Rückweg zum gesicherten klassischen Cluster setzt einen koordinierten Stopp aller Wahlknoten voraus und verliert spätere Änderungen.
 
@@ -125,3 +125,7 @@ Ohne `DOH_CLIENT_IP` bleiben netzbeschränkte Umschreibungen für DoH gesperrt. 
 Bei Pangolin nur die tatsächlichen, festen IPs der vertrauenswürdigen Hops in `.env` eintragen, beispielsweise `DOH_CLIENT_IP=172.20.0.5/32`. Der äußerste Proxy muss den X-Forwarded-For-Header aus der Verbindung neu setzen oder die überprüfte Quelladresse rechts anhängen. Weitere vertrauenswürdige Proxys mit Komma trennen. Resolvia prüft die direkte Gegenstelle und wertet die Kette von rechts bis zur ersten nicht vertrauten Adresse aus. Keine ganzen gemeinsam genutzten Docker-Netze freigeben. Fehlt die Adresse oder ist die Kette nicht überprüfbar, bleiben eingeschränkte Regeln gesperrt.
 
 In einer vorhandenen Compose-Datei unter `services.resolvia.environment` zusätzlich `DOH_CLIENT_IP: "${DOH_CLIENT_IP:-}"` eintragen. Die mitgelieferte compose.yaml enthält diese Zeile bereits. Anschließend `docker compose up -d --wait` ausführen. Die Freigabe mit einem echten LAN-Client und von außerhalb über Mobilfunk prüfen. Der interne Test simuliert nur die gewählte Quelladresse.
+
+## Optionale DNS-Zonen ab 0.5.3
+
+Für PTR-Abfragen an eigene LAN-Server unter **DNS-Zonen** die Netzadresse oder ARPA-Zone und den zuständigen privaten DNS-Server eintragen. Jeder beteiligte Knoten benötigt eine Route zum Ziel und `ALLOW_PRIVATE_UPSTREAMS=1` in seiner Umgebung. Diese Freigabe erlaubt auch normale private Upstreams. Bei einer älteren Compose-Datei unter `services.resolvia.environment` die Zeile `ALLOW_PRIVATE_UPSTREAMS: "${ALLOW_PRIVATE_UPSTREAMS:-0}"` ergänzen, die .env anpassen und den Container neu erstellen. Erst alle Knoten aktualisieren. Einstellungen sind nach einmaliger Anmeldung ohne weitere Passwort- oder Passkey-Abfrage änderbar.

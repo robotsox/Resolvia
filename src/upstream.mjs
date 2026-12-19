@@ -2,9 +2,9 @@ import { lookup } from 'node:dns/promises'
 import { BlockList, isIP, connect } from 'node:net'
 import { connect as secureConnect } from 'node:tls'
 import { createSocket } from 'node:dgram'
-import { request } from 'node:https'
+import { Agent, request } from 'node:https'
 import { randomInt } from 'node:crypto'
-import { quicRequest } from './quic.mjs'
+import { quicPool, quicRequest } from './quic.mjs'
 import { frame, inspectReply } from './wire.mjs'
 
 export const media = 'application/dns-message'
@@ -64,6 +64,11 @@ export function endpoint(value, list = false, allowPrivate = false) {
 // Pin the validated address to the connection. Never follow redirects.
 async function destination(url, allowPrivate) {
   const host = hostOf(url)
+  const family = isIP(host)
+  if (family) {
+    if (!allowPrivate && !publicIP(host)) throw Error('Keine öffentliche IP-Adresse')
+    return { address: host, family }
+  }
   const records = await lookup(host, { all: true, order: 'ipv4first' })
   const result = records.find((r) => allowPrivate || publicIP(r.address))
   if (!result) throw Error('Keine öffentliche IP-Adresse')
@@ -72,12 +77,14 @@ async function destination(url, allowPrivate) {
 
 export async function httpsData(
   url,
-  { body, limit, timeout, allowPrivate = false, token, ca, pinnedAddress, method, json, consume },
+  { body, limit, timeout, allowPrivate = false, token, ca, pinnedAddress, method, json, consume, agent },
 ) {
   const signal = AbortSignal.timeout(timeout)
   const target = pinnedAddress
     ? { address: pinnedAddress, family: isIP(pinnedAddress) }
-    : await destination(url, allowPrivate)
+    : agent
+      ? null
+      : await destination(url, allowPrivate)
   return new Promise((resolve, reject) => {
     const headers = body ? { 'content-type': media, accept: media } : { 'user-agent': 'Resolvia/0.4' }
     if (consume) headers['accept-encoding'] = 'gzip'
@@ -91,8 +98,12 @@ export async function httpsData(
         signal,
         ca,
         autoSelectFamily: false,
-        lookup: (_host, _options, done) => done(null, target.address, target.family),
-        agent: allowPrivate || pinnedAddress ? false : undefined,
+        lookup: (_host, _options, done) => {
+          if (target) return done(null, target.address, target.family)
+          // A reused DoH connection is already validated. Resolve only on a fresh dial.
+          destination(url, allowPrivate).then((t) => done(null, t.address, t.family), done)
+        },
+        agent: agent ?? (allowPrivate || pinnedAddress ? false : undefined),
       },
       (res) => {
         if (!consume) res.on('error', reject)
@@ -142,34 +153,123 @@ function datagram(target, port, body, signal) {
   })
 }
 
-function stream(host, address, port, body, signal, tls, ca) {
-  return new Promise((resolve, reject) => {
-    const options = { host: address, port, signal }
-    const socket = tls
-      ? secureConnect({
-          ...options,
-          ca,
-          servername: isIP(host) ? undefined : host,
-          ALPNProtocols: ['dot'],
-          minVersion: 'TLSv1.2',
-        })
-      : connect(options)
-    let data = Buffer.alloc(0)
-    socket.on('error', reject)
-    socket.on('close', () => reject(Error('Verbindung geschlossen')))
-    socket.on('data', (chunk) => {
-      data = Buffer.concat([data, chunk])
-      if (data.length >= 2 && data.length >= data.readUInt16BE() + 2) {
-        resolve(data.subarray(2, 2 + data.readUInt16BE()))
+// Per resolver, with a fixed trust policy. Keep a bounded number of idle streams.
+// Never pipeline on the same socket. Each exchange owns its complete DNS frame.
+export function dnsTransport(allowPrivate, ca) {
+  const agent = new Agent({ keepAlive: true, maxFreeSockets: 8, maxTotalSockets: 160, timeout: 15000 })
+  const quic = quicPool()
+  const idle = new Map(),
+    urls = new Map()
+  let closed = false
+  const pool = {
+    take(key) {
+      for (const [socket, value] of idle) {
+        if (value.key !== key) continue
+        value.remove()
+        if (!socket.destroyed && socket.writable && !socket.readableEnded) return socket.ref()
         socket.destroy()
       }
+    },
+    put(key, socket) {
+      if (closed || socket.destroyed || idle.size >= 24) return socket.destroy()
+      const timer = setTimeout(drop, 10000).unref()
+      function remove() {
+        clearTimeout(timer)
+        idle.delete(socket)
+        socket.off('close', remove).off('data', drop).off('end', drop).off('error', drop)
+      }
+      function drop() {
+        socket.destroy()
+      }
+      idle.set(socket, { key, remove })
+      socket.once('close', remove).once('error', drop).once('data', drop).once('end', drop).unref()
+    },
+  }
+  return {
+    async exchange(value, packet, q, { timeout } = {}) {
+      let url = urls.get(value)
+      if (!url) {
+        url = endpoint(value, false, allowPrivate)
+        if (urls.size >= 80) urls.delete(urls.keys().next().value)
+        urls.set(value, url)
+      }
+      return send(url, packet, q, { allowPrivate, timeout, agent, ca, pool, quic })
+    },
+    close() {
+      closed = true
+      agent.destroy()
+      quic.close()
+      for (const socket of idle.keys()) socket.destroy()
+      idle.clear()
+      urls.clear()
+    },
+  }
+}
+
+async function stream(url, target, port, body, signal, tls, { ca, pool }) {
+  const key = url.href + '|' + target.address
+  const existing = pool?.take(key)
+  function requestFrame(socket) {
+    return new Promise((resolve, reject) => {
+      let data,
+        finished = false
+      function fail(error) {
+        finish(error)
+      }
+      function stop() {
+        finish(signal.reason)
+      }
+      function close() {
+        finish(Error('Verbindung geschlossen'))
+      }
+      function finish(error) {
+        if (finished) return
+        finished = true
+        signal.removeEventListener('abort', stop)
+        socket.off('error', fail).off('close', close).off('data', receive)
+        if (error || !pool) socket.destroy()
+        else pool.put(key, socket)
+        if (error) reject(error)
+        else resolve(data.subarray(2))
+      }
+      function receive(chunk) {
+        data = data ? Buffer.concat([data, chunk]) : chunk
+        if (data.length < 2) return
+        const size = data.readUInt16BE() + 2
+        if (size < 14 || data.length > size) return finish(Error('Ungültiger DNS-Rahmen'))
+        if (data.length === size) finish()
+      }
+      signal.addEventListener('abort', stop, { once: true })
+      socket.once('error', fail).once('close', close).on('data', receive)
+      socket.write(frame(body))
     })
-    socket.write(frame(body))
-  })
+  }
+  if (existing) {
+    try {
+      return await requestFrame(existing)
+    } catch {
+      signal.throwIfAborted()
+    } // A peer may close an idle connection just before reuse.
+  }
+  const options = { host: target.address, port }
+  const host = hostOf(url)
+  const socket = tls
+    ? secureConnect({
+        ...options,
+        ca,
+        servername: isIP(host) ? undefined : host,
+        ALPNProtocols: ['dot'],
+        minVersion: 'TLSv1.2',
+      })
+    : connect(options)
+  return requestFrame(socket)
 }
 
 export async function forward(value, packet, q, opts = {}) {
   const url = endpoint(value, false, opts.allowPrivate)
+  return send(url, packet, q, opts)
+}
+async function send(url, packet, q, opts) {
   const body = Buffer.from(packet)
   const id = ['https:', 'h3:', 'quic:'].includes(url.protocol) ? 0 : randomInt(65536)
   body.writeUInt16BE(id)
@@ -180,7 +280,7 @@ export async function forward(value, packet, q, opts = {}) {
     ;({ data, age } = await httpsData(url, { ...opts, timeout, body, limit: 65535 }))
   } else if (['quic:', 'h3:'].includes(url.protocol)) {
     const target = await destination(url, opts.allowPrivate)
-    ;({ data, age } = await quicRequest(url, target, body, { timeout, media, ca: opts.ca }))
+    ;({ data, age } = await quicRequest(url, target, body, { timeout, media, ca: opts.ca, pool: opts.quic }))
   } else {
     const signal = AbortSignal.timeout(timeout)
     const target = await destination(url, opts.allowPrivate)
@@ -188,8 +288,7 @@ export async function forward(value, packet, q, opts = {}) {
     const tls = url.protocol === 'tls:'
     const port = Number(url.port) || (tls ? 853 : 53)
     if (url.protocol === 'udp:') data = await datagram(target, port, body, signal)
-    if (!data || data[2] & 2)
-      data = await stream(hostOf(url), target.address, port, body, signal, tls, opts.ca)
+    if (!data || data[2] & 2) data = await stream(url, target, port, body, signal, tls, opts)
   }
   const info = inspectReply(data, { ...q, id })
   if (age > 0) {

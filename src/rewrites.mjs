@@ -102,15 +102,21 @@ export function compileRewrites(input = []) {
     group.push(rule)
     index.set(name, group)
   }
+  let wildcards = false
+  for (const name of index.keys())
+    if (name.startsWith('*.')) {
+      wildcards = true
+      break
+    }
   function lookup(name, clientIP, validate = false) {
     const visible = (group) => {
-      if (!group || validate) return group
+      if (!group || validate || !scopes.size) return group
       const matches = group.filter((rule) => !scopes.has(rule) || scopes.get(rule)(clientIP))
       return matches.length ? matches : undefined
     }
     if (!index.size) return
     const exact = visible(index.get(name))
-    if (exact) return exact
+    if (exact || !wildcards) return exact
     for (let dot = name.indexOf('.'); dot >= 0; dot = name.indexOf('.', dot + 1)) {
       const match = visible(index.get('*' + name.slice(dot)))
       if (match) return match
@@ -123,10 +129,11 @@ export function compileRewrites(input = []) {
       current = lookup(current[0].value, undefined, true)
     }
   }
-  function reverse(name, clientIP) {
+  function reverse(name, clientIP, zone) {
     const ip = reverseAddress(name)
     if (!ip || !privateClients.matches(ip)) return
     const records = reverseIndex.get(canonical(ip))
+    if (!records && zone) return
     return records?.find((r) => !scopes.has(r) || scopes.get(r)(clientIP)) ?? null
   }
   return { rules, lookup, reverse }

@@ -1,3 +1,5 @@
+import { privateClients } from './client-networks.mjs'
+import { zoneFor, zoneServer } from './zones.mjs'
 import { cacheStore } from './cache-store.mjs'
 import { upstreamPool } from './upstream-pool.mjs'
 import { queryLog } from './query-log.mjs'
@@ -5,10 +7,12 @@ import { historyStore, interval } from './history.mjs'
 import { outcomeOf } from './relations.mjs'
 import { domainRanks, clientKey, topRows, mergeDetails } from './statistics.mjs'
 import { rewriteReply, ptrReply } from './rewrites.mjs'
-import { forward } from './upstream.mjs'
+import { dnsTransport, forward } from './upstream.mjs'
 import { parseQuery, makeQuery, localReply, errorReply, status, domain } from './wire.mjs'
 
 export function resolver(settings, exchange = forward, now = () => performance.now(), dir) {
+  const transport = exchange === forward ? dnsTransport(settings.allowPrivate) : undefined
+  if (transport) exchange = transport.exchange
   const stats = historyStore(settings, dir)
   const { history, minutes, rankings } = stats
   const queries = queryLog(settings, dir)
@@ -46,10 +50,10 @@ export function resolver(settings, exchange = forward, now = () => performance.n
   const limit = () => (settings.value.cache === false ? 0 : (settings.value.cacheLimit ?? 2048))
   const transfer = cacheStore(dir, cache, settings, now, limit)
   let generation = 0
-  let upstreams = JSON.stringify(settings.value.upstreams)
+  let upstreams = JSON.stringify([settings.value.upstreams, settings.value.zones])
   function revalidateCache() {
     generation++
-    const next = JSON.stringify(settings.value.upstreams)
+    const next = JSON.stringify([settings.value.upstreams, settings.value.zones])
     if (next !== upstreams) cache.clear()
     else
       for (const [key, item] of cache)
@@ -62,11 +66,12 @@ export function resolver(settings, exchange = forward, now = () => performance.n
   function clearCache(name) {
     // Responses already in flight must not repopulate entries after a purge.
     generation++
+    latestHit = undefined
     transfer?.discard()
     const before = cache.size
     if (name === undefined) cache.clear()
     else for (const [key, item] of cache) if (item.name === name) cache.delete(key)
-    upstreams = JSON.stringify(settings.value.upstreams)
+    upstreams = JSON.stringify([settings.value.upstreams, settings.value.zones])
     return before - cache.size
   }
   function reconcile() {
@@ -134,6 +139,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     active = 0
   const { timings, benchmark, request, closePool } = upstreamPool(settings, exchange)
   const pending = new Map()
+  let latestHit
   function snapshot(max = 5, logLimit = 1000, detailed = false) {
     prune()
     const { totals, daily, storageError } = stats.summary()
@@ -172,7 +178,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       daily,
       storageError: storageError || queries.failed || !!transfer?.failed,
       upstreamTimings: timings(),
-      log: queries.latest().slice(0, logLimit),
+      log: queries.latest(logLimit),
       cacheSize: cache.size,
     }
   }
@@ -270,8 +276,9 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       )
     const direct = settings.blockReason(q.name)
     if (direct) return block(direct)
+    const zone = zoneFor(settings.value.zones, q.name)
     if (q.type === 12) {
-      const ptr = settings.reverse?.(q.name, clientIP)
+      const ptr = settings.reverse?.(q.name, clientIP, zone)
       if (ptr !== undefined) {
         const rule = ptr && !settings.blocked(ptr.name) ? ptr : null
         return finish(
@@ -306,14 +313,22 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         return fail()
       }
     }
-    const key = q.cacheable ? packet.subarray(2).toString('base64') : null
+    if (zone) {
+      if (!zone.enabled || !privateClients.matches(clientIP))
+        return finish(localReply(packet, q, 5), 'errors', 5)
+      if (!settings.allowPrivate) return fail(22)
+    }
+    const key = q.cacheable ? packet.toString('base64', 2) : null
     const hit = cache.get(key)
     if (hit) {
       const age = Math.floor((now() - hit.at) / 1000)
       if (age < hit.ttl) {
         hit.hits++
-        cache.delete(key)
-        cache.set(key, hit)
+        if (latestHit !== hit) {
+          cache.delete(key)
+          cache.set(key, hit)
+          latestHit = hit
+        }
         const data = Buffer.from(hit.data)
         data.writeUInt16BE(q.id)
         for (const pos of hit.offsets) data.writeUInt32BE(data.readUInt32BE(pos) - age, pos)
@@ -327,7 +342,15 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     const reuse = existing && existing.epoch === epoch
     if (reuse && existing.waiters >= 256) return fail()
     if (!reuse && active >= 128) return fail()
-    const job = reuse ? existing : { epoch, waiters: 0, work: request(packet, q) }
+    function routed() {
+      if (!zone) return request(packet, q)
+      const source = zoneServer(zone)
+      return exchange(source, packet, q, { allowPrivate: true, timeout: 1800 }).then(
+        (reply) => ({ source, reply }),
+        () => null,
+      )
+    }
+    const job = reuse ? existing : { epoch, waiters: 0, work: routed() }
     if (reuse) {
       stats.slot().shared++
       job.waiters++
@@ -337,18 +360,19 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     }
     try {
       const result = await job.work
-      if (version !== currentRevision() && settings.rewrite(q.name, clientIP))
-        return answer(packet, protocol, client, publicName, clientIP, internal)
+      if (version !== currentRevision()) {
+        if (zone || zoneFor(settings.value.zones, q.name) || settings.rewrite(q.name, clientIP))
+          return answer(packet, protocol, client, publicName, clientIP, internal)
+        const updated = settings.blockReason(q.name)
+        if (updated) return block(updated)
+      }
       if (!result) return fail(22)
       const { source, reply } = result
-      // Filtering may have changed while waiting for the upstream.
-      const updated = settings.blockReason(q.name)
-      if (updated) return block(updated)
       for (const alias of reply.aliases) {
         const reason = settings.blockReason(alias)
         if (reason) return block({ ...reason, alias })
       }
-      const hostname = new URL(source).hostname
+      const hostname = zone?.server ?? new URL(source).hostname
       if (
         !reuse &&
         limit() > 0 &&
@@ -358,7 +382,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         reply.ttl &&
         reply.data.length <= 4096
       ) {
-        cache.delete(key)
+        latestHit = undefined
         cache.set(key, { ...reply, name: q.name || '.', type: q.label, hits: 0, source: hostname, at: now() })
         reconcile()
       }
@@ -390,7 +414,10 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     relations: queries.relations,
     revalidateCache,
     flushQueries: queries.flush,
-    closePool,
+    closePool() {
+      closePool()
+      transport?.close()
+    },
     closeQueries: queries.close,
     dayRanks: stats.dayRanks,
     checkpoint(includeCache = true) {

@@ -17,6 +17,7 @@ export function queryLog(settings, dir, clock = Date.now) {
     key,
     insert,
     select,
+    head = 0,
     serial = 0,
     epoch = 0,
     failed = false,
@@ -49,7 +50,10 @@ export function queryLog(settings, dir, clock = Date.now) {
   }
   function trim() {
     const first = cutoff()
-    while (recent.length && (recent.length > limit() || recent.at(-1).time < first)) recent.pop()
+    head = Math.max(head, recent.length - limit())
+    while (head < recent.length && recent[head].time < first) head++
+    if (head) recent.splice(0, head)
+    head = 0
     return first
   }
   function flush() {
@@ -71,7 +75,7 @@ export function queryLog(settings, dir, clock = Date.now) {
   }
   function clear() {
     epoch++
-    recent.length = pending.length = 0
+    head = recent.length = pending.length = 0
     if (db)
       try {
         db.exec('DELETE FROM batches; PRAGMA wal_checkpoint(TRUNCATE)')
@@ -133,6 +137,7 @@ export function queryLog(settings, dir, clock = Date.now) {
             if (recent.length >= limit()) break
           }
         }
+        recent.reverse()
         trim()
       }
     } catch {
@@ -143,8 +148,13 @@ export function queryLog(settings, dir, clock = Date.now) {
   function add(event) {
     if (!settings.value.logging) return
     const row = { ...event, seq: ++serial }
-    recent.unshift(row)
-    if (recent.length > limit()) recent.pop()
+    // Append in arrival order. Move old entries in batches, never shift the whole log per query.
+    recent.push(row)
+    head = Math.max(head, recent.length - limit())
+    if (head >= 256) {
+      recent.splice(0, head)
+      head = 0
+    }
     if (!db) return
     if (pending.length >= 128 && !failed) flush()
     if (pending.length < 128) pending.push(row)
@@ -170,7 +180,7 @@ export function queryLog(settings, dir, clock = Date.now) {
     }
     if (!db) {
       if (failed) throw Error('Abfrageprotokoll nicht verfügbar.')
-      recent.forEach(accept)
+      recent.slice().reverse().forEach(accept)
       return summary.result(max)
     }
     flush()
@@ -229,7 +239,7 @@ export function queryLog(settings, dir, clock = Date.now) {
         event.block?.lists.some((name) => name.toLowerCase().includes(term)) ||
         event.block?.alias?.toLowerCase().includes(term) ||
         (event.block?.manual && 'manuelle sperrregel'.includes(term)))
-    if (!db) return { rows: recent.filter(accept).slice(0, size), next: 0 }
+    if (!db) return { rows: recent.filter(accept).reverse().slice(0, size), next: 0 }
     flush()
     if (pending.length) throw Error('Abfrageprotokoll konnte nicht gespeichert werden.')
     // A cursor can point into the middle of a batch.
@@ -269,9 +279,9 @@ export function queryLog(settings, dir, clock = Date.now) {
     clear,
     page,
     relations,
-    latest() {
+    latest(max = limit()) {
       trim()
-      return settings.value.logging ? recent : []
+      return settings.value.logging && max ? recent.slice(-max).reverse() : []
     },
     get failed() {
       return failed

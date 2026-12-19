@@ -1,3 +1,4 @@
+import { changeZone, normalizeZones } from './zones.mjs'
 import { displayNames } from './client-names.mjs'
 import { changeRewrite, compileRewrites } from './rewrites.mjs'
 import { strategies } from './upstream-pool.mjs'
@@ -12,6 +13,7 @@ const defaults = {
   upstreams: ['https://cloudflare-dns.com/dns-query'],
   devices: [],
   rewrites: [],
+  zones: [],
   clientLabels: [],
   lists: [],
   deny: [],
@@ -62,6 +64,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
   function localConfig(read) {
     const value = read && file && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { ...defaults }
     value.devices ??= []
+    value.zones = normalizeZones(value.zones)
     value.clientLabels = displayNames(value.clientLabels)
     for (const key of retentionKeys) if (!validRetention(value[key])) value[key] = defaults[key]
     if (!validPage(value.queryLimit)) value.queryLimit = defaults.queryLimit
@@ -157,7 +160,11 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
   }
   function install(snapshot, beforeApply, persist = true) {
     const { version, entries } = snapshot
-    const next = { ...snapshot.config, clientLabels: displayNames(snapshot.config.clientLabels) }
+    const next = {
+      ...snapshot.config,
+      zones: normalizeZones(snapshot.config.zones),
+      clientLabels: displayNames(snapshot.config.clientLabels),
+    }
     if (
       version !== 1 ||
       (next.strategy !== undefined && !strategies.includes(next.strategy)) ||
@@ -270,10 +277,10 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     }
   }
   function matches(name) {
-    if (!config.filtering) return 0
+    if (!config.filtering || !denied.size) return 0
     let hit = 0
     while (name) {
-      if (allowed.has(name)) return 0
+      if (allowed.size && allowed.has(name)) return 0
       hit |= denied.get(name) ?? 0
       const dot = name.indexOf('.')
       if (dot === -1) break
@@ -298,6 +305,9 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     value,
     ttl,
     networks,
+    server,
+    port,
+    protocol,
     clientLabels,
     upstreams,
     deny,
@@ -312,6 +322,10 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     strategy = config.strategy,
   }) {
     switch (action) {
+      case 'zone':
+      case 'removeZone':
+        save({ zones: changeZone(config.zones, { action, id, name, server, port, protocol, enabled }) })
+        break
       case 'clientLabels':
         if (!Array.isArray(clientLabels)) throw Error('Anzeigenamen fehlen.')
         save({ clientLabels: displayNames(clientLabels) })
@@ -430,7 +444,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     allowPrivate,
     blocked: (name) => matches(name) !== 0,
     blockReason,
-    reverse: (name, clientIP) => policy.reverse(name, clientIP),
+    reverse: (name, clientIP, zone) => policy.reverse(name, clientIP, zone),
     rewrite: (name, clientIP) => policy.lookup(name, clientIP),
     update,
     install,

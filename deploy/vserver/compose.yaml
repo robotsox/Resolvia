@@ -1,7 +1,7 @@
 name: resolvia
 services:
   resolvia:
-    image: robotsox/resolvia:0.5.2
+    image: robotsox/resolvia:0.5.3
     platform: linux/amd64
     init: true
     restart: unless-stopped
@@ -17,6 +17,7 @@ services:
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:?Zuerst sh setup.sh ausführen}"
       DOH_TOKEN: "${DOH_TOKEN:?DOH_TOKEN fehlt}"
       FAILOVER_SECRET: "${FAILOVER_SECRET:?FAILOVER_SECRET fehlt}"
+      ALLOW_PRIVATE_UPSTREAMS: "${ALLOW_PRIVATE_UPSTREAMS:-0}"
       NODE_NAME: "${NODE_NAME:-dns-1}"
       DOH_CLIENT_IP: "${DOH_CLIENT_IP:-}"
       DOH_ORIGIN: "${DOH_ORIGIN:-}"

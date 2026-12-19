@@ -44,13 +44,13 @@ export function makeQuery(value, type = 1) {
 }
 
 export function readName(buf, pos, compressed = true) {
-  const labels = []
+  let name = ''
   let end,
     size = 1,
     hops = 0
   while (pos < buf.length) {
     const n = buf[pos++]
-    if (n === 0) return { name: labels.join('.'), end: end ?? pos }
+    if (n === 0) return { name: name.toLowerCase(), end: end ?? pos }
     if ((n & 192) === 192 && compressed) {
       end ??= pos + 1
       const next = buf.readUInt16BE(pos - 1) & 16383
@@ -59,12 +59,11 @@ export function readName(buf, pos, compressed = true) {
       continue
     }
     if (n > 63 || (size += n + 1) > 255 || pos + n > buf.length) break
+    if (name) name += '.'
     const label = buf.toString('latin1', pos, pos + n)
-    labels.push(
-      label
-        .replace(/[^\x21-\x7e]|[.\\]/g, (c) => '\\' + String(c.charCodeAt(0)).padStart(3, '0'))
-        .toLowerCase(),
-    )
+    name += /[^\x21-\x7e]|[.\\]/.test(label)
+      ? label.replace(/[^\x21-\x7e]|[.\\]/g, (c) => '\\' + String(c.charCodeAt(0)).padStart(3, '0'))
+      : label
     pos += n
   }
   throw Error('Ungültiger DNS-Name')
@@ -122,7 +121,8 @@ export function inspectReply(buf, q) {
     aliases = [],
     addresses = []
   for (let i = 0; i < count; i++) {
-    pos = readName(buf, pos).end
+    const owner = readName(buf, pos)
+    pos = owner.end
     const type = buf.readUInt16BE(pos),
       len = buf.readUInt16BE(pos + 8)
     const start = pos + 10
@@ -136,6 +136,11 @@ export function inspectReply(buf, q) {
     }
     if (i < answers) {
       if (type === 5 || type === 39) aliases.push(readName(buf, start).name)
+      if (type === 12 && q.type === 12 && owner.name === q.name && buf.readUInt16BE(pos + 2) === 1) {
+        const ptr = readName(buf, start)
+        if (ptr.end !== start + len) throw Error('Ungültiger PTR-Eintrag')
+        addresses.push(ptr.name)
+      }
       if (type === 1 && len === 4) addresses.push([...buf.subarray(start, start + 4)].join('.'))
       if (type === 28 && len === 16)
         addresses.push(

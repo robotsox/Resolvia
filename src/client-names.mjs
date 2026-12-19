@@ -1,3 +1,4 @@
+import { reverseLabels } from './zones.mjs'
 import { isIP } from 'node:net'
 import { privateClients } from './client-networks.mjs'
 
@@ -35,9 +36,12 @@ export function displayNames(rows = []) {
 }
 
 // The statistics key stays unchanged. Only authenticated views get the current name.
+const lookups = new WeakMap()
 export function clientNames(settings) {
+  if (!lookups.has(settings)) lookups.set(settings, reverseLabels(settings))
+  const lookup = lookups.get(settings)
   let config, local
-  function find(label, alias) {
+  function find(label, alias, schedule = false) {
     if (alias || !label) return
     if (config !== settings.value) {
       config = settings.value
@@ -48,14 +52,17 @@ export function clientNames(settings) {
         if (!local.has(ip)) local.set(ip, r.name)
       }
     }
-    if (!local.size) return
+    if (!local.size && !config.zones?.length) return
     const ip = label.replace(/^Öffentlich · /, '')
-    if (privateClients.matches(ip)) return local.get(canonical(ip))
+    if (privateClients.matches(ip)) {
+      const key = canonical(ip)
+      return local.get(key) ?? lookup(key, schedule)
+    }
   }
   function decorate(data, clientRows = false) {
     const names = Object.create(null)
     function add(label, alias) {
-      const name = find(label, alias)
+      const name = find(label, alias, true)
       if (name) names[label] = name
     }
     for (const report of [data, data.dashboard?.data])

@@ -156,7 +156,7 @@ test('Update prüft Signatur, Basis, Dateipfade, Version und Docker-Sperre', asy
   assert(restored.state().failed)
 })
 
-test('Admin-API verlangt Sitzung, passende Origin und erneutes Passwort, Docker blockiert die Update-API', async (t) => {
+test('Admin-API verlangt Sitzung, passende Origin ohne zweite Anmeldung, Docker blockiert die Update-API', async (t) => {
   const { createServer } = await import('node:http')
   const { once } = await import('node:events')
   const { web } = await import('../src/web.mjs')
@@ -185,25 +185,25 @@ test('Admin-API verlangt Sitzung, passende Origin und erneutes Passwort, Docker 
       headers: { ...headers, ...extra },
       body: JSON.stringify(body),
     })
-  const create = { password, name: 'alpha', action: 'create' }
+  const create = { name: 'alpha', action: 'create' }
   assert.equal((await send('/api/cluster', create)).status, 401)
-  assert.equal((await send('/api/cluster', { action: 'dissolve', confirmed: true, password })).status, 401)
+  assert.equal((await send('/api/cluster', { action: 'dissolve', confirmed: true })).status, 401)
   const session = await send('/api/login', { password })
   headers.cookie = session.headers.get('set-cookie').split(';')[0]
   assert.equal((await send('/api/cluster', create, { origin: 'https://other.example.org' })).status, 403)
-  assert.equal((await send('/api/cluster', { ...create, password: 'wrong' })).status, 403)
   assert.equal((await send('/api/updates', { action: 'check' })).status, 403)
   assert.equal((await send('/api/cluster', create)).status, 200)
-  const invite = await (await send('/api/cluster', { password, name: 'beta', action: 'invite' })).json()
+  const invite = await (await send('/api/cluster', { name: 'beta', action: 'invite' })).json()
   const auth = { authorization: 'Bearer ' + invite.code }
   assert.equal((await send('/cluster/v1/join?node=beta', {}, auth)).status, 200)
   assert.equal((await send('/cluster/v1/join?node=beta', {}, auth)).status, 403)
-  assert.equal((await send('/api/cluster', { action: 'revoke', name: 'beta' })).status, 403)
+  assert.equal((await send('/api/cluster', { action: 'revoke', name: 'beta' })).status, 200)
   const dissolve = { action: 'dissolve', name: 'alpha', confirmed: true, instance: service.state().instance }
-  assert.equal((await send('/api/cluster', dissolve)).status, 403)
-  assert.equal((await send('/api/cluster', { ...dissolve, password, confirmed: false })).status, 400)
-  assert.equal((await send('/api/cluster', { ...dissolve, password })).status, 200)
+  assert.equal((await send('/api/cluster', { ...dissolve, confirmed: false })).status, 400)
+  assert.equal((await send('/api/cluster', dissolve)).status, 200)
   assert.equal(service.state().role, 'single')
+  await send('/api/logout', {})
+  assert.equal((await send('/api/cluster', create)).status, 401)
 })
 
 async function linkedNodes(t) {

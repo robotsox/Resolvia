@@ -101,6 +101,15 @@ export function upstreamPool(settings, exchange, { retryMs = 5000, hedgeMs = 100
   }
   function request(packet, q) {
     const mode = settings.value.strategy ?? 'priority'
+    if (settings.value.upstreams.length === 1) {
+      const source = settings.value.upstreams[0],
+        s = state(source)
+      if (s.retryAt || s.active >= 128) return Promise.resolve(null)
+      return measured(source, packet, q).then(
+        (reply) => ({ source, reply }),
+        () => null,
+      )
+    }
     let targets = settings.value.upstreams.filter((url) => !state(url).retryAt && state(url).active < 128)
     if (!targets.length) return Promise.resolve(null)
     if (mode === 'latency') targets.sort((a, b) => (state(a).average ?? -1) - (state(b).average ?? -1))

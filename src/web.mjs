@@ -4,6 +4,7 @@ import { clientNames } from './client-names.mjs'
 import { dohClient, validAddress } from './client-networks.mjs'
 import { media } from './upstream.mjs'
 import { probeSignature } from './failover.mjs'
+import { reverseName } from './zones.mjs'
 import { makeQuery } from './wire.mjs'
 
 const assets = new Map()
@@ -294,7 +295,12 @@ export function web({
             (secure ? '; Secure' : ''),
         )
       const post = req.method === 'POST'
-      const json = async () => JSON.parse((await read(req, 131072)).toString())
+      const json = async () => {
+        const input = JSON.parse((await read(req, 131072)).toString())
+        if (path !== '/api/login' && path !== '/api/passkey/login' && !authenticated())
+          throw bad(401, 'Bitte anmelden')
+        return input
+      }
       const authenticated = () => sessions.get(sid)?.until > Date.now()
       const login = (credential) => {
         if (sid) sessions.delete(sid)
@@ -324,36 +330,10 @@ export function web({
         return error(401, 'Passkey-Anmeldung fehlgeschlagen. Bitte erneut versuchen oder Passwort verwenden.')
       }
       if (!authenticated()) return error(401, 'Bitte anmelden')
-      // Bind the single-use assertion to the active session, API path and exact submitted values.
-      if (path === '/api/passkey/confirm' && post && passkeys) {
-        if (!canChallenge()) return error(429, 'Zu viele Versuche.')
-        const { digest } = await json()
-        if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest))
-          return error(400, 'Ungültige Bestätigung.')
-        try {
-          return send(200, await passkeys.begin(incomingOrigin, sid, undefined, digest))
-        } catch {
-          return error(400, 'Passkey nicht verfügbar. Bitte Passwort verwenden.')
-        }
-      }
-      async function confirmAction(input) {
-        if (!authenticated()) throw bad(401, 'Bitte anmelden')
-        if (!canLogin()) throw bad(429, 'Zu viele Versuche. Bitte eine Minute warten.')
-        if (input?.approval && passkeys) {
-          const { approval, ...values } = input
-          const digest = hash(JSON.stringify([path, values])).toString('hex')
-          try {
-            await passkeys.finish(incomingOrigin, approval, sid, authenticated, digest)
-          } catch {
-            throw bad(403, 'Passkey-Bestätigung fehlgeschlagen. Bitte erneut bestätigen.')
-          }
-        } else if (!equal(input?.password, password)) throw bad(403, 'Lokales Admin-Passwort prüfen.')
-      }
       if (path === '/api/passkey' && post && passkeys) {
         if (!canManage()) return error(429, 'Zu viele Versuche.')
         const input = await json()
         if (!authenticated()) return error(401, 'Bitte anmelden')
-        if (input.action !== 'finish') await confirmAction(input)
         try {
           if (input.action === 'begin')
             return send(200, await passkeys.begin(incomingOrigin, sid, input.name))
@@ -421,6 +401,7 @@ export function web({
             failover:
               !cluster.ha && cluster.sync ? (settings.shared?.failover ?? null) : (failover?.state() ?? null),
             updates: updates?.state() ?? null,
+            privateUpstreams: settings.allowPrivate,
             config: settings.value,
             count: settings.count,
             listLimits: settings.listLimits,
@@ -443,7 +424,7 @@ export function web({
         }
         if (update && (Object.hasOwn(input ?? {}, 'file') || !['check', 'install'].includes(input?.action)))
           return error(400, 'Nur Updates von GitHub sind zulässig.')
-        if (!update || input?.action !== 'check') await confirmAction(input)
+        if (!authenticated()) return error(401, 'Bitte anmelden')
         try {
           if (
             updates?.state().pending ||
@@ -473,7 +454,6 @@ export function web({
       }
       if (path === '/api/protocols' && protocols) {
         const input = await json()
-        await confirmAction(input)
         try {
           if (cluster.joining || (cluster.sync && protocols.state().inherited))
             return error(403, 'Zugriff am Hauptserver ändern.')
@@ -529,7 +509,7 @@ export function web({
         const { name, type, clientIP } = await json()
         if (clientIP && !validAddress(clientIP)) return error(400, 'Ungültige Client-IP.')
         const question = makeQuery(
-          name,
+          type === 'PTR' && validAddress(name) ? reverseName(name) : name,
           type === 'AAAA' ? 28 : type === 'CNAME' ? 5 : type === 'PTR' ? 12 : 1,
         )
         const query = Buffer.concat([question, Buffer.from('00002904d0000000000000', 'hex')])
@@ -549,9 +529,6 @@ export function web({
         else if (data.action === 'clearCache') dns.clearCache()
         else {
           if (cluster.sync || cluster.joining) return error(403, 'Einstellungen am Hauptserver ändern')
-          if (['retention', 'rewrite', 'removeRewrite', 'clientLabels'].includes(data.action))
-            await confirmAction(data)
-          if (cluster.sync || cluster.joining) return error(403, 'Einstellungen am Master ändern')
           if (cluster.ha) await cluster.change('settings', data)
           else await settings.update(data)
           if (data.action === 'retention') dns.checkpoint(false)

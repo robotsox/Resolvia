@@ -10,7 +10,12 @@ export function cacheStore(dir, cache, settings, now, limit, clock = Date.now) {
   const folder = join(dir, 'cache')
   const manifest = storage(folder, undefined, 'responses')
   const part = (index) => storage(folder, undefined, 'part-' + index, 'responses')
-  const upstreams = () => JSON.stringify(settings.value.upstreams)
+  const upstreams = () =>
+    JSON.stringify(
+      settings.value.zones?.length
+        ? [settings.value.upstreams, settings.value.zones]
+        : settings.value.upstreams,
+    )
   const policy = upstreams()
   let failed = false
   function warn() {
