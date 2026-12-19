@@ -1,3 +1,4 @@
+import { grid, bounds } from './period.mjs'
 import { relationBroker } from './relations.mjs'
 const fields = ['total', 'blocked', 'cached', 'eligible', 'errors', 'ms', 'rewritten']
 const maxRanks = 500
@@ -158,7 +159,26 @@ function windowReport(data, aggregate = false, detailed = false) {
     }),
   }
 }
-function combine(rows, template, detailed) {
+function archiveReport(data, period, aggregate = false, detailed = false) {
+  const shape = grid(period)
+  check(data.series.length === shape.length)
+  return {
+    ...windowReport(data, aggregate, detailed),
+    series: list(data.series, shape.length, (p, i) => {
+      const { time, until } = shape[i]
+      check(p.time === time && p.until === until && p.available >= time && p.available <= until)
+      return {
+        time,
+        until,
+        available: number(p.available),
+        ...Object.fromEntries(fields.map((k) => [k, number(p[k])])),
+      }
+    }),
+    cacheSize: number(data.cacheSize),
+    cacheLimit: number(data.cacheLimit),
+  }
+}
+function combine(rows, template, detailed, archive = false) {
   const split = domainRanks()
   const metrics = [new Map(), new Map(), new Map()]
   const result = {
@@ -171,32 +191,46 @@ function combine(rows, template, detailed) {
   }
   const days = new Map()
   const counts = [new Map(), new Map(), new Map()]
-  for (const [key, step, keys] of [
-    ['series', 900000, fields],
-    ['perMinute', 60000, ['total']],
-  ]) {
-    const base = template[key][0].time
-    result[key] = template[key].map(({ time }) => ({ time, ...Object.fromEntries(keys.map((k) => [k, 0])) }))
-    for (const { data } of rows)
-      for (const slot of data[key]) {
-        const target = result[key][(slot.time - base) / step]
-        if (target) for (const k of keys) target[k] += slot[k]
-      }
-  }
-  // Minute arrays end at the last timestamp in the legacy one-hour report.
-  result.minuteTotals = Array(1440).fill(null)
-  const end = template.perMinute.at(-1).time
-  for (const { node, data } of rows) {
-    const totals = data.minuteTotals ?? data.perMinute.map((p) => p.total)
-    const offset = 1440 - totals.length + (data.perMinute.at(-1).time - end) / 60000
-    totals.forEach((value, i) => {
-      const j = i + offset
-      if (value !== null && j >= 0 && j < 1440) result.minuteTotals[j] = (result.minuteTotals[j] ?? 0) + value
+  if (archive) {
+    result.series = template.series.map(({ time, until }, i) => {
+      const p = { time, until, available: Math.min(...rows.map((r) => r.data.series[i].available)) }
+      for (const k of fields) p[k] = rows.reduce((sum, r) => sum + r.data.series[i][k], 0)
+      return p
     })
+  } else {
+    for (const [key, step, keys] of [
+      ['series', 900000, fields],
+      ['perMinute', 60000, ['total']],
+    ]) {
+      const base = template[key][0].time
+      result[key] = template[key].map(({ time }) => ({
+        time,
+        ...Object.fromEntries(keys.map((k) => [k, 0])),
+      }))
+      for (const { data } of rows)
+        for (const slot of data[key]) {
+          const target = result[key][(slot.time - base) / step]
+          if (target) for (const k of keys) target[k] += slot[k]
+        }
+    }
+    // Minute arrays end at the last timestamp in the legacy one-hour report.
+    result.minuteTotals = Array(1440).fill(null)
+    const end = template.perMinute.at(-1).time
+    for (const { data } of rows) {
+      const totals = data.minuteTotals ?? data.perMinute.map((p) => p.total)
+      const offset = 1440 - totals.length + (data.perMinute.at(-1).time - end) / 60000
+      totals.forEach((value, i) => {
+        const j = i + offset
+        if (value !== null && j >= 0 && j < 1440)
+          result.minuteTotals[j] = (result.minuteTotals[j] ?? 0) + value
+      })
+    }
+  }
+  for (const { node, data } of rows) {
     for (const k of ['shared', 'cacheSize', 'cacheLimit']) result[k] += data[k]
     result.upstreamTimings.push(...data.upstreamTimings.map((m) => ({ ...m, node })))
     result.truncated ||= data.truncated
-    for (const day of data.daily) {
+    for (const day of data.daily ?? []) {
       if (!days.has(day.time)) days.set(day.time, { time: day.time })
       const row = days.get(day.time)
       for (const key of fields) row[key] = (row[key] ?? 0) + day[key]
@@ -234,7 +268,7 @@ export function statistics(cluster, dns, config, now = Date.now) {
   let remote = [],
     busy = false
   function limitRanks(data) {
-    data.truncated = [...data.leaders, ...data.domainRanks].some(
+    data.truncated ||= [...data.leaders, ...data.domainRanks].some(
       (rows) => rows.length > maxRanks || rows.some(([key]) => key.length > 256),
     )
     data.domainRanks = data.domainRanks.map((rows) =>
@@ -264,10 +298,59 @@ export function statistics(cluster, dns, config, now = Date.now) {
       ? [...new Set([c.name, ...remote])]
       : [c.name, ...(c.peers ?? []).map((p) => p.name)]
   }
-  const broker = relationBroker(cluster, dns, hosts, (node, period = 96) => {
+  async function archived(period) {
+    const data = await dns.archive(period)
+    data.cacheLimit = config.value.cache === false ? 0 : config.value.cacheLimit
+    return archiveReport(limitRanks(data), period)
+  }
+  function available(node, period = 96) {
     const item = peers.get(node)
-    return item?.relations && (period === 96 || item.windows?.[period]) && now() - item.seen <= 90000
-  })
+    return (
+      item?.relations &&
+      (typeof period === 'object' ? item.archive : period === 96 || item.windows?.[period]) &&
+      now() - item.seen <= 90000
+    )
+  }
+  const broker = relationBroker(cluster, dns, hosts, available, archived)
+  // Reuse the outbound job channel for historical queries. Only the requested
+  // window travels over the wire, never the underlying log or full archive.
+  async function historical(view, detailed, period, requester, supplied) {
+    period = bounds(period, now())
+    const all = hosts(),
+      local = all[0]
+    check(view === '*' || all.includes(view))
+    const selected = all.filter((n) => view === '*' || n === view)
+    const nodes = new Set(),
+      missing = [],
+      reports = new Map()
+    for (const n of selected) {
+      if (n === local) continue
+      if (n === requester) reports.set(n, archiveReport(supplied, period))
+      else if (available(n, period)) nodes.add(n)
+      else missing.push(n)
+    }
+    await broker.gather(
+      nodes,
+      missing,
+      { archive: period },
+      (node, data) => reports.set(node, archiveReport(data, period)),
+      async () => {
+        if (selected.includes(local)) reports.set(local, await archived(period))
+      },
+    )
+    const rows = selected.filter((n) => reports.has(n)).map((node) => ({ node, data: reports.get(node) }))
+    return {
+      period,
+      missing,
+      rows: rows.map(({ node, data }) => ({
+        node,
+        seen: now(),
+        total: data.series.reduce((a, b) => a + b.total, 0),
+        cacheSize: data.cacheSize,
+      })),
+      data: rows.length ? combine(rows, rows[0].data, detailed, true) : null,
+    }
+  }
   function forget(node) {
     broker.forget(node)
     peers.delete(node)
@@ -311,7 +394,7 @@ export function statistics(cluster, dns, config, now = Date.now) {
     const windows = {}
     if (input.windows) for (const period of [4, 24]) windows[period] = windowReport(input.windows[period])
     check([4, 24, 96].includes(input.period ?? 96))
-    peers.set(node, { seen: now(), data: report(input), relations, windows })
+    peers.set(node, { seen: now(), data: report(input), archive: input.archive === 1, relations, windows })
     const response = primary(view, detailed, input.period)
     if (relations) response.jobs = broker.tasks(node)
     return response
@@ -320,12 +403,19 @@ export function statistics(cluster, dns, config, now = Date.now) {
     const exchangeStats = cluster.stats
     // Keep the 24-hour report readable by older masters. Short windows have
     // independent top-N rankings, never inferred from the last activity.
-    const result = await exchangeStats({ ...local(true, 96, true), relations: 1, period }, view, detailed)
+    const result = await exchangeStats(
+      { ...local(true, 96, true), relations: 1, archive: 1, period },
+      view,
+      detailed,
+    )
     if (view) check((result.period ?? 96) === period)
     check(cluster.stats === exchangeStats)
     remote = list(result.hosts, 101, name)
     if (result.jobs?.length) void broker.runJobs(exchangeStats, result.jobs).catch(() => {})
     if (!view) return
+    return validateView(result, detailed)
+  }
+  function validateView(result, detailed, period) {
     return {
       missing: list(result.missing, 101, name),
       rows: list(result.rows, 101, (r) => ({
@@ -334,7 +424,11 @@ export function statistics(cluster, dns, config, now = Date.now) {
         total: number(r.total),
         cacheSize: number(r.cacheSize),
       })),
-      data: result.data ? report(result.data, true, detailed) : null,
+      data: result.data
+        ? period
+          ? archiveReport(result.data, period, true, detailed)
+          : report(result.data, true, detailed)
+        : null,
     }
   }
   async function publish() {
@@ -352,7 +446,19 @@ export function statistics(cluster, dns, config, now = Date.now) {
     if (!scope) return
     try {
       if (scope !== '*') name(scope)
-      check([4, 24, 96].includes(period))
+      if (![4, 24, 96].includes(period)) {
+        const range = bounds(period, now())
+        const exchangeStats = cluster.stats
+        if (!exchangeStats) return await historical(scope, detailed, range)
+        const data = scope === '*' || scope === cluster.state().name ? await archived(range) : undefined
+        const result = await exchangeStats({ period: range, data }, scope, detailed, 'history')
+        check(
+          exchangeStats === cluster.stats &&
+            result.period?.from === range.from &&
+            result.period?.to === range.to,
+        )
+        return validateView(result, detailed, range)
+      }
       return cluster.stats ? await exchange(scope, detailed, period) : primary(scope, detailed, period)
     } catch {
       return { error: true }
@@ -362,6 +468,7 @@ export function statistics(cluster, dns, config, now = Date.now) {
     publish,
     hosts,
     receive,
+    historical,
     view,
     forget,
     lookup: broker.lookup,

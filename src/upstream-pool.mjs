@@ -10,7 +10,7 @@ export function upstreamPool(settings, exchange, { retryMs = 5000, hedgeMs = 100
     if (!health.has(source)) health.set(source, { active: 0, failures: 0, seq: 0, samples: [] })
     return health.get(source)
   }
-  function timings(since = 0) {
+  function timings(since = 0, until = Infinity) {
     const servers = settings.value.upstreams
     for (const [key, value] of health)
       if (!servers.includes(key)) {
@@ -20,15 +20,15 @@ export function upstreamPool(settings, exchange, { retryMs = 5000, hedgeMs = 100
     return servers.map((server) => {
       const { sample, average, retryAt, samples } = state(server)
       const sorted = samples
-        .filter((s) => s.time >= since)
+        .filter((s) => s.time >= since && s.time < until)
         .map((s) => s.ms)
         .sort((a, b) => a - b)
       const n = sorted.length
       return {
         server,
-        ...(sample?.checked >= since && sample),
+        ...(sample?.checked >= since && sample.checked < until && sample),
         average,
-        retryAt,
+        retryAt: until > Date.now() ? retryAt : 0,
         samples: n,
         ...(n && {
           median: (sorted[Math.floor((n - 1) / 2)] + sorted[Math.floor(n / 2)]) / 2,

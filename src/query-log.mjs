@@ -166,11 +166,11 @@ export function queryLog(settings, dir, clock = Date.now) {
       version = epoch
     if (!config.logging) return summary.result()
     if (readers >= 2) throw Error('Weitere Suche läuft bereits.')
-    const end = typeof filter.range === 'number' ? filter.range + 86400000 : Infinity
+    const end = filter.period?.to ?? (typeof filter.range === 'number' ? filter.range + 86400000 : Infinity)
     const first = Math.max(
       trim(),
       filter.range === 'dashboard'
-        ? (Math.floor(clock() / 900000) - (filter.period ?? 96) + 1) * 900000
+        ? (filter.period?.from ?? (Math.floor(clock() / 900000) - (filter.period ?? 96) + 1) * 900000)
         : filter.range === 'log'
           ? 0
           : filter.range,
@@ -279,6 +279,22 @@ export function queryLog(settings, dir, clock = Date.now) {
     clear,
     page,
     relations,
+    async inRange({ from, to }, max) {
+      if (!settings.value.logging) return []
+      const start = Math.max(trim(), from)
+      const matches = (r) => r.time >= start && r.time < to
+      if (!db) return recent.filter(matches).reverse().slice(0, max)
+      flush()
+      const batches = db.prepare(
+        'SELECT data FROM batches WHERE last>=? AND first<? ORDER BY id DESC LIMIT ?',
+      )
+      const rows = pending.filter(matches).reverse()
+      for (const batch of batches.all(start, to, max)) {
+        rows.push(...decode(batch.data).reverse().filter(matches))
+        if (rows.length >= max) break
+      }
+      return rows.slice(0, max)
+    },
     latest(max = limit()) {
       trim()
       return settings.value.logging && max ? recent.slice(-max).reverse() : []

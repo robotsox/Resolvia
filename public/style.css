@@ -2590,3 +2590,68 @@ nav a[href='#rewrites'] span {
     grid-template-columns: 1fr;
   }
 }
+.range-info,
+.date-actions,
+.date-fields {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.range-info {
+  border-radius: 12px;
+  padding: 14px 18px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+.range-info span {
+  font-weight: 600;
+}
+.range-info button {
+  padding: 5px 12px;
+  min-height: 32px;
+}
+.range-info small {
+  flex: 1 1 350px;
+  line-height: 1.5;
+}
+.range-info a {
+  color: var(--blue);
+  text-decoration: underline;
+}
+.date-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.date-fields input {
+  min-width: 0;
+  width: 100%;
+}
+.date-actions {
+  justify-content: flex-end;
+}
+form#dateRange:not(#auth) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  margin: 0;
+}
+#dateRange p {
+  line-height: 1.5;
+}
+@media (max-width: 480px) {
+  .date-fields {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #calendar {
+    padding: 18px;
+  }
+  .page-actions:has(#period) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  #period {
+    width: 100%;
+  }
+}

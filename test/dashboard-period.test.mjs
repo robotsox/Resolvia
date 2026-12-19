@@ -1,3 +1,4 @@
+import { bounds, parsePeriod, grid } from '../src/period.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -113,4 +114,157 @@ test('Minutenwerte bleiben nach dem Neustart verfügbar und respektieren die Auf
   next.checkpoint()
   assert.equal(next.snapshot().minuteTotals.at(-421), null)
   assert.equal(next.snapshot().minuteTotals.at(-61), null)
+})
+
+test('7 und 30 Tage sowie eigene Zeiträume verwenden das Archiv nach Neustart', async (t) => {
+  const advance = clock(t)
+  const dir = mkdtempSync(join(tmpdir(), 'resolvia-dates-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const cfg = settings(dir)
+  const retention = {
+    action: 'retention',
+    retentionHours: 720,
+    clientHours: 720,
+    domainHours: 720,
+    queryHours: 720,
+  }
+  await cfg.update(retention)
+  await cfg.update({ action: 'rules', allow: '', deny: 'ads.example' })
+  const start = () => {
+    const dns = resolver(cfg, exchange, undefined, dir)
+    t.after(() => {
+      dns.closePool()
+      dns.closeQueries()
+    })
+    return dns
+  }
+  let dns = start()
+  const day = Date.now()
+  await dns.answer(makeQuery('first.example'), 'UDP', 'laptop')
+  advance(23.75)
+  await dns.answer(makeQuery('ads.example'), 'UDP', 'laptop')
+  dns.checkpoint()
+  advance(0.25)
+  await dns.answer(makeQuery('second.example'), 'UDP', 'phone')
+  dns.checkpoint()
+  dns.closeQueries()
+  advance(8 * 24)
+  dns = start()
+  await dns.answer(makeQuery('today.example'), 'UDP', 'laptop')
+  const sum = (data) => data.series.reduce((n, p) => n + p.total, 0)
+  assert.equal(sum(await dns.archive(bounds(672))), 1)
+  assert.equal(sum(await dns.archive(bounds(2880))), 4)
+  const period = { from: day, to: day + 24 * hour }
+  const data = await dns.archive(period, 501, 6)
+  assert.equal(sum(data), 2)
+  assert.equal(data.series.length, 96)
+  assert.equal(data.series.at(-1).blocked, 1)
+  assert.deepEqual(data.leaders[0], [['laptop', 2]])
+  assert.equal(data.details[0][0][1], 1)
+  assert.equal(data.domainRanks[0][0][0], 'first.example')
+  assert.equal(data.domainRanks[1][0][0], 'ads.example')
+  assert.deepEqual(
+    data.log.map((r) => r.domain),
+    ['ads.example', 'first.example'],
+  )
+  assert.deepEqual(
+    (await dns.relations({ field: 'client', name: 'laptop', period })).rows.map((r) => r.name),
+    ['ads.example', 'first.example'],
+  )
+  await cfg.update({ ...retention, domainHours: 24 })
+  dns.checkpoint()
+  const pruned = await dns.archive(period, 501, 6)
+  assert.deepEqual(pruned.leaders[2], [])
+  assert.deepEqual(pruned.log, [])
+  assert.equal(sum(pruned), 2)
+  dns.clearLog()
+  assert.deepEqual((await dns.archive(period)).leaders[0], [])
+})
+
+test('Archivberichte werden für Master und Replikate pro Host und Cluster abgegrenzt', async (t) => {
+  const advance = clock(t)
+  const cfg = settings(null)
+  await cfg.update({
+    action: 'retention',
+    retentionHours: 720,
+    clientHours: 720,
+    domainHours: 720,
+    queryHours: 720,
+  })
+  const dns = resolver(cfg, exchange)
+  t.after(() => dns.closePool())
+  const main = statistics(
+    { state: () => ({ name: 'one', role: 'primary', peers: [{ name: 'two' }, { name: 'old' }] }) },
+    dns,
+    cfg,
+  )
+  const secondary = statistics(
+    {
+      state: () => ({ name: 'two', role: 'replica' }),
+      stats: async (json, view, detailed, operation) => {
+        const data = structuredClone(json)
+        if (operation === 'history') return main.historical(view, detailed, data.period, 'two', data.data)
+        if (operation === 'result') return main.deliver('two', data)
+        if (operation === 'poll') return { jobs: main.tasks('two') }
+        return main.receive('two', data, view, detailed)
+      },
+    },
+    dns,
+    cfg,
+  )
+  t.after(() => secondary.reset())
+  await dns.answer(makeQuery('first.example'), 'UDP', 'client')
+  const period = { from: Date.now(), to: Date.now() + hour }
+  advance(2)
+  await dns.answer(makeQuery('late.example'), 'UDP', 'other')
+  await secondary.publish()
+  main.receive('old', { ...dns.snapshot(), cacheLimit: 10 })
+  for (const node of [main, secondary]) {
+    const pending = node.view('*', true, period)
+    if (node === main) await secondary.publish()
+    const { data, rows, missing } = await pending
+    assert.deepEqual(missing, ['old'])
+    assert.equal(rows.length, 2)
+    assert.equal(data.series[0].total, 2)
+    assert.equal(data.upstreamTimings[0].samples, 1)
+    assert.deepEqual(data.leaders[0], [['client', 2]])
+    assert.equal(data.details[0][0][0], 2)
+    assert.equal(data.domainRanks[0][0][1], 2)
+    assert.equal((await node.view('one', false, 672)).data.leaders[0].length, 2)
+  }
+  const lookup = main.lookup({ view: '*', period, field: 'client', name: 'client' })
+  await secondary.publish()
+  assert.equal((await lookup).rows[0].total, 2)
+})
+
+test('Zeitauswahl validiert Grenzen und zerlegt Zeiträume auch an angebrochenen Tagen lückenlos', (t) => {
+  clock(t)
+  const now = Date.now()
+  for (const n of [672, 2880]) {
+    const range = parsePeriod(new URLSearchParams('period=' + n))
+    assert.equal(range.to - range.from, n * 900000)
+    assert.equal(range.to, now + 900000)
+    const series = grid(range)
+    assert.equal(series[0].time, range.from)
+    assert.equal(series.at(-1).until, range.to)
+    assert(series.length <= 169)
+    series.slice(1).forEach((p, i) => assert.equal(p.time, series[i].until))
+  }
+  const from = now - 24 * hour
+  assert.deepEqual(parsePeriod(new URLSearchParams('period=custom&from=' + from + '&to=' + now)), {
+    from,
+    to: now,
+  })
+  for (const invalid of [
+    { from, to: from },
+    { from: now, to: from },
+    { from: from + 1, to: now },
+    { from, to: now + hour },
+    { from: now - 2161 * hour, to: now },
+  ]) {
+    assert.throws(() => bounds(invalid))
+  }
+  for (const query of ['period=10', 'period=custom', 'period=4&from=1', 'period=custom&from=no&to=0']) {
+    assert.throws(() => parsePeriod(new URLSearchParams(query)))
+  }
 })

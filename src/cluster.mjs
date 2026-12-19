@@ -201,7 +201,7 @@ export function cluster(env, settings, dns, download = httpsData, options = {}) 
     const { data } = await download(target, {
       token,
       json,
-      timeout: operation === 'lookup' ? 30000 : 4000,
+      timeout: ['lookup', 'history'].includes(operation) ? 30000 : 4000,
       limit: 1024 * 1024,
       allowPrivate: env.CLUSTER_PRIVATE === '1',
     })

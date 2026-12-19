@@ -196,6 +196,21 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       cacheSize: cache.size,
     }
   }
+  async function archive(range, max = 501, logLimit = 0, detailed = true) {
+    prune()
+    const data = await stats.archive(range)
+    const cut = (rows) => rows.slice(0, max)
+    return {
+      ...data,
+      leaders: data.leaders.map(cut),
+      domainRanks: data.domainRanks.map(cut),
+      details: detailed ? data.details.map(cut) : undefined,
+      cacheSize: cache.size,
+      upstreamTimings: timings(range.from, range.to),
+      log: logLimit ? await queries.inRange(range, logLimit) : [],
+      storageError: stats.summary().storageError || queries.failed || !!transfer?.failed,
+    }
+  }
   function record(event, eligible) {
     const groups = stats.record(event, eligible)
     if (groups) {
@@ -420,6 +435,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     answer,
     benchmark,
     snapshot,
+    archive,
     clearLog() {
       queries.clear()
       stats.clearNames()

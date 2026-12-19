@@ -1,3 +1,4 @@
+import { parsePeriod } from './period.mjs'
 import { readFileSync } from 'node:fs'
 import { randomBytes, createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import { clientNames } from './client-names.mjs'
@@ -172,6 +173,18 @@ export function web({
         const data = await read(req, 4 * 1024 * 1024)
         if (!authorized()) return error(403, 'Kein Zugriff')
         const operation = url.searchParams.get('operation')
+        if (operation === 'history') {
+          const { period, data: supplied } = JSON.parse(data)
+          const result = await stats.historical(
+            url.searchParams.get('view'),
+            url.searchParams.get('details') === '1',
+            period,
+            node,
+            supplied,
+          )
+          if (!authorized()) return error(403, 'Kein Zugriff')
+          return send(200, result)
+        }
         if (operation === 'result') return send(200, stats.deliver(node, JSON.parse(data)))
         if (operation === 'lookup') {
           const filter = JSON.parse(data)
@@ -367,15 +380,26 @@ export function web({
         if (!authenticated() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
         return send(200, url.searchParams.has('names') ? decorate({ leaders: rows }) : rows)
       }
-      const period = Number(url.searchParams.get('period') ?? 96)
-      if ((path === '/api/rankings' || path === '/api/state') && ![4, 24, 96].includes(period))
-        return error(400, 'Ungültiger Zeitraum.')
+      let period
+      if (path === '/api/rankings' || path === '/api/state') {
+        try {
+          period = parsePeriod(url.searchParams)
+        } catch {
+          return error(400, 'Ungültiger Zeitraum.')
+        }
+      }
+      const historical = typeof period === 'object'
       if (path === '/api/rankings' && req.method === 'GET') {
         const membership = cluster.identity
         const scope = url.searchParams.get('view')
         const view = scope ? await stats?.view(scope, true, period) : null
+        const data = scope
+          ? view?.data
+          : historical
+            ? await dns.archive(period)
+            : dns.snapshot(501, 0, true, period)
         if (!authenticated() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
-        const data = scope ? view?.data : dns.snapshot(501, 0, true, period)
+
         if (!data) return error(503, 'Kein aktueller Bericht verfügbar.')
         return send(
           200,
@@ -389,14 +413,20 @@ export function web({
           }),
         )
       }
-      if (path === '/api/state' && req.method === 'GET')
+      if (path === '/api/state' && req.method === 'GET') {
+        const membership = cluster.identity
+        const scope = cluster.state().role === 'single' ? null : url.searchParams.get('view')
+        const dashboard = scope ? await stats?.view(scope, false, period) : undefined
+        const local =
+          historical && !scope
+            ? await dns.archive(period, 5, 6, false)
+            : dns.snapshot(5, 6, false, historical ? 96 : period)
+        if (!authenticated() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
         return send(
           200,
           decorate({
-            dashboard:
-              cluster.state().role === 'single'
-                ? undefined
-                : await stats?.view(url.searchParams.get('view'), false, period),
+            dashboard,
+            ...(historical && { period }),
             hosts: stats?.hosts(),
             cluster: cluster.state(),
             passkeys: passkeys?.state(),
@@ -412,9 +442,10 @@ export function web({
             listLimits: settings.listLimits,
             services,
             uptime: Math.floor(process.uptime()),
-            ...dns.snapshot(5, 6, false, period),
+            ...local,
           }),
         )
+      }
       if (!post) return error(405, 'POST verwenden')
       if (path === '/api/cluster' || path === '/api/updates') {
         const update = path === '/api/updates'

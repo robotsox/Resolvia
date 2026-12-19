@@ -1,3 +1,4 @@
+import { bounds } from './period.mjs'
 import { randomUUID } from 'node:crypto'
 
 function check(ok) {
@@ -8,7 +9,10 @@ export function outcomeOf(event) {
   if (event.status === 'NOERROR' && ['forward', 'cached', 'rewritten'].includes(event.kind)) return 'allowed'
 }
 export function relationFilter({ field, name, alias = false, range = 'dashboard', outcome, period = 96 }) {
-  check([4, 24, 96].includes(period))
+  if (![4, 24, 96].includes(period)) {
+    check(range === 'dashboard')
+    period = bounds(period)
+  }
   check(outcome === undefined || ['allowed', 'blocked'].includes(outcome))
   check(
     ['client', 'domain'].includes(field) &&
@@ -80,7 +84,7 @@ export function relationRows() {
 
 // Replicas connect outbound only. Deliver one-time filters over their existing
 // authenticated statistics exchange. Only grouped counts return to the primary.
-export function relationBroker(cluster, dns, hosts, available) {
+export function relationBroker(cluster, dns, hosts, available, archive) {
   const pending = new Map()
   let followUp,
     generation = 0
@@ -115,7 +119,9 @@ export function relationBroker(cluster, dns, hosts, available) {
       if (typeof id !== 'string' || id.length !== 36 || exchange !== cluster.stats) return
       let data
       try {
-        data = await dns.relations(relationFilter(filter), limit)
+        data = filter?.archive
+          ? await archive(bounds(filter.archive))
+          : await dns.relations(relationFilter(filter), limit)
       } catch {}
       if (before !== generation || exchange !== cluster.stats) return
       await exchange({ id, data }, '', false, 'result')
@@ -156,10 +162,22 @@ export function relationBroker(cluster, dns, hosts, available) {
       )
       return { ...summary.result(), missing: answer.missing }
     }
-    check(pending.size < 4)
     const selected = hosts().filter((n) => view === '*' || n === view)
     const missing = selected.filter((n) => n !== local && !available(n, filter.period))
     const nodes = new Set(selected.filter((n) => n !== local && available(n, filter.period)))
+    await gather(
+      nodes,
+      missing,
+      filter,
+      (_, data) => summary.merge(data),
+      async () => {
+        if (selected.includes(local)) summary.merge(await dns.relations(filter, limit))
+      },
+    )
+    return { ...summary.result(), missing }
+  }
+  async function gather(nodes, missing, filter, merge, prepare) {
+    check(pending.size < 4)
     const id = randomUUID()
     const waiting = new Promise((resolve) => {
       if (!nodes.size) return resolve()
@@ -170,7 +188,7 @@ export function relationBroker(cluster, dns, hosts, available) {
           nodes.clear()
         } else if (nodes.delete(node)) {
           try {
-            summary.merge(data)
+            merge(node, data)
           } catch {
             missing.push(node)
           }
@@ -184,12 +202,11 @@ export function relationBroker(cluster, dns, hosts, available) {
       pending.set(id, { nodes, filter, sent: new Set(), finish })
     })
     try {
-      if (selected.includes(local)) summary.merge(await dns.relations(filter, limit))
+      await prepare()
       await waiting
-      return { ...summary.result(), missing }
     } finally {
       pending.get(id)?.finish()
     }
   }
-  return { lookup, forget, tasks, deliver, runJobs, stop }
+  return { gather, lookup, forget, tasks, deliver, runJobs, stop }
 }

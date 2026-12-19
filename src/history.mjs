@@ -2,9 +2,10 @@ import { mkdirSync, readdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { storage } from './storage.mjs'
-import { topRows } from './statistics.mjs'
+import { grid, interval } from './period.mjs'
+import { topRows, domainRanks, clientKey } from './statistics.mjs'
 
-export const interval = 900000
+export { interval }
 const fields = [
   'total',
   'blocked',
@@ -235,7 +236,89 @@ export function historyStore(settings, dir, clock = Date.now) {
       reading = false
     }
   }
+  // Read encrypted quarters on demand. Never hold the entire archive in RAM.
+  let previous, running
+  async function archive(range) {
+    const config = settings.value
+    const id = range.from + '-' + range.to
+    const current = (entry) => entry?.id === id && entry.config === config && entry.generation === generation
+    if (current(previous) && clock() - previous.at < 30000) return previous.data
+    if (current(running)) return running.data
+    if (running) throw Error('Weitere Auswertung läuft bereits.')
+    const entry = { id, config, generation, data: collect(range, config, generation) }
+    running = entry
+    try {
+      const data = await entry.data
+      if (!current(entry)) throw Error('Statistiken geändert.')
+      previous = { ...entry, at: clock(), data }
+      return data
+    } finally {
+      running = undefined
+    }
+  }
+  async function collect(range, config, version) {
+    const limit = prune()
+    const counts = groups()
+    let truncated = false,
+      shared = 0
+    const series = grid(range)
+    for (const point of series) {
+      Object.assign(point, empty())
+      point.available = Math.min(point.until, Math.max(point.time, limit.history * interval))
+      for (let key = point.time / interval; key < point.until / interval; key++) {
+        const row = history.get(key)
+        if (row) for (const k of fields) point[k] += row[k]
+        if (!rankings.has(key) && !saved.has(key)) continue
+        await setImmediate()
+        if (generation !== version || config !== settings.value) throw Error('Statistiken geändert.')
+        for (const kind of categories) {
+          if (key < limit[kind]) continue
+          const source = rankings.get(key)?.[kind] ?? (saved.get(key)?.has(kind) ? loadRank(key, kind) : [])
+          const totals = counts[kind]
+          for (const [label, n] of source) {
+            let item = totals.get(label)
+            if (!item) {
+              if (totals.size >= 100000) {
+                truncated = true
+                continue
+              }
+              item = Array(13).fill(0)
+              totals.set(label, item)
+            }
+            if (!Array.isArray(n)) item[0] += n
+            else
+              for (let i = 0; i < Math.min(n.length, 13); i++)
+                if (i === 6 || i === 10 || i === 12) item[i] = Math.max(item[i], n[i] ?? 0)
+                else item[i] += n[i] ?? 0
+          }
+        }
+      }
+      shared += point.shared
+    }
+    const split = domainRanks()
+    const details = []
+    const leaders = categories.map((kind) => {
+      const clients = kind === 'clients'
+      const totals = new Map()
+      for (const [label, n] of counts[kind]) {
+        totals.set(label, n[0])
+        if (kind === 'domains') {
+          split.add(0, label, n[7], n[8], n[9], n[10])
+          split.add(1, label, n[2], 0, n[11], n[12])
+        }
+      }
+      const rows = topRows(totals, 501, clients)
+      details.push(
+        rows.map(([label, , alias]) =>
+          counts[kind].get(clients ? clientKey(label, alias) : label).slice(1, 7),
+        ),
+      )
+      return rows
+    })
+    return { series, leaders, details, domainRanks: split.top(501), shared, truncated }
+  }
   function clearNames() {
+    previous = undefined
     generation++
     rankings.clear()
     changed = true
@@ -254,5 +337,6 @@ export function historyStore(settings, dir, clock = Date.now) {
     clearNames,
     checkpoint,
     dayRanks,
+    archive,
   }
 }

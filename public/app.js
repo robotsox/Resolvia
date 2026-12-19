@@ -62,7 +62,7 @@ $('nav').innerHTML = Object.entries(pages)
       `${sections[id] ? `<small>${sections[id]}</small>` : ''}<a href="#${id}">${icon(id)}<span>${title}</span></a>`,
   )
   .join('')
-const num = (n) => n.toLocaleString('de-AT', { maximumFractionDigits: 1 })
+const num = (n) => n.toLocaleString('de-AT', { maximumFractionDigits: n > 0 && n < 0.1 ? 4 : 1 })
 const date = (t) => new Date(t).toLocaleString('de-AT', { dateStyle: 'short', timeStyle: 'short' })
 const clock = (t) => new Date(t).toLocaleTimeString('de-AT', { hour: '2-digit', minute: '2-digit' })
 const roles = { primary: 'Hauptserver', replica: 'Replikat', single: 'Einzelserver' }
@@ -130,6 +130,9 @@ function login(automatic = true) {
   promptOnShow = automatic
   hideTip()
   scope = '*'
+  calendar.close()
+  period = 96
+  dates = undefined
   query = filter = ''
   logSeq++
   clearTimeout(searchDelay)
@@ -300,10 +303,18 @@ document.addEventListener('keydown', (e) => {
   }
 })
 const plotAttr = 'data-plot tabindex="0" aria-describedby="chart-tip"'
-const intervalTitle = (time) => date(time) + ' – ' + clock(time + 900000)
+const axisLabel = (t) =>
+  state.period && state.period.to - state.period.from > 86400000
+    ? new Date(t).toLocaleDateString('de-AT', { day: '2-digit', month: '2-digit' })
+    : clock(t)
+const intervalTitle = ({ time, until = time + 900000 }) =>
+  date(time) + ' – ' + (until - time >= 86400000 ? date(until) : clock(until))
+const minuteTitle = () => (isHistory() ? 'Ø Abfragen pro Minute' : 'Abfragen pro Minute')
+const unavailable = (p) => p.until && p.available === p.until
 function chart(points) {
   const top = Math.max(4, Math.ceil(Math.max(...points.map((p) => p.total)) / 4) * 4)
-  const x = (i) => 44 + (630 * i) / (points.length - 1)
+  const span = Math.max(1, points.length - 1)
+  const x = (i) => 44 + (630 * (points.length === 1 ? 0.5 : i)) / span
   const y = (n) => 194 - (n * 172) / top
   const lines = [0, 1, 2, 3, 4]
     .map(
@@ -312,27 +323,35 @@ function chart(points) {
     )
     .join('')
   const labels = Array.from({ length: Math.min(7, points.length) }, (_, i) =>
-    Math.round((i * (points.length - 1)) / Math.min(6, points.length - 1)),
+    Math.round((i * (points.length - 1)) / Math.min(6, span)),
   )
-    .map((i) => `<text text-anchor="middle" x="${x(i)}" y="221">${clock(points[i].time)}</text>`)
+    .map((i) => `<text text-anchor="middle" x="${x(i)}" y="221">${axisLabel(points[i].time)}</text>`)
     .join('')
   const paths = ['total', 'blocked', 'cached']
     .map((key, i) => {
-      const line = points.map((p, j) => (j ? 'L' : 'M') + x(j) + ' ' + y(p[key])).join(' ')
+      const first = points.findIndex((p) => !unavailable(p))
+      if (first < 0) return ''
+      const line =
+        points
+          .slice(first)
+          .map((p, j) => (j ? 'L' : 'M') + x(first + j) + ' ' + y(p[key]))
+          .join(' ') + (first === points.length - 1 ? 'h0.1' : '')
       const color = ['#465fff', '#fb795b', '#12b76a'][i]
-      return `<linearGradient id="area${i}" x2="0" y2="1"><stop stop-color="${color}" stop-opacity=".22"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient><path d="${line}V194H44Z" fill="url(#area${i})"/><path d="${line}" stroke="${color}" stroke-width="2.5" stroke-linejoin="round" fill="none"/>`
+      return `<linearGradient id="area${i}" x2="0" y2="1"><stop stop-color="${color}" stop-opacity=".22"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient><path d="${line}V194H${x(first)}Z" fill="url(#area${i})"/><path d="${line}" stroke="${color}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`
     })
     .join('')
-  return `<svg class="chart" ${plotAttr} role="img" aria-label="Alle Anfragen, blockierte Anfragen und Cache-Treffer pro Viertelstunde" viewBox="0 0 700 234">${lines}${labels}${paths}${points
+  return `<svg class="chart" ${plotAttr} role="img" aria-label="Alle Anfragen, blockierte Anfragen und Cache-Treffer ${intervalText()}" viewBox="0 0 700 234">${lines}${labels}${paths}${points
     .map(
       (p, i) =>
-        `<rect x="${x(i) - 315 / (points.length - 1)}" width="${630 / (points.length - 1)}" y="12" height="185" ${tipAttr(
-          intervalTitle(p.time),
-          [
-            ['blue', 'Alle Anfragen', num(p.total)],
-            ['red', 'Blockiert', num(p.blocked)],
-            ['green', 'Cache-Treffer', num(p.cached)],
-          ],
+        `<rect x="${x(i) - 315 / span}" width="${630 / span}" y="12" height="185" ${tipAttr(
+          intervalTitle(p),
+          unavailable(p)
+            ? [['blue', 'Keine Daten', '–']]
+            : [
+                ['blue', 'Alle Anfragen', num(p.total)],
+                ['red', 'Blockiert', num(p.blocked)],
+                ['green', 'Cache-Treffer', num(p.cached)],
+              ],
         )}></rect>`,
     )
     .join('')}</svg>`
@@ -347,8 +366,11 @@ const groups = [
   'Top blockierte Domains',
 ]
 const outcomes = { 3: 'allowed', 4: 'blocked' }
-const groupHours = (i) =>
-  Math.min(period / 4, state.config[['clientHours', 'retentionHours', 'domainHours'][Math.min(i, 2)]] ?? 24)
+const groupLabel = (i) => {
+  const hours = state.config[['clientHours', 'retentionHours', 'domainHours'][Math.min(i, 2)]] ?? 24
+  if (!isHistory()) return Math.min(period / 4, hours) + ' Std.'
+  return periodText()
+}
 const inspectButton = (id, label = 'Details') => button('inspect', label + icon('arrow'), '', 'inspect', id)
 function relationAttrs(field, name, alias = false, range = 'dashboard', outcome = '') {
   return `data-outcome="${outcome}" data-relation="${field}" data-name="${esc(name)}" data-alias="${!!alias}" data-range="${range}"`
@@ -380,7 +402,7 @@ function leaderCards(leaders, day, domainRanks) {
               .join('')
           : empty(state.config.logging ? 'Noch keine Daten' : 'Protokollierung deaktiviert')) +
           (!day && rows.length ? inspectButton(i, 'Alle ansehen') : ''),
-        '<small>' + (day ? 'UTC' : groupHours(i) + ' Std.') + '</small>',
+        '<small>' + (day ? 'UTC' : groupLabel(i)) + '</small>',
       )
     })
     .join('')
@@ -428,7 +450,7 @@ async function openRelation(link) {
     name,
     ...(link.dataset.outcome && { outcome: link.dataset.outcome }),
     alias: alias === 'true',
-    ...(range === 'dashboard' && { period }),
+    ...(range === 'dashboard' && { period: state.period ?? period }),
     range: /^\d+$/.test(range) ? Number(range) : range,
     view: page === 'dashboard' ? scope : '',
   }
@@ -456,7 +478,7 @@ async function explore(id, search = '', initialSort, relation) {
         : id === 'latency'
           ? 'Antwortzeit im Verlauf'
           : minutes
-            ? 'Abfragen pro Minute'
+            ? minuteTitle()
             : 'Abfrageverlauf'
   const outcomeLabel = relation?.outcome ? (outcome === 'allowed' ? ' · Zugelassen' : ' · Blockiert') : ''
   const selected = relation ? relation.view : scope
@@ -466,14 +488,12 @@ async function explore(id, search = '', initialSort, relation) {
   const subtitle = relation
     ? typeof relation.range === 'number'
       ? new Date(relation.range).toLocaleDateString('de-AT', { timeZone: 'UTC' }) + ' UTC'
-      : (relation.range === 'dashboard' ? Math.min(period / 4, hours) : hours) + ' Std. · Abfrageprotokoll'
+      : (relation.range === 'dashboard' ? periodText() : hours + ' Std.') + ' · Abfrageprotokoll'
     : ranked
-      ? groupHours(index) + ' Std.'
+      ? groupLabel(index)
       : timings
-        ? period / 4 + ' Std. · bis zu 50 erfolgreiche Messungen je Server'
-        : minutes
-          ? period / 4 + ' Std. · je Minute'
-          : period / 4 + ' Std. · je 15 Minuten'
+        ? periodText() + ' · bis zu 50 erfolgreiche Messungen je Server'
+        : periodText() + ' · ' + (minutes && !isHistory() ? 'je Minute' : intervalText())
   insight.innerHTML = `<div class="row"><div><h2 id="detailTitle">${title}${outcomeLabel}</h2><p>${esc(selected ? scopeName() : state.cluster.name)} · ${subtitle} · Stand ${clock(Date.now())}</p></div><button aria-label="Schließen" autofocus>${icon('close')}</button></div><div id="detailView">Wird geladen …</div>`
   insight.querySelector('button').onclick = () => insight.close()
   const view = $('#detailView')
@@ -504,7 +524,7 @@ async function explore(id, search = '', initialSort, relation) {
     insight.append(chartTip)
     view.innerHTML =
       (missing?.length ? '<p class="notice">Fehlende Berichte · ' + esc(missing.join(', ')) + '</p>' : '') +
-      responseChart(data.series.slice(-period))
+      responseChart(periodSeries(data))
     return
   }
   if (ranked) {
@@ -512,7 +532,7 @@ async function explore(id, search = '', initialSort, relation) {
     try {
       report = relation
         ? await api('relations', relation)
-        : await api('rankings?period=' + period + '&view=' + encodeURIComponent(scope))
+        : await api('rankings?' + periodQuery(true) + '&view=' + encodeURIComponent(scope))
     } catch (e) {
       view.textContent = e.message
       return
@@ -595,7 +615,7 @@ async function explore(id, search = '', initialSort, relation) {
   } else {
     columns = {
       time: 'Beginn',
-      total: 'Anfragen',
+      total: minutes && isHistory() ? 'Ø pro Minute' : 'Anfragen',
       ...(!minutes && {
         forward: 'Weitergeleitet',
         rewritten: 'Umgeschrieben',
@@ -606,7 +626,8 @@ async function explore(id, search = '', initialSort, relation) {
         avg: 'Ø Antwortzeit',
       }),
     }
-    rows = (minutes ? minuteSeries(data) : data.series.slice(-period))
+    rows = (minutes ? minuteSeries(data) : periodSeries(data))
+      .filter((p) => !unavailable(p))
       .map((r) => ({
         ...r,
         forward: r.total - r.blocked - r.cached - r.errors - (r.rewritten ?? 0),
@@ -722,16 +743,16 @@ function timeLine(points, latency = false) {
   const peak = Math.max(...values)
   const order = 10 ** Math.floor(Math.log10(Math.max(peak / 4, latency ? 0.1 : 1)))
   const step = Math.max(latency ? 0.1 : 1, Math.ceil(peak / (4 * order)) * order)
-  const x = (i) => (1000 * i) / (points.length - 1)
+  const x = (i) => (points.length === 1 ? 500 + i * 1000 : (1000 * i) / (points.length - 1))
   const y = (v) => 300 - (75 * v) / step
-  const label = latency ? 'Ø Antwortzeit' : 'Abfragen pro Minute'
+  const label = latency ? 'Ø Antwortzeit' : minuteTitle()
   const unit = latency ? ' ms' : ''
   const id = latency ? 'response-line' : 'minute-line'
   const ticks = [4, 3, 2, 1, 0].map((n) => `<small>${num(n * step)}${unit}</small>`).join('')
   const divisions = Math.min(points.length - 1, 4)
   const times = Array.from({ length: divisions + 1 }, (_, i) => {
-    const j = Math.round((i * (points.length - 1)) / divisions)
-    return `<small>${clock(points[j].time)}</small>`
+    const j = Math.round((i * (points.length - 1)) / Math.max(1, divisions))
+    return `<small>${axisLabel(points[j].time)}</small>`
   }).join('')
   let line = '',
     area = '',
@@ -749,25 +770,26 @@ function timeLine(points, latency = false) {
       if (start === i || i === values.length - 1) markers += 'M' + x(i) + ' ' + y(v) + 'h0.01'
     }
   }
-  const targets = !latency
-    ? `<g data-tip="" data-minutes="${JSON.stringify(values)}" data-start="${points[0].time}" data-step="${step}">
+  const targets =
+    !latency && !isHistory()
+      ? `<g data-tip="" data-minutes="${JSON.stringify(values)}" data-start="${points[0].time}" data-step="${step}">
     <rect width="1000" height="300" fill="transparent"/><path class="guide"/><path class="focus-point"/></g>`
-    : points
-        .map((p, i) => {
-          const value = values[i]
-          const left = Math.max(0, x(i - 0.5))
-          const right = Math.min(1000, x(i + 0.5))
-          const items = [['blue', label, value === null ? 'Keine Daten' : num(value) + unit]]
-          items.push(['blue', 'Anfragen', num(p.total)])
-          return `<g ${tipAttr(intervalTitle(p.time), items)}>
+      : points
+          .map((p, i) => {
+            const value = values[i]
+            const left = Math.max(0, x(i - 0.5))
+            const right = Math.min(1000, x(i + 0.5))
+            const items = [['blue', label, value === null ? 'Keine Daten' : num(value) + unit]]
+            if (!unavailable(p)) items.push(['blue', 'Anfragen', num(latency ? p.total : p.count)])
+            return `<g ${tipAttr(intervalTitle(p), items)}>
       <rect x="${left}" y="0" width="${right - left}" height="300" fill="transparent"/>
       <path class="guide" d="M${x(i)} 0V300"/>
       ${value === null ? '' : `<path class="focus-point" d="M${x(i)} ${y(value)}h0.01"/>`}
     </g>`
-        })
-        .join('')
+          })
+          .join('')
   return `<div class="time-line" id="${id}"><div class="time-scale">${ticks}</div>
-    <svg ${plotAttr} role="img" aria-label="${label}${latency ? ' in Millisekunden je 15 Minuten' : ' · ' + period / 4 + ' Std.'}" viewBox="0 0 1000 300" preserveAspectRatio="none">
+    <svg ${plotAttr} role="img" aria-label="${label}${latency ? ' in Millisekunden ' + intervalText() : ' · ' + periodText()}" viewBox="0 0 1000 300" preserveAspectRatio="none">
       <defs><linearGradient id="${id}-fill" x2="0" y2="1"><stop stop-color="var(--blue)" stop-opacity=".2"/><stop offset="1" stop-color="var(--blue)" stop-opacity=".02"/></linearGradient></defs>
       <path class="grid-lines" d="M0 0H1000M0 75H1000M0 150H1000M0 225H1000M0 300H1000"/>
       <path d="${area}" fill="url(#${id}-fill)"/>
@@ -789,9 +811,14 @@ function responseChart(series) {
   ]
   return `<div class="response-metrics">${metrics.map(([title, value]) => `<div><small>${title}</small><strong>${num(value)} ms</strong></div>`).join('')}</div>
     ${timeLine(series, true)}
-    <p class="response-key">Durchschnitt je 15 Minuten · ${num(count)} ${count === 1 ? 'Anfrage' : 'Anfragen'} inklusive Cache-Treffern</p>`
+    <p class="response-key">Durchschnitt ${intervalText()} · ${num(count)} ${count === 1 ? 'Anfrage' : 'Anfragen'} inklusive Cache-Treffern</p>`
 }
 function minuteSeries(data) {
+  if (isHistory())
+    return data.series.map((p) => {
+      const duration = Math.max(1, Math.ceil((Math.min(Date.now(), p.until) - p.available) / 60000))
+      return { ...p, count: p.total, total: unavailable(p) ? null : p.total / duration }
+    })
   if (!data.minuteTotals) return data.perMinute
   const end = data.perMinute.at(-1).time
   return data.minuteTotals
@@ -803,14 +830,20 @@ function analytics(state) {
   const lists = leaderCards(state.leaders, undefined, state.domainRanks)
   return (
     card(
-      'Abfragen pro Minute',
+      minuteTitle(),
       timeLine(minutes) +
-        (minutes.some((p) => p.total === null)
-          ? '<p class="missing-minutes">Lücken markieren Minuten ohne gespeicherte Messwerte.</p>'
-          : ''),
+        (isHistory()
+          ? '<p class="missing-minutes">Durchschnitt ' +
+            intervalText() +
+            ' aus den gespeicherten Zählern.</p>'
+          : minutes.some((p) => p.total === null)
+            ? '<p class="missing-minutes">Lücken markieren Minuten ohne gespeicherte Messwerte.</p>'
+            : ''),
       '<div class="chart-tools">' +
         badge(
-          minutes.at(-1).total === null ? 'Keine Daten' : num(minutes.at(-1).total) + ' aktuell',
+          minutes.at(-1).total === null
+            ? 'Keine Daten'
+            : num(minutes.at(-1).total) + (isHistory() ? ' im letzten Intervall' : ' aktuell'),
           'cached',
         ) +
         inspectButton('minutes') +
@@ -907,7 +940,7 @@ function trend(series, field, unit, color) {
     .map((v, i) => {
       const h = v === null ? 0 : Math.max(1, (90 * v) / peak)
       return `<g><rect x="${w * i + w * 0.1}" width="${w * 0.8}" y="${94 - h}" height="${h}" rx="2" fill="${color}"/><rect x="${w * i}" width="${w}" height="95" fill="transparent" ${tipAttr(
-        intervalTitle(series[i].time),
+        intervalTitle(series[i]),
         field === 'ratio'
           ? [
               ['green', 'Trefferquote', v === null ? '–' : num(v) + ' %'],
@@ -921,8 +954,8 @@ function trend(series, field, unit, color) {
       )}/></g>`
     })
     .join('')
-  return `<div class="trend"><small>${num(peak)} ${unit}</small><svg ${plotAttr} role="img" aria-label="${field === 'ratio' ? 'Cache-Trefferquote' : 'Mittlere Antwortzeit'} pro Viertelstunde" viewBox="0 0 600 96" preserveAspectRatio="none"><path d="M0 4H600M0 49H600M0 94H600" stroke="var(--line)" stroke-dasharray="4 4"/>${bars}</svg>
-  <div class="axis">${[0, 0.33, 0.66, 1].map((f) => '<small>' + clock(series[Math.round((series.length - 1) * f)].time) + '</small>').join('')}</div></div>`
+  return `<div class="trend"><small>${num(peak)} ${unit}</small><svg ${plotAttr} role="img" aria-label="${field === 'ratio' ? 'Cache-Trefferquote' : 'Mittlere Antwortzeit'} ${intervalText()}" viewBox="0 0 600 96" preserveAspectRatio="none"><path d="M0 4H600M0 49H600M0 94H600" stroke="var(--line)" stroke-dasharray="4 4"/>${bars}</svg>
+  <div class="axis">${[0, 0.33, 0.66, 1].map((f) => '<small>' + axisLabel(series[Math.round((series.length - 1) * f)].time) + '</small>').join('')}</div></div>`
 }
 function upstreamBars(data) {
   const rows = timingRows(data)
@@ -976,7 +1009,7 @@ function performanceCharts(series, state) {
       )
     : ''
   return `<div class="manage-grid">${card('Cache-Trefferquote', trend(series, 'ratio', '%', '#12b76a') + `<p>${num(state.cacheSize)} von ${num(state.config.cacheLimit)} Einträgen · ${num(state.shared)} Anfragen im Zeitraum gebündelt</p>`, '<div class="chart-tools">' + badge(eligible ? num((100 * hits) / eligible) + ' %' : 'Keine Daten', 'forward') + inspectButton('series') + '</div>')}
-  ${card('Antwortzeit im Verlauf', trend(series, 'latency', 'ms', '#465fff') + '<p>Durchschnitt je 15 Minuten, einschließlich Cache-Treffern.</p>', '<div class="chart-tools">' + badge(count ? num(sum / count) + ' ms' : 'Keine Daten', 'cached') + inspectButton('latency') + '</div>')}</div>
+  ${card('Antwortzeit im Verlauf', trend(series, 'latency', 'ms', '#465fff') + '<p>Durchschnitt ' + intervalText() + ', einschließlich Cache-Treffern.</p>', '<div class="chart-tools">' + badge(count ? num(sum / count) + ' ms' : 'Keine Daten', 'cached') + inspectButton('latency') + '</div>')}</div>
   ${card('Upstream-Antwortzeiten', upstreamBars(state), '<div class="chart-tools">' + inspectButton('timings') + (scope ? '' : '<a class="button" href="#upstreams">Server prüfen</a>') + '</div>')}${health}`
 }
 
@@ -1076,8 +1109,108 @@ function passkeys() {
   )}
   ${card('Deine Passkeys', keys.length ? keys.map((k) => `<div class="item"><div><h3>${esc(k.name)}</h3><p>${esc(k.origin)}<br>Erstellt am ${date(k.created)}<br>${k.last ? 'Zuletzt verwendet am ' + date(k.last) : 'Noch nie verwendet'}</p></div>${button('removeKey', 'Entfernen', 'trash', '', k.id)}</div>`).join('') + '<div id="removeArea"></div>' : empty('Noch keine Passkeys registriert'), badge(state.cluster.name, 'cached'))}</div>`
 }
+const periods = new Map([
+  [4, 'Letzte Stunde'],
+  [24, 'Letzte 6 Stunden'],
+  [96, 'Letzte 24 Stunden'],
+  [672, 'Letzte 7 Tage'],
+  [2880, 'Letzte 30 Tage'],
+  ['custom', 'Benutzerdefiniert'],
+])
+let dates,
+  loadingPeriod = false,
+  refreshed = 0
+const isHistory = () => period === 'custom' || period > 96
+const periodText = () =>
+  period === 'custom' ? dateRange() : period > 96 ? period / 96 + ' Tage' : period / 4 + ' Std.'
+const periodSeries = (data) => (isHistory() ? data.series : data.series.slice(-period))
+const intervalText = () => {
+  const size = state.period ? (state.period.to - state.period.from) / 900000 : period
+  return size <= 96
+    ? 'je 15 Minuten'
+    : size <= 672
+      ? 'je Stunde'
+      : size <= 2880
+        ? 'je 6 Stunden'
+        : 'je UTC-Tag'
+}
+function dayString(offset = 0) {
+  const d = new Date()
+  d.setDate(d.getDate() + offset)
+  return [
+    d.getFullYear(),
+    String(d.getMonth() + 1).padStart(2, '0'),
+    String(d.getDate()).padStart(2, '0'),
+  ].join('-')
+}
+function dateRange() {
+  const format = (d) => new Date(d + 'T00:00').toLocaleDateString('de-AT')
+  return format(dates.from) + (dates.from === dates.to ? '' : ' – ' + format(dates.to))
+}
+function periodQuery(fixed = false) {
+  if (fixed && state.period) return 'period=custom&from=' + state.period.from + '&to=' + state.period.to
+  if (period !== 'custom') return 'period=' + period
+  // Local calendar boundaries include both selected days even across DST changes.
+  const from = new Date(dates.from + 'T00:00'),
+    end = new Date(dates.to + 'T00:00')
+  end.setDate(end.getDate() + 1)
+  const to = Math.min(end.getTime(), (Math.floor(Date.now() / 900000) + 1) * 900000)
+  return 'period=custom&from=' + from.getTime() + '&to=' + to
+}
 function timeSelector() {
-  return `<select id="period" aria-label="Zeitraum">${[4, 24, 96].map((n) => `<option value="${n}" ${period === n ? 'selected' : ''}>${n === 4 ? 'Letzte Stunde' : 'Letzte ' + n / 4 + ' Stunden'}</option>`).join('')}</select>`
+  return `<select id="period" aria-label="Zeitraum">${Array.from(periods, ([value, label]) => `<option value="${value}" ${period === value ? 'selected' : ''}>${label}</option>`).join('')}</select>`
+}
+const calendar = document.createElement('dialog')
+calendar.id = 'calendar'
+calendar.setAttribute('aria-labelledby', 'calendarTitle')
+document.body.append(calendar)
+function pickDates() {
+  const min = dayString(-89),
+    max = dayString()
+  calendar.innerHTML = `<form id="dateRange">
+    <h2 id="calendarTitle">Zeitraum auswählen</h2>
+    <p>Bis zu 90 Tage, einschließlich des Endtags. Es gilt die lokale Zeit deines Geräts.</p>
+    <div class="date-fields">
+      <label>Von<input type="date" name="from" min="${min}" max="${max}" value="${dates?.from ?? dayString(-6)}" required></label>
+      <label>Bis<input type="date" name="to" min="${min}" max="${max}" value="${dates?.to ?? max}" required></label>
+    </div>
+    <div class="date-actions"><button type="button" data-click="closeDates">Abbrechen</button><button type="submit" class="primary">Übernehmen</button></div>
+  </form>`
+  calendar.showModal()
+}
+async function setPeriod(value, input) {
+  const old = { period, dates }
+  period = value
+  if (input) dates = input
+  loadingPeriod = true
+  const picker = $('#period')
+  picker.disabled = true
+  $('#content').setAttribute('aria-busy', 'true')
+  picker.insertAdjacentHTML('beforebegin', '<small role="status">Lade Statistik …</small>')
+  try {
+    await load()
+  } catch (error) {
+    period = old.period
+    dates = old.dates
+    if (state) render()
+    notify(error.message)
+  } finally {
+    loadingPeriod = false
+    $('#content').removeAttribute('aria-busy')
+  }
+}
+function rangeInfo() {
+  if (!isHistory() || !state.period) return ''
+  const c = state.config
+  const keys = c.logging ? Object.keys(durations) : ['retentionHours']
+  const limited = keys.filter(
+    (k) => state.period.from < (Math.floor(Date.now() / 900000) + 1 - (c[k] ?? 24) * 4) * 900000,
+  )
+  return `<div class="range-info">
+    <span>${periodText()} · ${intervalText()}</span>
+    ${period === 'custom' ? button('editDates', 'Ändern') : ''}
+    ${limited.length ? `<small>Nur gespeicherte Daten verfügbar. Kürzere <a href="#retention">Aufbewahrung</a> für ${limited.map((k) => durations[k] + ' (' + durationLabel(c[k] ?? 24) + ')').join(', ')}.</small>` : ''}
+  </div>`
 }
 function dashboardScope() {
   if (state.cluster.role === 'single') return ''
@@ -1091,10 +1224,10 @@ function dashboardScope() {
     <small>Einzelne Knoten</small>
     ${option('', state.cluster.name, 'Dieser Server')}
     ${names.map((n) => option(n, n, 'Cluster-Knoten')).join('')}</div></details>
-    ${scope ? '<small>Berichte alle 20 Sekunden · höchstens 90 Sekunden alt</small>' : ''}</div>`
+    ${isHistory() ? '<small>Historische Auswertung · Aktualisierung jede Minute</small>' : scope ? '<small>Berichte alle 20 Sekunden · höchstens 90 Sekunden alt</small>' : ''}</div>`
 }
 function dashboard() {
-  const selector = dashboardScope()
+  const selector = rangeInfo() + dashboardScope()
   const view = state.dashboard
   if (scope && !view?.data)
     return (
@@ -1121,7 +1254,7 @@ function dashboard() {
         view.rows
           .map(
             (r) =>
-              `<div class="item"><div><h3>${esc(r.node)}</h3><p>Bericht vom ${date(r.seen)} · ${num(r.cacheSize)} Cache-Einträge</p></div>${badge(num(r.total) + ' Anfragen · ' + period / 4 + ' Std.', 'cached')}</div>`,
+              `<div class="item"><div><h3>${esc(r.node)}</h3><p>Bericht vom ${date(r.seen)} · ${num(r.cacheSize)} Cache-Einträge</p></div>${badge(num(r.total) + ' Anfragen · ' + periodText(), 'cached')}</div>`,
           )
           .join(''),
       )
@@ -1136,7 +1269,7 @@ function dashboard() {
   )
 }
 function dashboardBody(state, detail) {
-  const series = state.series.slice(-period)
+  const series = periodSeries(state)
   const sum = (key) => series.reduce((a, b) => a + (b[key] ?? 0), 0)
   const total = sum('total'),
     blocked = sum('blocked'),
@@ -1160,13 +1293,14 @@ function dashboardBody(state, detail) {
     ['cache', 'Cache-Treffer', num(cached)],
     ['time', 'Ø Antwortzeit', total ? num(sum('ms') / total) + ' ms' : '–'],
   ]
-  return `<div class="metrics">${metrics.map(([symbol, title, value], i) => `<button data-click="inspect" data-id="${symbol === 'time' ? 'latency' : 'series'}" data-sort="${['total', 'blocked', 'cached', 'avg'][i]}" class="card metric"><i>${icon(symbol)}</i><span><span>${title}</span><strong>${value}</strong></span>${icon('arrow')}</button>`).join('')}</div>
+  const missing = series.every(unavailable)
+  return `${missing ? '<p class="notice">Für diesen Zeitraum sind keine Zähler mehr gespeichert.</p>' : ''}<div class="metrics">${metrics.map(([symbol, title, value], i) => `<button data-click="inspect" data-id="${symbol === 'time' ? 'latency' : 'series'}" data-sort="${['total', 'blocked', 'cached', 'avg'][i]}" class="card metric"><i>${icon(symbol)}</i><span><span>${title}</span><strong>${missing ? '–' : value}</strong></span>${icon('arrow')}</button>`).join('')}</div>
     <div class="charts">
     ${card('Abfrageverlauf', `<div class="legend"><span>Alle Anfragen</span><span>Blockiert</span><span>Cache-Treffer</span>${inspectButton('series')}</div>${chart(series)}`)}
     ${card(
       'Antworten',
       `<div class="ring" ${plotAttr} aria-label="Antwortverteilung" ${tipAttr(
-        num(total) + ' Anfragen · ' + period / 4 + ' Std.',
+        num(total) + ' Anfragen · ' + periodText(),
         Object.values(kinds).map((text, i) => [
           ['blue', 'red', 'green', 'yellow', 'violet'][i],
           text,
@@ -1186,6 +1320,8 @@ function dashboardBody(state, detail) {
 }
 function table(rows) {
   if (!state.config.logging) return empty('Die Protokollierung ist deaktiviert.')
+  if (!rows.length && page === 'dashboard' && isHistory())
+    return empty('Keine gespeicherten Abfragen im gewählten Zeitraum.')
   if (!rows.length)
     return empty(
       query || filter
@@ -1260,6 +1396,7 @@ async function records(reset = false) {
 function selectedDays(series) {
   const days = new Map()
   for (const p of series) {
+    if (unavailable(p)) continue
     const time = Math.floor(p.time / 86400000) * 86400000
     const row = days.get(time) ?? { time, total: 0, blocked: 0, cached: 0, errors: 0, ms: 0 }
     for (const key of ['total', 'blocked', 'cached', 'errors', 'ms']) row[key] += p[key]
@@ -2204,10 +2341,13 @@ function render() {
 async function load(auto = false) {
   const seq = ++generation
   const onDashboard = !location.hash || location.hash === '#dashboard'
+  if (onDashboard) refreshed = Date.now()
   const data = await api(
-    'state' + (onDashboard ? '?period=' + period + '&view=' + encodeURIComponent(scope) : ''),
+    'state' + (onDashboard ? '?' + periodQuery() + '&view=' + encodeURIComponent(scope) : ''),
   )
   if (seq !== generation) return
+  if (onDashboard && isHistory() && !data.period)
+    throw Error('Dieser Knoten benötigt Resolvia 0.5.5 oder neuer.')
   if (
     state &&
     (state.cluster.instance !== data.cluster.instance ||
@@ -2348,7 +2488,17 @@ document.addEventListener('submit', async (e) => {
   const submit = form.querySelector('button[type="submit"]') ?? form.querySelector('button')
   submit.disabled = true
   try {
-    if (form.id === 'zoneForm') {
+    if (form.id === 'dateRange') {
+      if (data.from > data.to) {
+        const field = form.elements.to
+        field.setCustomValidity('Der Endtag muss am oder nach dem Starttag liegen.')
+        field.reportValidity()
+        form.oninput = () => field.setCustomValidity('')
+        return
+      }
+      calendar.close()
+      await setPeriod('custom', data)
+    } else if (form.id === 'zoneForm') {
       await save({
         action: 'zone',
         id: form.dataset.id || undefined,
@@ -2531,6 +2681,7 @@ document.addEventListener('submit', async (e) => {
   }
 })
 document.addEventListener('click', async (e) => {
+  if (loadingPeriod && e.target.closest('#content button')) return
   const relation = e.target.closest('button[data-relation]')
   if (relation) {
     await openRelation(relation)
@@ -2549,6 +2700,12 @@ document.addEventListener('click', async (e) => {
   btn.disabled = true
   try {
     switch (action) {
+      case 'editDates':
+        pickDates()
+        break
+      case 'closeDates':
+        calendar.close()
+        break
       case 'addZone':
       case 'editZone':
       case 'deleteZone': {
@@ -2864,14 +3021,10 @@ document.addEventListener('change', (e) => {
       .catch((e) => notify(e.message))
   }
   if (e.target.id === 'period') {
-    const previous = period
-    period = Number(e.target.value)
-    e.target.disabled = true
-    load().catch((error) => {
-      period = previous
-      if (state) render()
-      notify(error.message)
-    })
+    if (e.target.value === 'custom') {
+      e.target.value = String(period)
+      pickDates()
+    } else void setPeriod(Number(e.target.value))
   }
   if (e.target.id === 'filter') {
     filter = e.target.value
@@ -2910,7 +3063,9 @@ document.addEventListener('keydown', (e) => {
 })
 window.addEventListener('hashchange', () => {
   insight.close()
-  if (!location.hash || location.hash === '#dashboard') load().catch((e) => notify(e.message))
+  calendar.close()
+  if (state?.period || !location.hash || location.hash === '#dashboard')
+    load().catch((e) => notify(e.message))
   else render()
   scrollTo(0, 0)
 })
@@ -2919,7 +3074,13 @@ load().catch((e) => {
   if (e.message !== 'Bitte anmelden') notify(e.message)
 })
 setInterval(() => {
-  if (state && !document.hidden)
+  if (
+    state &&
+    !document.hidden &&
+    !calendar.open &&
+    !loadingPeriod &&
+    !(page === 'dashboard' && isHistory() && (Date.now() - refreshed < 60000 || insight.open))
+  )
     load(true).catch(() => {
       if (state) $('#node').textContent = 'Verbindung unterbrochen'
     })
