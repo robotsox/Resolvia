@@ -1637,6 +1637,71 @@ form#protocolForm.manage {
   display: block;
   line-height: 1.3;
 }
+.query-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 7px;
+  margin-top: 4px;
+}
+.query-meta small,
+.queries .query-meta small {
+  margin: 0;
+  color: var(--gray);
+  overflow-wrap: anywhere;
+}
+.query-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  background: var(--soft);
+  color: var(--ink);
+}
+.query-tag svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+.query-tag bdi {
+  min-width: 0;
+}
+.query-tag.secure {
+  color: #067647;
+  background: #12b76a1a;
+}
+.query-tag.bogus {
+  color: #b42318;
+  background: #f0443819;
+}
+.query-tag.indeterminate {
+  color: #97480c;
+  background: #fdb02226;
+}
+.query-tag.list,
+.query-tag.manual {
+  color: #6938c7;
+  background: #875bf71a;
+}
+.dark .query-tag.secure {
+  color: #6ce9a6;
+}
+.dark .query-tag.bogus {
+  color: #fda29b;
+}
+.dark .query-tag.indeterminate {
+  color: #fec84b;
+}
+.dark .query-tag.list,
+.dark .query-tag.manual {
+  color: #d6bbfb;
+}
 .query-client .public-name {
   margin-top: 3px;
 }

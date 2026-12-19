@@ -11,6 +11,7 @@ const paths = {
   log: 'M5 3h14v18H5z M9 8h6 M9 12h6 M9 16h4',
   zones: 'M3 4h7v6H3z M14 14h7v6h-7z M6 10v7h8 M14 7h7 M18 4l3 3-3 3',
   rewrites: 'M4 6h16M16 2l4 4-4 4M20 18H4M8 14l-4 4 4 4',
+  shield: 'M12 2l9 4v5c0 5-4 9-9 11-5-2-9-6-9-11V6z',
   filters: 'M12 2l9 4v5c0 5-4 9-9 11-5-2-9-6-9-11V6z M9 12l2 2 4-5',
   upstreams:
     'M5 3h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2V5q0-2 2-2z M5 14h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2v-3q0-2 2-2z M7 6.5h1 M7 17.5h1',
@@ -1394,26 +1395,34 @@ function table(rows) {
 }
 const queryTime = new Intl.DateTimeFormat('de-AT', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 const queryDate = new Intl.DateTimeFormat('de-AT', { day: '2-digit', month: '2-digit', year: 'numeric' })
-function blockLabel(event) {
-  const block = event.block
-  if (!block) return 'Blockiergrund nicht erfasst'
-  const parts = []
-  if (block.manual) parts.push('Manuelle Sperrregel')
-  if (block.lists.length) {
-    const label = block.lists.length === 1 ? 'Blockliste' : 'Blocklisten'
-    parts.push(label + ' · ' + block.lists.join(', '))
+function answerMarkup(event, addresses = []) {
+  const tags = []
+  const tag = (kind, symbol, text, description) =>
+    tags.push(
+      `<span class="query-tag ${kind}" title="${esc(description)}">${icon(symbol)}<bdi>${esc(text)}</bdi></span>`,
+    )
+  const validation = validationStates.find(([key]) => key === event.dnssec)
+  if (validation) {
+    const [key, label, help] = validation
+    tag(key, key === 'secure' ? 'filters' : 'shield', 'DNSSEC · ' + label, help)
   }
-  if (block.alias) parts.push('DNS-Alias · ' + block.alias)
-  return parts.join(' · ')
-}
-function answerLabel(event, addresses = []) {
-  const status = validationStates.find(([key]) => key === event.dnssec)
-  const info = answerDetail(event, addresses)
-  return [info, event.transport, status && 'DNSSEC ' + status[1]].filter(Boolean).join(' · ')
+  const block = event.block
+  if (block?.manual) tag('manual', 'edit', 'Manuelle Sperrregel', 'Eigene Regel')
+  for (const name of block?.lists ?? []) tag('list', 'ban', 'Blockliste · ' + name, 'Blockiert durch ' + name)
+  const details =
+    event.kind === 'blocked'
+      ? [
+          !block && 'Blockiergrund nicht erfasst',
+          block?.alias && 'DNS-Alias · ' + block.alias,
+          event.ede === 15 && 'EDE 15 (Blocked)',
+        ]
+      : [answerDetail(event, addresses)]
+  const info = [...details, event.transport].filter(Boolean).join(' · ')
+  if (info) tags.push('<small>' + esc(info) + '</small>')
+  return `<span class="query-meta">${tags.join('')}</span>`
 }
 function answerDetail(event, addresses) {
   if (event.ede === 6 || event.ede === 5) return 'SERVFAIL · EDE ' + event.ede
-  if (event.kind === 'blocked') return blockLabel(event) + (event.ede === 15 ? ' · EDE 15 (Blocked)' : '')
   if (event.ede === 22) return 'EDE 22 · Kein Upstream erreichbar'
   if (event.ede === 0) return 'EDE 0 · Auflösung fehlgeschlagen'
   if (event.rewrite)
@@ -1428,7 +1437,7 @@ function answerDetail(event, addresses) {
 function queryRow(e) {
   const status = e.status === 'NXDOMAIN' && e.kind === 'forward' ? 'NXDOMAIN' : kinds[e.kind]
   return `<tr>
-    <td class="query-domain">${relationLink('domain', e.domain, false, 'log')}<small>${esc(answerLabel(e))}</small></td>
+    <td class="query-domain">${relationLink('domain', e.domain, false, 'log')}${answerMarkup(e)}</td>
     <td class="query-client">${icon('clients')}${relationLink('client', e.client, e.publicName, 'log')}${e.publicName ? publicMarker : ''}</td>
     <td class="query-type">${esc(e.type)}<small>${esc(e.protocol)}</small></td>
     <td class="query-status">${badge(status, e.kind)}<small>${num(e.ms)} ms</small></td>
@@ -2822,7 +2831,7 @@ document.addEventListener('submit', async (e) => {
       $('#result').textContent = 'Abfrage läuft …'
       const { event, addresses, query } = await api('test', data)
       $('#result').innerHTML =
-        `<p>Intern · ${badge(kinds[event.kind], event.kind)} ${esc(event.status)} · ${num(event.ms)} ms</p><p>${esc(answerLabel(event, addresses))}</p>`
+        `<p>Intern · ${badge(kinds[event.kind], event.kind)} ${esc(event.status)} · ${num(event.ms)} ms</p><p>${answerMarkup(event, addresses)}</p>`
       if (data.client) {
         const target = document.createElement('p')
         $('#result').append(target)
