@@ -292,7 +292,7 @@ function combine(rows, template, detailed, archive = false) {
   }
   return result
 }
-export function statistics(cluster, dns, config, now = Date.now) {
+export function statistics(cluster, dns, config, now = Date.now, http3) {
   const peers = new Map()
   let remote = [],
     busy = false
@@ -389,6 +389,7 @@ export function statistics(cluster, dns, config, now = Date.now) {
     }
   }
   function forget(node) {
+    http3?.forget(node)
     broker.forget(node)
     peers.delete(node)
   }
@@ -441,6 +442,7 @@ export function statistics(cluster, dns, config, now = Date.now) {
     })
     const response = primary(view, detailed, input.period)
     if (relations) response.jobs = tasks(node)
+    if (http3 && input.http3) response.http3 = http3.receive(node, input.http3)
     return response
   }
   async function exchange(view, detailed, period = 96) {
@@ -448,13 +450,21 @@ export function statistics(cluster, dns, config, now = Date.now) {
     // Keep the 24-hour report readable by older masters. Short windows have
     // independent top-N rankings, never inferred from the last activity.
     const result = await exchangeStats(
-      { ...local(true, 96, true), relations: 1, archive: 1, probe: 1, period },
+      {
+        ...local(true, 96, true),
+        relations: 1,
+        archive: 1,
+        probe: 1,
+        period,
+        ...(http3 && { http3: http3.send() }),
+      },
       view,
       detailed,
     )
     if (view) check((result.period ?? 96) === period)
     check(cluster.stats === exchangeStats)
     remote = list(result.hosts, 101, name)
+    http3?.accept(result.http3, remote)
     if (result.jobs?.length) void broker.runJobs(exchangeStats, result.jobs).catch(() => {})
     if (!view) return
     return validateView(result, detailed)
@@ -518,8 +528,10 @@ export function statistics(cluster, dns, config, now = Date.now) {
     lookup: broker.lookup,
     tasks,
     probes,
+    http3,
     deliver: broker.deliver,
     reset() {
+      http3?.reset()
       broker.stop()
       peers.clear()
       remote = []

@@ -142,6 +142,7 @@ export async function quicRequest(url, target, body, options) {
     const stream = h3
       ? session.request({
           ':method': 'POST',
+          ...(options.checkId && { authorization: 'Bearer h3check.' + options.checkId }),
           ':authority': url.host,
           ':scheme': 'https',
           ':path': (url.pathname || '/') + url.search,
@@ -170,7 +171,11 @@ export async function quicRequest(url, target, body, options) {
         headers['content-type']?.split(';')[0].trim().toLowerCase() !== options.media
       )
         throw Error('HTTP/3 ' + (headers?.[':status'] ?? 'ohne Antwort'))
-      return { data, age: Number(headers.age) || 0 }
+      return {
+        data,
+        age: Number(headers.age) || 0,
+        ...(options.checkId && { verification: headers['x-resolvia-http3'] }),
+      }
     }
     if (data.readUInt16BE() !== data.length - 2) throw Error('Ungültige DoQ-Antwort')
     return { data: data.subarray(2), age: 0 }

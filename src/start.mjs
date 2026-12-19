@@ -6,6 +6,7 @@ import { protocolManager } from './protocols.mjs'
 import { membership, manageCluster } from './cluster-admin.mjs'
 import { highAvailability, restoredSettings } from './ha.mjs'
 import { failoverAdmin } from './failover-admin.mjs'
+import { http3Checks } from './http3-check.mjs'
 import { statistics } from './statistics.mjs'
 import { passkeys } from './passkeys.mjs'
 import { web } from './web.mjs'
@@ -98,7 +99,8 @@ export async function createApplication(env, updates, restart) {
       version: updates.state().version,
       reset: () => stats?.reset(),
     })
-    stats = statistics(cluster, dns, config)
+    const checks = http3Checks(cluster, protocols)
+    stats = statistics(cluster, dns, config, Date.now, checks)
     const poll = () => !cluster.ha && cluster.sync?.().catch((e) => console.warn(e.message))
     if (cluster.sync && !config.ready) await cluster.sync()
 
@@ -140,6 +142,7 @@ export async function createApplication(env, updates, restart) {
     periodic(cluster.tick, 1500, true)
     periodic(poll, 30000, true)
     periodic(stats.publish, 20000, true)
+    periodic(checks.tick, 10000)
     const refresh = () => {
       if (cluster.ha) {
         if (

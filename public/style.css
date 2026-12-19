@@ -1549,6 +1549,64 @@ form#protocolForm.manage {
   border-radius: 12px;
   padding: 14px;
 }
+#localH3Tag .badge {
+  display: inline-block;
+  text-align: center;
+}
+.h3-result {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  padding: 15px 0;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+#externalStatus .card > p:first-of-type {
+  margin-bottom: 14px;
+}
+.h3-result > div:first-child {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+}
+.h3-result > div:first-child small {
+  grid-column: 2;
+}
+.h3-result svg {
+  width: 17px;
+  height: 17px;
+  color: var(--accent);
+  margin-right: 8px;
+  vertical-align: middle;
+}
+.h3-result small {
+  display: block;
+  margin-top: 3px;
+  color: var(--gray);
+}
+.h3-result div:last-child {
+  text-align: right;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.h3-result .badge {
+  display: inline-block;
+}
+@media (max-width: 680px) {
+  .h3-result {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+  .h3-result > span {
+    grid-row: 2;
+    grid-column: 1/-1;
+  }
+  .h3-result div:last-child {
+    max-width: 140px;
+  }
+}
 .mode small {
   display: block;
   margin-top: 4px;

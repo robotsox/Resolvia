@@ -1115,32 +1115,74 @@ function performanceCharts(series, state) {
   ${card('Upstream-Antwortzeiten', upstreamBars(state), '<div class="chart-tools">' + inspectButton('timings') + (scope ? '' : '<a class="button" href="#upstreams">Server prüfen</a>') + '</div>')}${health}`
 }
 
+const h3Labels = {
+  proxy: ['HTTP/3 aktiv · Proxy', 'forward'],
+  native: ['HTTP/3 aktiv · Nativ', 'forward'],
+  off: ['DoH ausgeschaltet', ''],
+  missing: ['Kein aktueller Bericht', ''],
+  module: ['QUIC-Modul fehlt', 'warning'],
+  address: ['Öffentliche Adresse prüfen', 'warning'],
+  access: ['Zugriff verweigert', 'errors'],
+  dns: ['DNS-Test fehlgeschlagen', 'errors'],
+  identity: ['Knoten nicht bestätigt', 'warning'],
+  timeout: ['Zeitüberschreitung', 'errors'],
+  network: ['HTTP/3 nicht bestätigt', 'warning'],
+  pending: ['Prüfung ausstehend', ''],
+}
+function localH3Tag() {
+  const local = state.http3Checks?.find((r) => r.node === state.cluster.name)
+  const [label, color] = h3Labels[local?.status] ?? h3Labels.pending
+  return badge(label, color)
+}
+function externalStatus() {
+  const rows = state.http3Checks ?? []
+  const passed = rows.filter((r) => ['native', 'proxy'].includes(r.status)).length
+  return card(
+    'DoH über HTTP/3 · Erreichbarkeit',
+    '<p>Die Knoten testen ihre öffentlichen Adressen über QUIC. Bei einem Proxy regelt „DoH · HTTPS“ den Zugriff in Resolvia.</p>' +
+      rows
+        .map((r) => {
+          const [label, color] = h3Labels[r.status] ?? h3Labels.missing
+          const checked = r.checked ? date(r.checked) : 'Noch keine Messung'
+          const by = r.by ? (r.by === r.node ? 'Selbsttest' : 'Geprüft von ' + r.by) : ''
+          return `<div class="h3-result"><div>${icon('cluster')}<b>${esc(r.node)}</b><small>${esc(r.origin ? new URL(r.origin).host : 'Keine öffentliche HTTPS-Adresse')}</small></div>
+        <span>${badge(label, color)}</span>
+        <div><time>${esc(checked)}</time><small>${esc(by)}</small></div></div>`
+        })
+        .join('') +
+      '<p>Automatische Prüfung etwa alle 5 Minuten. Bei Fehlern wird früher erneut geprüft.</p>',
+    badge(passed + ' von ' + rows.length + ' aktiv', passed && passed === rows.length ? 'forward' : ''),
+  )
+}
 function protocolSettings() {
   const { available, modes, networks, inherited } = state.protocols
   const { dns, dot, doq, dohOrigin } = state.services
   const info = {
     DoH: ['DoH · HTTPS', 'HTTP/1.1 und HTTP/2 · auch hinter Pangolin'],
-    DoH3: ['DoH · HTTP/3', 'Natives HTTP/3 · HTTP3=1'],
+    DoH3: ['DoH · HTTP/3 nativ', 'Nur für direkte QUIC-Verbindungen'],
     UDP: ['DNS · UDP', dns ? 'Port ' + dns : 'DNS_PORT fehlt'],
     TCP: ['DNS · TCP', dns ? 'Port ' + dns : 'DNS_PORT fehlt'],
     DoT: ['DoT · TLS', dot ? 'TCP · Port ' + dot : 'DOT_PORT und TLS erforderlich'],
     DoQ: ['DoQ · QUIC', doq ? 'UDP · Port ' + doq : 'DOQ_PORT und TLS erforderlich'],
   }
   const rows = Object.entries(info)
-    .map(
-      ([id, [title, detail]]) =>
-        `<label class="mode"><span><b>${title}</b><small>${esc(detail)}${inherited && !available[id] && inherited[id] !== 'off' ? ' · Auf diesem Host nicht verfügbar' : ''}</small></span><select name="${id}" aria-label="${title}" ${(available[id] || state.cluster.quorum?.writable) && !inherited ? '' : 'disabled'}>${Object.entries(
-          {
-            off: 'Aus',
-            private: id.startsWith('DoH') ? 'Mit Schlüssel' : 'Clientnetze',
-            public: 'Öffentlich',
-          },
-        )
-          .map(
-            ([value, label]) =>
-              `<option value="${value}" ${modes[id] === value ? 'selected' : ''}>${label}</option>`,
+    .map(([id, [title, detail]]) =>
+      id === 'DoH3' && !available.DoH3 && !state.cluster.quorum?.writable
+        ? '<div class="mode"><span><b>DoH · HTTP/3</b><small>Öffentlicher Endpunkt</small></span><span id="localH3Tag">' +
+          localH3Tag() +
+          '</span></div>'
+        : `<label class="mode"><span><b>${title}</b><small>${esc(detail)}${inherited && !available[id] && inherited[id] !== 'off' ? ' · Auf diesem Host nicht verfügbar' : ''}</small></span><select name="${id}" aria-label="${title}" ${(available[id] || state.cluster.quorum?.writable) && !inherited ? '' : 'disabled'}>${Object.entries(
+            {
+              off: 'Aus',
+              private: id.startsWith('DoH') ? 'Mit Schlüssel' : 'Clientnetze',
+              public: 'Öffentlich',
+            },
           )
-          .join('')}</select></label>`,
+            .map(
+              ([value, label]) =>
+                `<option value="${value}" ${modes[id] === value ? 'selected' : ''}>${label}</option>`,
+            )
+            .join('')}</select></label>`,
     )
     .join('')
   const url = esc(dohOrigin ?? location.origin) + '/dns-query'
@@ -2038,7 +2080,9 @@ function clients() {
     <form class="manage" id="clientLabels"><label>Eine IP-Adresse und ein Name pro Zeile<textarea name="labels" placeholder="10.42.42.20 NAS im Büro" spellcheck="false">${esc(names)}</textarea></label>
     ${readonly() ? '' : '<button type="submit" class="primary">Anzeigenamen speichern</button>'}<p class="danger" role="alert"></p></form>`,
   )
-  return protocolSettings() + labels + deviceKeys()
+  return (
+    protocolSettings() + '<div id="externalStatus">' + externalStatus() + '</div>' + labels + deviceKeys()
+  )
 }
 function deviceKeys() {
   if (readonly() && state.cluster.managed)
@@ -2663,7 +2707,10 @@ async function load(auto = false) {
     })
     if (pendingSync) checkServers()
   } else if (auto && page === 'cache' && $('#cacheResults')) await showCache()
-  else if (auto && page === 'log' && $('#records')) {
+  else if (auto && page === 'clients' && $('#externalStatus')) {
+    $('#externalStatus').innerHTML = externalStatus()
+    if ($('#localH3Tag')) $('#localH3Tag').innerHTML = localH3Tag()
+  } else if (auto && page === 'log' && $('#records')) {
     if (logCursors.length === 1 || !state.config.logging) void records(!state.config.logging)
   } else if (auto && page === 'failover' && $('#failoverStatus'))
     $('#failoverStatus').innerHTML = electionStatus() + (readonly() ? '' : failoverStatus())

@@ -202,6 +202,18 @@ Gleichzeitige, cachefähige Fragen mit identischen DNS-Daten bis auf die Transak
 
 ## Betrieb und Protokolle
 
+### Öffentliche HTTP/3-Erreichbarkeit
+
+Ab 0.5.9 zeigt **Geräte verbinden → DoH über HTTP/3 · Erreichbarkeit** den letzten Test pro Knoten. Jeder Knoten braucht eine eigene über HTTPS erreichbare `PUBLIC_ORIGIN`. Die gemeinsame `DOH_ORIGIN` bleibt die Adresse für Geräte. Aktualisiere alle Knoten. Die Messung läuft im Hintergrund, üblicherweise alle fünf Minuten. Bei Fehlern folgen frühere Wiederholungen. Ein frischer Clusterbericht kann bis zum nächsten Statistikabgleich dauern.
+
+- **HTTP/3 aktiv · Proxy** bedeutet, dass der externe Anschluss QUIC annimmt und die Anfrage intern über HTTP/1.1 oder HTTP/2 weitergibt. Hinter Pangolin oder konsoleH genügt hierfür die passende Freigabe von **DoH · HTTPS**. Der Proxy muss `Authorization` und den Antwortheader `X-Resolvia-HTTP3` durchreichen.
+- **HTTP/3 aktiv · Nativ** bedeutet, dass die Anfrage direkt über den HTTP/3-Listener von Resolvia verarbeitet wurde.
+- **Selbsttest** kennzeichnet die Prüfung der eigenen öffentlichen Adresse, wenn kein anderer geeigneter Prüfer zur Verfügung steht. Sonst prüft ein anderer Knoten. Ausgehendes UDP zum HTTPS-Port und das optionale HTTP/3-Modul sind auf dem prüfenden Host erforderlich. Ein fehlgeschlagener Test kann auch vom Netz dieses Hosts abhängen. Er löst kein DNS-Failover aus.
+
+Der Test löst `example.org` (A) über `/dns-query` mit Zertifikatsprüfung und ohne HTTP/2-Fallback auf. Bei einer Sperrregel für diese Domain erscheint ein fehlgeschlagener DNS-Test. Eine kurzlebige Einmalberechtigung ist auf dieses Paket beschränkt. Der erwartete Antwortwert wird über den authentifizierten Clusterkanal abgeglichen. Der Test erzeugt keinen Eintrag im Abfrageprotokoll. Private Zieladressen sind ausgeschlossen.
+
+### Zugriffsmodi
+
 Unter **Geräte verbinden → Protokolle und Zugriff** am Einzel- oder Hauptserver je Protokoll zwischen **Aus**, eingeschränktem Zugriff und **Öffentlich** wählen. Änderungen werden in `DATA_DIR/protocols.json` gespeichert. Replikate speichern die Vorgaben des Hauptservers separat in `replica.json`. Die Tabelle zeigt die Voreinstellungen. Fehlende Listener zuerst über Umgebung und Docker-Ports bereitstellen. Die Schalter für DoH und natives HTTP/3 steuern DNS-Anfragen. Das Adminportal bleibt erreichbar. Bei einem Proxy gilt das im Backend ankommende Protokoll.
 
 **Öffentliches DoH** erlaubt GET und POST ohne Token an `https://dns.tl-systems.eu/dns-query`. Für eine gemeinsame Adresse die Einstellung auf jedem beteiligten Knoten aktivieren. Individuelle Geräteschlüssel bleiben verwendbar. Ab 0.4.2 akzeptiert der öffentliche Modus auch beliebige Unterpfade wie `/dns-query/test` und `/dns-query/test/handy`. Unbekannte oder widerrufene Pfadschlüssel zählen als öffentliche Anfragen. Ein ungültiger Authorization-Header wird weiterhin abgewiesen. Im privaten Modus bleibt ein gültiger Schlüssel erforderlich. Das Abschalten von DoH kann die signierte Hetzner-Prüfung fehlschlagen lassen.

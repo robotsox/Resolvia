@@ -63,7 +63,7 @@ export function endpoint(value, list = false, allowPrivate = false) {
 }
 
 // Pin the validated address to the connection. Never follow redirects.
-async function destination(url, allowPrivate) {
+export async function destination(url, allowPrivate) {
   const host = hostOf(url)
   const family = isIP(host)
   if (family) {

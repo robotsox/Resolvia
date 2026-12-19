@@ -100,6 +100,7 @@ export function web({
   const secure = origin.startsWith('https://')
   const cookie = (secure ? '__Host-' : '') + 'resolvia'
   const sessions = new Map()
+  const canHttp3 = limiter(20, 60000)
   const canProbe = limiter(40, 60000),
     canBenchmark = limiter(10, 60000),
     canChallenge = limiter(50, 60000),
@@ -235,6 +236,19 @@ export function web({
         const basePath = path === '/dns-query'
         const key = basePath ? req.headers.authorization?.match(/^Bearer (.+)$/i)?.[1] : path.slice(11)
         const signedProbe = key?.startsWith('probe.') && (basePath || mode !== 'public')
+        const checkId = basePath && key?.startsWith('h3check.') ? key.slice(8) : undefined
+        if (checkId !== undefined) {
+          if (!canHttp3() || req.method !== 'POST' || req.headers['content-type'] !== media)
+            return error(403, 'Kein Zugriff')
+          const packet = await read(req, 512)
+          const marker = stats?.http3?.redeem(checkId, packet, protocol)
+          if (!marker || membership !== cluster.identity) return error(403, 'Kein Zugriff')
+          const { data } = await dns.answer(packet, protocol, 'HTTP/3-Test', false, undefined, true)
+          if (membership !== cluster.identity || protocols.mode(protocol) === 'off')
+            return error(403, 'Kein Zugriff')
+          res.setHeader('X-Resolvia-HTTP3', marker)
+          return send(200, data, media)
+        }
         const clientIP = sourceIP(req)
         let client
         let publicName = false
@@ -435,6 +449,7 @@ export function web({
             dashboard,
             ...(historical && { period }),
             hosts: stats?.hosts(),
+            http3Checks: stats?.http3?.rows(),
             cluster: cluster.state(),
             passkeys: passkeys?.state(),
             protocols: cluster.leader
