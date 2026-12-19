@@ -49,6 +49,7 @@ const failures = [
   'identity',
   'network',
   'permission',
+  'storage',
   'http',
   'session',
   'stream',
@@ -121,6 +122,7 @@ export async function checkHttp3({ origin, id, address }, resolve = destination,
           ? 'QUIC ' + e.quicCode
           : code,
     )
+    if (['EROFS', 'ENOSPC', 'EDQUOT'].includes(code)) return { status: 'storage', code }
     if (['EPERM', 'EACCES'].includes(code) || /permission denied|operation not permitted/i.test(e.message))
       return { status: 'permission', ...detail }
     if (/reset/i.test(e.message) || e.code === 'ECONNRESET') return { status: 'reset' }

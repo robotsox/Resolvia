@@ -1126,6 +1126,7 @@ const h3Labels = {
   stream: ['Keine vollständige HTTP/3-Antwort', 'warning'],
   http: ['HTTP/3-Antwort prüfen', 'warning'],
   permission: ['Zugriff beim Prüfer verweigert', 'warning'],
+  storage: ['Speicher beim Prüfer nicht beschreibbar', 'warning'],
   address: ['Öffentliche Adresse prüfen', 'warning'],
   access: ['Zugriff verweigert', 'errors'],
   dns: ['DNS-Test fehlgeschlagen', 'errors'],

@@ -1,6 +1,33 @@
+import { accessSync, constants, lstatSync, mkdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { resolve } from 'node:path'
 import { frame } from './wire.mjs'
 
+// The native QUIC binding stages PEM files in the OS temporary directory.
+// Older read-only Compose deployments only mount DATA_DIR writable.
+let tempReady = false
+function prepareTemp() {
+  if (tempReady) return
+  try {
+    accessSync(tmpdir(), constants.W_OK | constants.X_OK)
+  } catch (error) {
+    if (!process.env.DATA_DIR) throw error
+    const dir = resolve(process.env.DATA_DIR, '.quic-tmp')
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const info = lstatSync(dir)
+    if (
+      !info.isDirectory() ||
+      (process.getuid && (info.uid !== process.getuid() || (info.mode & 0o077) !== 0))
+    )
+      throw error
+    accessSync(dir, constants.W_OK | constants.X_OK)
+    process.env.TMPDIR = dir
+  }
+  tempReady = true
+}
+
 export async function http3(credentials, app) {
+  prepareTemp()
   const { createNodeServerFactory } = await import('@currentspace/http3/node')
   return createNodeServerFactory({
     ...credentials,
@@ -11,6 +38,7 @@ export async function http3(credentials, app) {
 }
 
 export async function doq(credentials, port, host, allow, answer) {
+  prepareTemp()
   const { createQuicServer } = await import('@currentspace/http3')
   const server = createQuicServer({
     ...credentials,
@@ -115,6 +143,7 @@ export function quicPool() {
 }
 let roots
 export async function quicRequest(url, target, body, options) {
+  prepareTemp()
   const { connectAsync, connectQuicAsync } = await import('@currentspace/http3')
   const { rootCertificates } = await import('node:tls')
   const h3 = url.protocol === 'h3:'

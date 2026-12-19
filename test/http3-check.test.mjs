@@ -537,3 +537,49 @@ test('Diagnose meldet HTTP-Status und lokale Prüffehler ohne beliebige Fehlerde
   })
   assert.deepEqual(await run('server details', 'private.value'), { status: 'network' })
 })
+
+test('QUIC mit unbrauchbarem System-Tempverzeichnis nutzt ein privates Verzeichnis im Datenvolume', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'resolvia-quic-'))
+  try {
+    const input = execFileSync(
+      'openssl',
+      [
+        'req',
+        '-x509',
+        '-newkey',
+        'rsa:2048',
+        '-nodes',
+        '-days',
+        '1',
+        '-subj',
+        '/CN=localhost',
+        '-addext',
+        'subjectAltName=DNS:localhost',
+        '-keyout',
+        '-',
+        '-out',
+        '-',
+      ],
+      { stdio: ['ignore', 'pipe', 'ignore'] },
+    )
+    const fixture = readFileSync(new URL('../scripts/quic-fixture.mjs', import.meta.url), 'utf8')
+    execFileSync(process.execPath, ['--input-type=module', '-e', fixture], {
+      env: { ...process.env, TMPDIR: join(dir, 'missing'), DATA_DIR: dir },
+      input,
+      timeout: 15000,
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+test('Schreibgeschütztes Dateisystem ist ein lokaler Speicherfehler beim Prüfer', async () => {
+  const result = await checkHttp3(
+    { origin: 'https://group.example', address: '1.1.1.1', id: 'a'.repeat(32) },
+    undefined,
+    undefined,
+    async () => {
+      throw Object.assign(Error('read-only filesystem'), { code: 'EROFS' })
+    },
+  )
+  assert.deepEqual(result, { status: 'storage', code: 'EROFS' })
+})

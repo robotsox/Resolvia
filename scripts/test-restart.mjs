@@ -1,5 +1,6 @@
 // Run only against the isolated CI Compose service with a fresh volume.
-import { spawn } from 'node:child_process'
+import { spawn, execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { once } from 'node:events'
 import assert from 'node:assert/strict'
 import { makeQuery } from '../src/wire.mjs'
@@ -20,6 +21,52 @@ headers.cookie = (await call('login', { password })).headers.get('set-cookie').s
 const state = async () => (await call('state')).json()
 const before = process.argv[2] === 'before'
 if (before) {
+  // Match existing installations: the root including /tmp is read-only,
+  // only the data mount is writable. Never attach the running service's volume.
+  const image = execFileSync('docker', ['compose', 'images', '-q', 'resolvia'], { encoding: 'utf8' }).trim()
+  const input = execFileSync(
+    'openssl',
+    [
+      'req',
+      '-x509',
+      '-newkey',
+      'rsa:2048',
+      '-nodes',
+      '-days',
+      '1',
+      '-subj',
+      '/CN=localhost',
+      '-addext',
+      'subjectAltName=DNS:localhost',
+      '-keyout',
+      '-',
+      '-out',
+      '-',
+    ],
+    { stdio: ['ignore', 'pipe', 'ignore'] },
+  )
+  const fixture = readFileSync(new URL('./quic-fixture.mjs', import.meta.url), 'utf8')
+  execFileSync(
+    'docker',
+    [
+      'run',
+      '--rm',
+      '-i',
+      '--read-only',
+      '--network',
+      'none',
+      '--cap-drop',
+      'ALL',
+      '--tmpfs',
+      '/app/data:rw,noexec,nosuid,nodev,size=16m,mode=0700,uid=1000,gid=1000',
+      image,
+      'node',
+      '--input-type=module',
+      '-e',
+      fixture,
+    ],
+    { input, timeout: 30000, stdio: ['pipe', 'inherit', 'inherit'] },
+  )
   assert.equal((await state()).daily.length, 0)
   await call('settings', { action: 'rules', deny: 'block.test', allow: '' })
   await call('settings', {

@@ -216,6 +216,8 @@ Seit 0.5.11 zeigt **Einzelprüfung** zusätzlich für jede öffentliche IPv4- un
 
 Seit 0.5.12 verteilt der Hauptserver die Prüfaufträge nur an verfügbare Prüfer mit QUIC-Modul. Knoten ohne Modul können weiterhin über ihren HTTPS-Proxy antworten. Der Hinweis am Knotennamen bezieht sich auf ausgehende Prüfungen. Ist kein Prüfer verfügbar, bleibt die Erreichbarkeit ungeklärt. Bei Verbindungsfehlern zeigt die Oberfläche nach Möglichkeit den Fehlercode des Prüfers oder den HTTP-Status an.
 
+Ab 0.5.13 nutzen HTTP/3 und DoQ für temporäre Zertifikatsdateien das beschreibbare System-Tempverzeichnis oder bei schreibgeschütztem Dateisystem `DATA_DIR/.quic-tmp` mit privaten Zugriffsrechten. Die Docker-Vorlagen stellen für `/tmp` ein eigenes tmpfs bereit. Bestehende Installationen mit schreibbarem Datenvolume benötigen nur das neue Image. Der Fehlercode `EROFS` bezeichnet einen lokalen Schreibfehler am Prüfer.
+
 Der Test löst `example.org` (A) über `/dns-query` mit Zertifikatsprüfung und ohne HTTP/2-Fallback auf. Bei einer Sperrregel für diese Domain erscheint ein fehlgeschlagener DNS-Test. Eine kurzlebige Einmalberechtigung ist auf dieses Paket beschränkt. Der erwartete Antwortwert wird über den authentifizierten Clusterkanal abgeglichen. Der Test erzeugt keinen Eintrag im Abfrageprotokoll. Private Zieladressen sind ausgeschlossen.
 
 ### Zugriffsmodi
