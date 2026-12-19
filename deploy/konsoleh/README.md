@@ -1,4 +1,4 @@
-# Resolvia 0.5.13 auf einem Hetzner Managed Server
+# Resolvia 0.5.14 auf einem Hetzner Managed Server
 
 Dieses Paket startet das Adminportal und DNS-over-HTTPS (DoH) als Node.js-Webanwendung. HTTPS übernimmt Hetzner. Für dieses Beispiel bleibt der vServer unter `dns-01.tl-systems.eu` der Hauptserver. Der Managed Server bekommt die separate Adresse `dns-02.tl-systems.eu`. Für einen Einzelserver dieselben Schritte ohne Clusterbeitritt durchführen. Die Beispielnamen an die eigene Installation anpassen.
 

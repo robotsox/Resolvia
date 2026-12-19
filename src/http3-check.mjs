@@ -47,6 +47,8 @@ const failures = [
   'access',
   'dns',
   'identity',
+  'missingProof',
+  'wrongProof',
   'network',
   'permission',
   'storage',
@@ -58,7 +60,9 @@ const failures = [
 // Only relay bounded error codes. Raw messages may contain URLs or headers.
 function diagnostic(code) {
   return typeof code === 'string' &&
-    /^(?:ERR_HTTP3_[A-Z_]{1,48}|E[A-Z]{2,20}|(?:QUIC|H3) \d{1,16}|HTTP [1-5]\d\d)$/.test(code)
+    /^(?:ERR_HTTP3_[A-Z_]{1,48}|E[A-Z]{2,20}|(?:QUIC|H3) \d{1,16}|HTTP [1-5]\d\d|SERVFAIL|NXDOMAIN|REFUSED|NODATA|FORMERR|NOTIMP|RCODE \d{1,4}|INVALID)$/.test(
+      code,
+    )
     ? { code }
     : {}
 }
@@ -95,10 +99,22 @@ export async function checkHttp3({ origin, id, address }, resolve = destination,
       ca,
       checkId: id,
     })
-    const [status, proof] = (verification || '').split('.')
-    if (!success(status) || !valid(proof)) return { status: 'identity' }
-    const reply = inspectReply(data, question)
-    return reply.code === 0 && reply.addresses.length ? { status, proof } : { status: 'dns' }
+    const [status, proof, extra] = (verification || '').split('.')
+    const verifiedFormat = success(status) && valid(proof) && extra === undefined
+    let reply
+    try {
+      reply = inspectReply(data, question)
+    } catch {
+      return { status: 'dns', code: 'INVALID', ...(verifiedFormat && { proof }) }
+    }
+    if (reply.code !== 0 || !reply.addresses.length) {
+      const code =
+        ['NODATA', 'FORMERR', 'SERVFAIL', 'NXDOMAIN', 'NOTIMP', 'REFUSED'][reply.code] ??
+        'RCODE ' + reply.code
+      return { status: 'dns', code, ...(verifiedFormat && { proof }) }
+    }
+    if (!verifiedFormat) return { status: verification ? 'wrongProof' : 'missingProof' }
+    return { status, proof }
   } catch (e) {
     if (
       [
@@ -299,10 +315,17 @@ export function http3Checks(
     if (!result || !valid(result.id)) return
     const t = targets.get(result.node) ?? pins.get(result.node)
     if (!t?.job || t.job.by !== worker || t.job.request !== result.id || t.job.until < now()) return
-    if (result.status === 'module') {
+    // Local failures say nothing about the destination. Release the job
+    // immediately and keep the affected worker available as a target.
+    const storage = ['EROFS', 'ENOSPC', 'EDQUOT'].includes(result.code)
+    if (result.status === 'module' || storage || result.status === 'storage') {
       const tester = targets.get(worker)
-      if (tester) tester.disabledUntil = now() + interval
+      if (tester) {
+        tester.disabledUntil = now() + interval
+        tester.storage = storage ? result.code : result.status === 'storage' ? 'storage' : undefined
+      }
       t.job = null
+      t.result = null
       return
     }
     const responder = t.job.proofs.get(result.proof)
@@ -311,13 +334,16 @@ export function http3Checks(
         ? result.status
         : failures.includes(result.status)
           ? result.status
-          : 'identity'
+          : success(result.status)
+            ? 'wrongProof'
+            : 'identity'
     t.result = {
       by: worker,
       status,
       checked: now(),
       ...(!success(status) && diagnostic(result.code)),
-      ...((t.node === shared || t.address) && success(status) && { responder }),
+      ...((t.node === shared || t.address) &&
+        (success(status) || (status === 'dns' && responder && targets.has(responder))) && { responder }),
     }
     t.job = null
   }
@@ -426,7 +452,10 @@ export function http3Checks(
       const t = targets.get(node)
       const base = { node, origin: external(origin) ? origin : undefined }
       if (c.role === 'replica' || (t && now() - t.seen > fresh)) return { ...base, status: 'missing' }
-      if (t && node !== shared && !eligible(t)) base.noModule = true
+      if (t && node !== shared && !eligible(t)) {
+        if (t.storage && t.disabledUntil > now()) base.storage = t.storage
+        else base.noModule = true
+      }
       if (node === shared && discovery?.origin === origin) {
         if (!discovery.loading || pins.size)
           base.addresses = [...pins.values()].map((pin) => ({
@@ -470,7 +499,10 @@ export function http3Checks(
       }
       if (now() < manualAfter) return { started: false, rows: rows() }
       manualAfter = now() + 15000
-      for (const t of [...targets.values(), ...pins.values()]) t.result = null
+      for (const t of [...targets.values(), ...pins.values()]) {
+        t.result = null
+        if (t.storage) t.disabledUntil = 0
+      }
       if (discovery) discovery.until = 0
       nextJob = 0
       void this.tick().catch(() => {})
@@ -494,7 +526,8 @@ export function http3Checks(
     accept(data, hosts) {
       if (!Array.isArray(data?.rows) || data.rows.length > 102) return
       const allowed = new Set([...hosts, shared])
-      const clean = ({ status, by, checked, responder, code, noModule }) => ({
+      const clean = ({ status, by, checked, responder, code, noModule, storage }) => ({
+        ...(['EROFS', 'ENOSPC', 'EDQUOT', 'storage'].includes(storage) && { storage }),
         ...diagnostic(code),
         ...(noModule === true && { noModule: true }),
         status:

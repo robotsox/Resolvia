@@ -114,7 +114,7 @@ test('Einzelknoten pr체ft nach f체nf Minuten neu, falscher Knoten bleibt ungepr�
   assert.equal(calls, 1)
   time += 1000
   await checks.tick()
-  assert.equal(checks.rows()[0].status, 'identity')
+  assert.equal(checks.rows()[0].status, 'wrongProof')
   time += 61000
   mode = 'off'
   await checks.tick()
@@ -179,7 +179,8 @@ test(
     backend.listen(0, '127.0.0.1')
     await once(backend, 'listening')
     t.after(() => backend.close())
-    let proxy = false
+    let proxy = false,
+      stripAuth = false
     const server = await http3({ key: readFileSync(key), cert: ca }, (req, res) => {
       if (!proxy) return app(req, res)
       const upstream = request(
@@ -188,7 +189,12 @@ test(
           port: backend.address().port,
           path: req.url,
           method: req.method,
-          headers: { authorization: req.headers.authorization, 'content-type': req.headers['content-type'] },
+          headers: {
+            ...(stripAuth
+              ? { 'x-resolvia-check': req.headers['x-resolvia-check'] }
+              : { authorization: req.headers.authorization }),
+            'content-type': req.headers['content-type'],
+          },
         },
         (r) => {
           if (r.headers['x-resolvia-http3']) res.setHeader('x-resolvia-http3', r.headers['x-resolvia-http3'])
@@ -211,6 +217,7 @@ test(
       assert.equal(result.proof, proof)
       assert.equal((await checkHttp3({ origin, id }, resolve, ca)).status, 'access')
     }
+    stripAuth = true
     const permit = checks.send().permit
     const id = 'c.' + ['z'.repeat(32), permit.domain.id, 'y'.repeat(32)].join('.')
     const result = await checkHttp3({ origin, id }, resolve, ca)
@@ -582,4 +589,62 @@ test('Schreibgesch체tztes Dateisystem ist ein lokaler Speicherfehler beim Pr체fe
     },
   )
   assert.deepEqual(result, { status: 'storage', code: 'EROFS' })
+})
+
+test('Ein lokales EROFS eines 채lteren Replikats wird vom n채chsten Pr체fer 체bernommen', async () => {
+  let t = 1000000,
+    attempts = 0
+  const p = { name: 'beta', origin: 'https://beta.example' }
+  const primary = http3Checks(
+    { state: () => ({ ...local.state(), role: 'primary', peers: [p] }) },
+    access,
+    async (job) => {
+      const [status, proof] = (job.node === 'beta' ? replica : primary)
+        .redeem(job.id, packet, 'DoH')
+        .split('.')
+      return { status, proof }
+    },
+    () => t,
+  )
+  const replica = http3Checks(
+    { state: () => ({ ...p, role: 'replica' }) },
+    access,
+    async () => {
+      attempts++
+      return { status: 'network', code: 'EROFS' }
+    },
+    () => t,
+  )
+  for (let i = 0; i < 5; i++) {
+    replica.accept(primary.receive('beta', replica.send()), ['one', 'beta'])
+    await primary.tick()
+    t += 20000
+  }
+  assert.equal(attempts, 1)
+  for (const s of [primary, replica]) {
+    const rows = s.rows()
+    assert(rows.every((r) => r.status === 'proxy' && r.by === 'one'))
+    assert.equal(rows[1].storage, 'EROFS')
+    assert(!rows[1].noModule)
+  }
+  await primary.trigger()
+  assert(!primary.rows()[1].storage)
+})
+test('G체ltige HTTP/3-Antworten ohne Nachweis und echte DNS-Fehler bleiben getrennt', async () => {
+  const job = { origin: 'https://group.example', address: '1.1.1.1', id: 'a'.repeat(32) }
+  const run = (data, verification) =>
+    checkHttp3(job, undefined, undefined, async () => ({ data, verification }))
+  const header = localReply(packet, parseQuery(packet), 0)
+  assert.deepEqual(await run(header), { status: 'dns', code: 'NODATA' })
+  const proof = 'p'.repeat(32)
+  assert.deepEqual(await run(localReply(packet, parseQuery(packet), 2), 'proxy.' + proof), {
+    status: 'dns',
+    code: 'SERVFAIL',
+    proof,
+  })
+  header.writeUInt16BE(1, 6)
+  const data = Buffer.concat([header, Buffer.from('c00c000100010000003c0004c0000201', 'hex')])
+  assert.deepEqual(await run(data), { status: 'missingProof' })
+  assert.deepEqual(await run(data, 'proxy.' + proof + '.bad'), { status: 'wrongProof' })
+  assert.deepEqual(await run(data, 'proxy.' + proof), { status: 'proxy', proof })
 })

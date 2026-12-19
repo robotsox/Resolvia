@@ -175,7 +175,10 @@ export async function quicRequest(url, target, body, options) {
           ':scheme': 'https',
           ':path': (url.pathname || '/') + url.search,
           // HTTP/3 requires all pseudo-headers before regular fields.
-          ...(options.checkId && { authorization: 'Bearer h3check.' + options.checkId }),
+          ...(options.checkId && {
+            authorization: 'Bearer h3check.' + options.checkId,
+            'x-resolvia-check': options.checkId,
+          }),
           'content-type': options.media,
           'content-length': String(body.length),
           accept: options.media,

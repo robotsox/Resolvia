@@ -242,7 +242,13 @@ export function web({
         const basePath = path === '/dns-query'
         const key = basePath ? req.headers.authorization?.match(/^Bearer (.+)$/i)?.[1] : path.slice(11)
         const signedProbe = key?.startsWith('probe.') && (basePath || mode !== 'public')
-        const checkId = basePath && key?.startsWith('h3check.') ? key.slice(8) : undefined
+        // Some HTTPS frontends consume Authorization. Both transports
+        // require the same single-use grant for the exact probe packet.
+        const header = basePath ? req.headers['x-resolvia-check'] : undefined
+        const bearer = basePath && key?.startsWith('h3check.') ? key.slice(8) : undefined
+        if (header !== undefined && req.headers.authorization !== undefined && header !== bearer)
+          return error(403, 'Kein Zugriff')
+        const checkId = bearer ?? header
         if (checkId !== undefined) {
           if (!canHttp3() || req.method !== 'POST' || req.headers['content-type'] !== media)
             return error(403, 'Kein Zugriff')

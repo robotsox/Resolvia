@@ -1121,7 +1121,7 @@ const h3Labels = {
   off: ['DoH ausgeschaltet', ''],
   missing: ['Kein aktueller Bericht', ''],
   module: ['QUIC-Modul beim Prüfer fehlt', 'warning'],
-  noTester: ['Kein Prüfer mit QUIC verfügbar', 'warning'],
+  noTester: ['Kein Prüfer verfügbar', 'warning'],
   session: ['QUIC-Sitzung fehlgeschlagen', 'warning'],
   stream: ['Keine vollständige HTTP/3-Antwort', 'warning'],
   http: ['HTTP/3-Antwort prüfen', 'warning'],
@@ -1129,7 +1129,9 @@ const h3Labels = {
   storage: ['Speicher beim Prüfer nicht beschreibbar', 'warning'],
   address: ['Öffentliche Adresse prüfen', 'warning'],
   access: ['Zugriff verweigert', 'errors'],
-  dns: ['DNS-Test fehlgeschlagen', 'errors'],
+  dns: ['HTTP/3 erreichbar · DNS-Fehler', 'errors'],
+  missingProof: ['DNS über HTTP/3 · Nachweis fehlt', 'warning'],
+  wrongProof: ['DNS über HTTP/3 · Nachweis ungültig', 'warning'],
   identity: ['Knoten nicht bestätigt', 'warning'],
   timeout: ['Zeitüberschreitung', 'errors'],
   network: ['QUIC-Verbindung fehlgeschlagen', 'warning'],
@@ -1163,7 +1165,10 @@ function h3Result(r) {
     : r.origin
       ? new URL(r.origin).host
       : 'Keine öffentliche HTTPS-Adresse'
-  const row = `<div class="h3-result${pin ? ' h3-ip' : ''}"><div>${pin ? '' : icon(common ? 'globe' : 'cluster')}<b>${esc(title)}</b><small>${esc(subtitle)}</small>${r.noModule ? '<small>Kein QUIC-Modul zum Prüfen</small>' : ''}</div>
+  const paused = r.storage
+    ? '<small>Prüfer pausiert · ' + esc(r.storage === 'storage' ? 'Speicherfehler' : r.storage) + '</small>'
+    : ''
+  const row = `<div class="h3-result${pin ? ' h3-ip' : ''}"><div>${pin ? '' : icon(common ? 'globe' : 'cluster')}<b>${esc(title)}</b><small>${esc(subtitle)}</small>${paused}${r.noModule ? '<small>Kein QUIC-Modul zum Prüfen</small>' : ''}</div>
         <span>${badge(label, color)}${r.code ? '<small>' + esc(r.code) + '</small>' : ''}${(common || pin) && r.responder ? '<small>Antwort von ' + esc(r.responder) + '</small>' : ''}</span>
         <div><time>${esc(checked)}</time><small>${esc(by)}</small></div></div>`
   if (!common || !r.addresses) return row
@@ -1171,7 +1176,7 @@ function h3Result(r) {
   const active = list.filter((a) => ['native', 'proxy'].includes(a.status)).length
   const failed = list.some((a) => !['native', 'proxy', 'pending', 'running', 'off'].includes(a.status))
   const summary = list.length
-    ? active + ' von ' + list.length + ' IPs aktiv'
+    ? active + ' von ' + list.length + ' IPs bestätigt'
     : 'Keine öffentliche IP ermittelt'
   return (
     row +
