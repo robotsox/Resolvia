@@ -17,6 +17,10 @@ const fields = [
   'misses',
   'evictions',
   'rewritten',
+  'secure',
+  'insecure',
+  'bogus',
+  'indeterminate',
 ]
 const categories = ['clients', 'upstreams', 'domains']
 const empty = () => Object.fromEntries(fields.map((key) => [key, 0]))
@@ -180,6 +184,7 @@ export function historyStore(settings, dir, clock = Date.now) {
     const key = Math.floor(event.time / interval)
     const row = slot(event.time)
     row.total++
+    if (event.dnssec) row[event.dnssec]++
     if (eligible) row.eligible++
     row.ms += event.ms
     if (event.kind !== 'forward') row[event.kind]++

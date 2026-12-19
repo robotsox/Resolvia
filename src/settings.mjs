@@ -6,7 +6,8 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { listLimits, listURL, downloadList, parseList, storedBytes } from './blocklists.mjs'
-import { endpoint, httpsData } from './upstream.mjs'
+import { probeDnssec } from './dnssec.mjs'
+import { endpoint, httpsData, dnsTransport } from './upstream.mjs'
 export { parseList }
 
 const defaults = {
@@ -27,6 +28,7 @@ const defaults = {
   queryLimit: 250,
   cacheLimit: 2048,
   strategy: 'latency',
+  dnssec: false,
 }
 
 const retentionKeys = ['retentionHours', 'clientHours', 'domainHours', 'queryHours']
@@ -70,6 +72,8 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     if (!validPage(value.queryLimit)) value.queryLimit = defaults.queryLimit
     value.cacheLimit ??= defaults.cacheLimit
     value.strategy ??= 'priority'
+    value.dnssec ??= false
+    if (typeof value.dnssec !== 'boolean') throw Error('Ungültige DNSSEC-Einstellung')
     if (!validLimit(value.cacheLimit)) throw Error('Ungültiges Cache-Limit')
     return value
   }
@@ -167,6 +171,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     }
     if (
       version !== 1 ||
+      (next.dnssec !== undefined && typeof next.dnssec !== 'boolean') ||
       (next.strategy !== undefined && !strategies.includes(next.strategy)) ||
       retentionKeys.some((key) => next[key] !== undefined && !validRetention(next[key])) ||
       (next.queryLimit !== undefined && !validPage(next.queryLimit)) ||
@@ -212,6 +217,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     next.queryLimit ??= defaults.queryLimit
     next.cacheLimit ??= defaults.cacheLimit
     next.strategy ??= 'priority'
+    next.dnssec ??= false
     access = snapshot.access ?? null
     inheritedModes = snapshot.protocols ?? null
     shared = snapshot.shared ?? null
@@ -295,32 +301,36 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     for (let i = 0; i < config.lists.length; i++) if (mask & (2 << i)) lists.push(config.lists[i].name)
     return { lists, manual: !!(mask & 1) }
   }
-  async function update({
-    action,
-    id,
-    url,
-    refreshHours,
-    name,
-    type,
-    value,
-    ttl,
-    networks,
-    server,
-    port,
-    protocol,
-    clientLabels,
-    upstreams,
-    deny,
-    allow,
-    enabled,
-    cacheLimit,
-    retentionHours,
-    clientHours,
-    domainHours,
-    queryHours = config.queryHours,
-    queryLimit = config.queryLimit,
-    strategy = config.strategy,
-  }) {
+  async function update(
+    {
+      action,
+      id,
+      url,
+      refreshHours,
+      name,
+      type,
+      value,
+      ttl,
+      networks,
+      server,
+      port,
+      protocol,
+      clientLabels,
+      upstreams,
+      deny,
+      allow,
+      enabled,
+      cacheLimit,
+      retentionHours,
+      clientHours,
+      domainHours,
+      queryHours = config.queryHours,
+      queryLimit = config.queryLimit,
+      strategy = config.strategy,
+      dnssec = config.dnssec,
+    },
+    probe = probeDnssec,
+  ) {
     switch (action) {
       case 'zone':
       case 'removeZone':
@@ -365,7 +375,26 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
           throw Error('Bitte 1 bis 4 Upstreams wählen.')
         const values = upstreams.map((s) => endpoint(s, false, allowPrivate).href)
         if (!strategies.includes(strategy)) throw Error('Ungültige Upstream-Strategie.')
-        save({ upstreams: [...new Set(values)], strategy })
+        if (typeof dnssec !== 'boolean') throw Error('Ungültige DNSSEC-Einstellung')
+        const unique = [...new Set(values)]
+        if (dnssec) {
+          const transport = dnsTransport(allowPrivate)
+          const version = revision
+          try {
+            const results = await Promise.all(unique.map((value) => probe(value, transport.exchange)))
+            const failed = results.findIndex((r) => r.status !== 'supported')
+            if (failed >= 0)
+              throw Error(
+                'Server ' +
+                  (failed + 1) +
+                  ' hat den DNSSEC-Test nicht bestanden. Auswahl prüfen oder DNSSEC deaktivieren.',
+              )
+            if (version !== revision) throw Error('Einstellungen wurden geändert. Bitte neu laden.')
+          } finally {
+            transport.close()
+          }
+        }
+        save({ upstreams: unique, strategy, dnssec })
         break
       }
       case 'rules':

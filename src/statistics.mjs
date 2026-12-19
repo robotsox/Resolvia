@@ -1,6 +1,18 @@
 import { grid, bounds } from './period.mjs'
 import { relationBroker } from './relations.mjs'
-const fields = ['total', 'blocked', 'cached', 'eligible', 'errors', 'ms', 'rewritten']
+const fields = [
+  'total',
+  'blocked',
+  'cached',
+  'eligible',
+  'errors',
+  'ms',
+  'rewritten',
+  'secure',
+  'insecure',
+  'bogus',
+  'indeterminate',
+]
 const maxRanks = 500
 
 // Keep the two top lists independent of the overall top-N cut. One domain
@@ -74,7 +86,7 @@ function buckets(values, length, step, keys) {
   return list(values, length, (v, i) => {
     check(v.time % step === 0 && (!i || v.time === values[i - 1].time + step))
     return Object.fromEntries(
-      ['time', ...keys].map((k) => [k, number(k === 'rewritten' ? (v[k] ?? 0) : v[k])]),
+      ['time', ...keys].map((k) => [k, number(fields.indexOf(k) >= 6 ? (v[k] ?? 0) : v[k])]),
     )
   })
 }
@@ -90,7 +102,7 @@ export function report(data, aggregate = false, detailed = false) {
     daily: list(data.daily ?? [], 91, (day) => {
       check(day.time % 86400000 === 0)
       return Object.fromEntries(
-        ['time', ...fields].map((k) => [k, number(k === 'rewritten' ? (day[k] ?? 0) : day[k])]),
+        ['time', ...fields].map((k) => [k, number(fields.indexOf(k) >= 6 ? (day[k] ?? 0) : day[k])]),
       )
     }),
     ...windowReport(data, aggregate, detailed),
@@ -164,6 +176,7 @@ function windowReport(data, aggregate = false, detailed = false) {
         server: url.protocol + '//' + url.host,
         checked: typeof m.checked === 'number' && m.checked ? timestamp(m.checked) : !!m.checked,
         ...(trace && { trace }),
+        ...(['HTTP/1.1', 'HTTP/2', 'HTTP/3'].includes(m.transport) && { transport: m.transport }),
         retryAt: !!m.retryAt,
         ms: number(m.ms ?? 0),
         ...(m.samples && { samples: number(m.samples), median: number(m.median), p95: number(m.p95) }),
@@ -185,7 +198,7 @@ function archiveReport(data, period, aggregate = false, detailed = false) {
         time,
         until,
         available: number(p.available),
-        ...Object.fromEntries(fields.map((k) => [k, number(p[k])])),
+        ...Object.fromEntries(fields.map((k) => [k, number(fields.indexOf(k) >= 6 ? (p[k] ?? 0) : p[k])])),
       }
     }),
     cacheSize: number(data.cacheSize),

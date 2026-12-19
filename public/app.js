@@ -130,6 +130,7 @@ function login(automatic = true) {
   promptOnShow = automatic
   hideTip()
   scope = '*'
+  probes.clear()
   calendar.close()
   period = 96
   dates = undefined
@@ -215,51 +216,9 @@ function showTip(target, x, y) {
   chartTip.style.left = clamp(x + 16 + w > innerWidth ? x - w - 16 : x + 16, innerWidth - w) + 'px'
   chartTip.style.top = clamp(y - h - 14 > 8 ? y - h - 14 : y + 22, innerHeight - h) + 'px'
 }
-// A full day has 1,440 points. Use a single hit area and format only the
-// selected minute, keeping the live dashboard light on smaller devices.
-const minutePlots = new WeakMap()
-function selectMinute(target, x, step) {
-  let totals = minutePlots.get(target)
-  if (!totals) {
-    totals = JSON.parse(target.dataset.minutes)
-    minutePlots.set(target, totals)
-  }
-  const box = target.querySelector('rect').getBoundingClientRect()
-  const last = totals.length - 1
-  const i = Math.min(
-    last,
-    Math.max(
-      0,
-      step === undefined
-        ? Math.round(((x - box.left) * last) / box.width)
-        : activeTip === target
-          ? Number(target.dataset.index) + step
-          : last,
-    ),
-  )
-  const value = totals[i]
-  const pos = (i * 1000) / last
-  if (i !== Number(target.dataset.index)) {
-    hideTip()
-    target.dataset.index = i
-    target.dataset.tip = JSON.stringify([
-      date(Number(target.dataset.start) + i * 60000),
-      [['blue', 'Abfragen pro Minute', value === null ? 'Keine Daten' : num(value)]],
-    ])
-    target.querySelector('.guide').setAttribute('d', 'M' + pos + ' 0V300')
-    target
-      .querySelector('.focus-point')
-      .setAttribute(
-        'd',
-        value === null ? '' : 'M' + pos + ' ' + (300 - (value * 75) / Number(target.dataset.step)) + 'h0.01',
-      )
-  }
-  if (step !== undefined) showTip(target, box.left + (i * box.width) / last, box.top + box.height / 2)
-}
 function pointTip(event) {
   const target = event.target.closest('[data-tip]')
   if (target?.dataset.trace) selectTrace(target, event.clientX)
-  if (target?.dataset.minutes) selectMinute(target, event.clientX)
   if (target || activeTip) showTip(target, event.clientX, event.clientY)
 }
 document.addEventListener('pointermove', (e) => {
@@ -293,7 +252,6 @@ function navigatePlot(plot, step) {
   const target = targets[Math.min(targets.length - 1, Math.max(0, i < 0 ? targets.length - 1 : i + step))]
   if (!target) return
   if (target.dataset.trace) return selectTrace(target, undefined, step)
-  if (target.dataset.minutes) return selectMinute(target, undefined, step)
   const rect = target.getBoundingClientRect()
   showTip(target, rect.left + rect.width / 2, rect.top + rect.height / 2)
 }
@@ -311,7 +269,6 @@ const axisLabel = (t) =>
     : clock(t)
 const intervalTitle = ({ time, until = time + 900000 }) =>
   date(time) + ' – ' + (until - time >= 86400000 ? date(until) : clock(until))
-const minuteTitle = () => (isHistory() ? 'Ø Abfragen pro Minute' : 'Abfragen pro Minute')
 const unavailable = (p) => p.until && p.available === p.until
 function chart(points) {
   const top = Math.max(4, Math.ceil(Math.max(...points.map((p) => p.total)) / 4) * 4)
@@ -446,7 +403,8 @@ function timingRows(data) {
       name: slot > 1 ? name + ' · #' + slot : name,
       protocol,
       node,
-      result: !m.checked ? 'Ausstehend' : m.retryAt ? 'Pausiert' : m.result,
+      transport: m.transport,
+      result: !m.checked ? 'Ausstehend' : m.retryAt ? 'Pausiert · ' + m.result : m.result,
       latest: measured(m) ? m.ms : null,
       median: m.median,
       p95: m.p95,
@@ -532,7 +490,6 @@ async function explore(id, search = '', initialSort, relation) {
   const outcome = relation?.outcome ?? outcomes[index]
   const timings = id === 'timings'
   const byServer = timings && scope === '*'
-  const minutes = id === 'minutes'
   const title = relation
     ? (index === 2 ? 'Domains von ' : 'Clients für ') +
       `<bdi>${index === 2 ? clientLabel(relation.name, relation.alias) : esc(relation.name)}</bdi>` +
@@ -543,9 +500,7 @@ async function explore(id, search = '', initialSort, relation) {
         ? 'Upstream-Antwortzeiten'
         : id === 'latency'
           ? 'Antwortzeit im Verlauf'
-          : minutes
-            ? minuteTitle()
-            : 'Abfrageverlauf'
+          : 'Abfrageverlauf'
   const outcomeLabel = relation?.outcome ? (outcome === 'allowed' ? ' · Zugelassen' : ' · Blockiert') : ''
   const selected = relation ? relation.view : scope
   const data = selected ? state.dashboard?.data : state
@@ -559,7 +514,7 @@ async function explore(id, search = '', initialSort, relation) {
       ? groupLabel(index)
       : timings
         ? periodText() + ' · bis zu 50 erfolgreiche Messungen je Knoten und Upstream'
-        : periodText() + ' · ' + (minutes && !isHistory() ? 'je Minute' : intervalText())
+        : periodText() + ' · ' + intervalText()
   insight.innerHTML = `<div class="row"><div><h2 id="detailTitle">${title}${outcomeLabel}</h2><p>${esc(selected ? scopeName() : state.cluster.name)} · ${subtitle} · Stand ${clock(Date.now())}</p></div><button aria-label="Schließen" autofocus>${icon('close')}</button></div><div id="detailView">Wird geladen …</div>`
   insight.querySelector('button').onclick = () => insight.close()
   const view = $('#detailView')
@@ -670,6 +625,7 @@ async function explore(id, search = '', initialSort, relation) {
     columns = {
       ...(!byServer && { name: 'Server', protocol: 'Protokoll' }),
       node: 'Knoten',
+      transport: 'Transport',
       result: 'Status',
       latest: 'Zuletzt',
       median: 'Median',
@@ -681,18 +637,16 @@ async function explore(id, search = '', initialSort, relation) {
   } else {
     columns = {
       time: 'Beginn',
-      total: minutes && isHistory() ? 'Ø pro Minute' : 'Anfragen',
-      ...(!minutes && {
-        forward: 'Weitergeleitet',
-        rewritten: 'Umgeschrieben',
-        blocked: 'Blockiert',
-        cached: 'Cache',
-        rate: 'Trefferquote',
-        errors: 'Fehler',
-        avg: 'Ø Antwortzeit',
-      }),
+      total: 'Anfragen',
+      forward: 'Weitergeleitet',
+      rewritten: 'Umgeschrieben',
+      blocked: 'Blockiert',
+      cached: 'Cache',
+      rate: 'Trefferquote',
+      errors: 'Fehler',
+      avg: 'Ø Antwortzeit',
     }
-    rows = (minutes ? minuteSeries(data) : periodSeries(data))
+    rows = periodSeries(data)
       .filter((p) => !unavailable(p))
       .map((r) => ({
         ...r,
@@ -814,16 +768,16 @@ async function explore(id, search = '', initialSort, relation) {
   display()
 }
 // Coordinates scale with the panel. Keep ticks in HTML and strokes in CSS pixels.
-function timeLine(points, latency = false) {
-  const values = points.map((p) => (latency ? (p.total ? p.ms / p.total : null) : p.total))
+function timeLine(points) {
+  const values = points.map((p) => (p.total ? p.ms / p.total : null))
   const peak = Math.max(...values)
-  const order = 10 ** Math.floor(Math.log10(Math.max(peak / 4, latency ? 0.1 : 1)))
-  const step = Math.max(latency ? 0.1 : 1, Math.ceil(peak / (4 * order)) * order)
+  const order = 10 ** Math.floor(Math.log10(Math.max(peak / 4, 0.1)))
+  const step = Math.max(0.1, Math.ceil(peak / (4 * order)) * order)
   const x = (i) => (points.length === 1 ? 500 + i * 1000 : (1000 * i) / (points.length - 1))
   const y = (v) => 300 - (75 * v) / step
-  const label = latency ? 'Ø Antwortzeit' : minuteTitle()
-  const unit = latency ? ' ms' : ''
-  const id = latency ? 'response-line' : 'minute-line'
+  const label = 'Ø Antwortzeit'
+  const unit = ' ms'
+  const id = 'response-line'
   const ticks = [4, 3, 2, 1, 0].map((n) => `<small>${num(n * step)}${unit}</small>`).join('')
   const divisions = Math.min(points.length - 1, 4)
   const times = Array.from({ length: divisions + 1 }, (_, i) => {
@@ -846,26 +800,22 @@ function timeLine(points, latency = false) {
       if (start === i || i === values.length - 1) markers += 'M' + x(i) + ' ' + y(v) + 'h0.01'
     }
   }
-  const targets =
-    !latency && !isHistory()
-      ? `<g data-tip="" data-minutes="${JSON.stringify(values)}" data-start="${points[0].time}" data-step="${step}">
-    <rect width="1000" height="300" fill="transparent"/><path class="guide"/><path class="focus-point"/></g>`
-      : points
-          .map((p, i) => {
-            const value = values[i]
-            const left = Math.max(0, x(i - 0.5))
-            const right = Math.min(1000, x(i + 0.5))
-            const items = [['blue', label, value === null ? 'Keine Daten' : num(value) + unit]]
-            if (!unavailable(p)) items.push(['blue', 'Anfragen', num(latency ? p.total : p.count)])
-            return `<g ${tipAttr(intervalTitle(p), items)}>
+  const targets = points
+    .map((p, i) => {
+      const value = values[i]
+      const left = Math.max(0, x(i - 0.5))
+      const right = Math.min(1000, x(i + 0.5))
+      const items = [['blue', label, value === null ? 'Keine Daten' : num(value) + unit]]
+      if (!unavailable(p)) items.push(['blue', 'Anfragen', num(p.total)])
+      return `<g ${tipAttr(intervalTitle(p), items)}>
       <rect x="${left}" y="0" width="${right - left}" height="300" fill="transparent"/>
       <path class="guide" d="M${x(i)} 0V300"/>
       ${value === null ? '' : `<path class="focus-point" d="M${x(i)} ${y(value)}h0.01"/>`}
     </g>`
-          })
-          .join('')
+    })
+    .join('')
   return `<div class="time-line" id="${id}"><div class="time-scale">${ticks}</div>
-    <svg ${plotAttr} role="img" aria-label="${label}${latency ? ' in Millisekunden ' + intervalText() : ' · ' + periodText()}" viewBox="0 0 1000 300" preserveAspectRatio="none">
+    <svg ${plotAttr} role="img" aria-label="${label}${' in Millisekunden ' + intervalText()}" viewBox="0 0 1000 300" preserveAspectRatio="none">
       <defs><linearGradient id="${id}-fill" x2="0" y2="1"><stop stop-color="var(--blue)" stop-opacity=".2"/><stop offset="1" stop-color="var(--blue)" stop-opacity=".02"/></linearGradient></defs>
       <path class="grid-lines" d="M0 0H1000M0 75H1000M0 150H1000M0 225H1000M0 300H1000"/>
       <path d="${area}" fill="url(#${id}-fill)"/>
@@ -886,44 +836,41 @@ function responseChart(series) {
     ['Langsamstes Intervall', Math.max(...means)],
   ]
   return `<div class="response-metrics">${metrics.map(([title, value]) => `<div><small>${title}</small><strong>${num(value)} ms</strong></div>`).join('')}</div>
-    ${timeLine(series, true)}
+    ${timeLine(series)}
     <p class="response-key">Durchschnitt ${intervalText()} · ${num(count)} ${count === 1 ? 'Anfrage' : 'Anfragen'} inklusive Cache-Treffern</p>`
 }
-function minuteSeries(data) {
-  if (isHistory())
-    return data.series.map((p) => {
-      const duration = Math.max(1, Math.ceil((Math.min(Date.now(), p.until) - p.available) / 60000))
-      return { ...p, count: p.total, total: unavailable(p) ? null : p.total / duration }
+const validationStates = [
+  ['secure', 'Gültig', 'Signatur und Vertrauenskette bestätigt', 'green'],
+  ['insecure', 'Unsigniert', 'Keine signierte Delegation', 'blue'],
+  ['bogus', 'Ungültig', 'DNSSEC-Prüfung fehlgeschlagen', 'red'],
+  ['indeterminate', 'Unbestimmt', 'Prüfung nicht abgeschlossen', 'yellow'],
+]
+function analytics(data) {
+  const series = periodSeries(data)
+  const counts = validationStates.map(([key]) => series.reduce((n, r) => n + (r[key] ?? 0), 0))
+  const total = counts.reduce((a, b) => a + b, 0)
+  const hint = total
+    ? num(total) + ' Antworten mit DNSSEC-Status einschließlich Cache-Treffern.'
+    : state.config.dnssec
+      ? 'Noch keine Prüfergebnisse im gewählten Zeitraum.'
+      : 'Aktiviere die lokale Prüfung unter „Upstream-Server“.'
+  const metrics = validationStates
+    .map(([key, label, help, color], i) => {
+      const pct = total ? (100 * counts[i]) / total : 0
+      return `<div class="validation-stat ${key}" ${plotAttr} ${tipAttr(help, [
+        [color, label, num(counts[i])],
+        [color, 'Anteil', total ? num(pct) + ' %' : '–'],
+      ])}>
+    <span>${label}</span><b>${num(counts[i])}</b><small>${total ? num(pct) + ' %' : '–'}</small>
+    <progress max="100" value="${pct}" aria-label="${label}"></progress></div>`
     })
-  if (!data.minuteTotals) return data.perMinute
-  const end = data.perMinute.at(-1).time
-  return data.minuteTotals
-    .slice(-period * 15)
-    .map((total, i, rows) => ({ time: end - (rows.length - i - 1) * 60000, total }))
-}
-function analytics(state) {
-  const minutes = minuteSeries(state)
-  const lists = leaderCards(state.leaders, undefined, state.domainRanks)
+    .join('')
+  const lists = leaderCards(data.leaders, undefined, data.domainRanks)
   return (
     card(
-      minuteTitle(),
-      timeLine(minutes) +
-        (isHistory()
-          ? '<p class="missing-minutes">Durchschnitt ' +
-            intervalText() +
-            ' aus den gespeicherten Zählern.</p>'
-          : minutes.some((p) => p.total === null)
-            ? '<p class="missing-minutes">Lücken markieren Minuten ohne gespeicherte Messwerte.</p>'
-            : ''),
-      '<div class="chart-tools">' +
-        badge(
-          minutes.at(-1).total === null
-            ? 'Keine Daten'
-            : num(minutes.at(-1).total) + (isHistory() ? ' im letzten Intervall' : ' aktuell'),
-          'cached',
-        ) +
-        inspectButton('minutes') +
-        '</div>',
+      'DNSSEC',
+      `<div class="validation-grid">${metrics}</div><p>${hint} Lokale Regeln und Anfragen mit deaktivierter Prüfung sind ausgenommen.</p>`,
+      `<a class="button" href="#upstreams">Prüfung ${state.config.dnssec ? 'aktiv' : 'aus'} ${icon('arrow')}</a>`,
     ) + `<div class="leaders split-leaders">${lists}</div>`
   )
 }
@@ -1072,13 +1019,14 @@ function upstreamBars(data) {
     }
     function row(m) {
       const label = grouped
-        ? `<div class="upstream-node">${icon('cluster')}<b>${esc(m.node)}</b></div>`
-        : `<div><b>${esc(m.name)}</b><small>${esc(m.protocol)}</small></div>`
+        ? `<div class="upstream-node">${icon('cluster')}<b>${esc(m.node)}${m.transport ? '<small>' + esc(m.transport) + '</small>' : ''}</b></div>`
+        : `<div><b>${esc(m.name)}</b><small>${esc(m.protocol)}${m.transport ? ' · ' + esc(m.transport) : ''}</small></div>`
       const latest =
         m.latest != null
           ? '<b>' + num(m.latest) + ' ms</b>'
           : badge(m.result, m.result === 'Ausstehend' ? '' : 'errors')
       return `<div class="latency-row" ${plotAttr} ${tipAttr(m.name + ' · ' + m.protocol + ' · ' + m.node, [
+        ...(m.transport ? [['gray', 'Transport', m.transport]] : []),
         ['blue', 'Letzte Antwort', m.latest == null ? m.result : num(m.latest) + ' ms'],
         ['range', 'Median', m.median == null ? '–' : num(m.median) + ' ms'],
         ['range', 'P95', m.p95 == null ? '–' : num(m.p95) + ' ms'],
@@ -1466,6 +1414,12 @@ function blockLabel(event) {
   return parts.join(' · ')
 }
 function answerLabel(event, addresses = []) {
+  const status = validationStates.find(([key]) => key === event.dnssec)
+  const info = answerDetail(event, addresses)
+  return [info, event.transport, status && 'DNSSEC ' + status[1]].filter(Boolean).join(' · ')
+}
+function answerDetail(event, addresses) {
+  if (event.ede === 6 || event.ede === 5) return 'SERVFAIL · EDE ' + event.ede
   if (event.kind === 'blocked') return blockLabel(event) + (event.ede === 15 ? ' · EDE 15 (Blocked)' : '')
   if (event.ede === 22) return 'EDE 22 · Kein Upstream erreichbar'
   if (event.ede === 0) return 'EDE 0 · Auflösung fehlgeschlagen'
@@ -1787,7 +1741,7 @@ const protocols = {
 function timeBadge(url) {
   const m = state.upstreamTimings.find((t) => t.server === url)
   if (!m) return badge('Ungespeichert')
-  if (!m.checked) return badge('Noch ungemessen')
+  if (!m.checked) return ''
   if (m.retryAt)
     return (
       badge('Pausiert', 'errors') +
@@ -1802,7 +1756,7 @@ function timeBadge(url) {
   const good = m.result === 'NOERROR' || m.result === 'NXDOMAIN'
   return (
     badge((good ? '' : m.result + ' · ') + num(m.ms) + ' ms', good ? 'forward' : 'errors') +
-    `<small>${m.test ? 'Test' : 'Anfrage'} · ${new Date(m.checked).toLocaleTimeString('de-AT')}</small>`
+    `<small>${m.transport ? esc(m.transport) + ' · ' : ''}${m.test ? 'Test' : 'Anfrage'} · ${new Date(m.checked).toLocaleTimeString('de-AT')}</small>`
   )
 }
 function upstreamRow(url) {
@@ -1816,7 +1770,7 @@ function upstreamRow(url) {
     <label>Protokoll<select name="scheme">${options}</select></label>
     <div><label>Server<select name="preset">${presets.map((v) => `<option ${v === target ? 'selected' : ''}>${v}</option>`).join('')}<option value="" ${presets.includes(target) ? '' : 'selected'}>Eigene Adresse</option></select></label>
     <input name="target" aria-label="Eigene Serveradresse ohne Protokoll" placeholder="${esc(presets[0])}" maxlength="2000" value="${esc(target)}" ${presets.includes(target) ? 'hidden' : ''} required></div>
-    <div class="speed">${timeBadge(url)}</div>
+    <div class="speed"><div class="timing">${timeBadge(url)}</div><div class="probe" aria-live="polite"></div></div>
     <div class="toolbar"><button type="button" aria-label="Priorität erhöhen" data-click="upPriority">↑</button><button type="button" aria-label="Priorität senken" data-click="downPriority">↓</button><button type="button" aria-label="Server entfernen" data-click="removeUpstream">${icon('trash')}</button></div>
     </div>`
 }
@@ -1832,8 +1786,73 @@ function selectedUpstream(row) {
 }
 function displayTimes() {
   for (const row of document.querySelectorAll('.upstream-row')) {
-    row.querySelector('.speed').innerHTML = timeBadge(selectedUpstream(row))
+    row.querySelector('.timing').innerHTML = timeBadge(selectedUpstream(row))
   }
+}
+const probes = new Map()
+function renderProbes() {
+  const form = $('#upstreams')
+  if (!form) return
+  let ready = true,
+    pending = false
+  for (const row of form.querySelectorAll('.upstream-row')) {
+    const url = selectedUpstream(row)
+    const result = probes.get(url)
+    const supported = result?.status === 'supported'
+    ready &&= supported
+    pending ||= result?.status === 'pending'
+    const title =
+      {
+        supported: 'DNSSEC möglich',
+        failed: 'DNSSEC fehlgeschlagen',
+        unknown: 'DNSSEC unbestimmt',
+        pending: 'DNSSEC wird geprüft …',
+      }[result?.status] ?? 'Adresse eingeben'
+    const transport = result?.transport
+    const fallback = transport && url.startsWith('h3:') && transport !== 'HTTP/3'
+    row.querySelector('.probe').innerHTML =
+      badge(title, supported ? 'forward' : result?.status === 'failed' ? 'errors' : '') +
+      (result?.ms != null
+        ? `<small>Test · ${transport ? esc(transport) + (fallback ? ' (Fallback)' : '') + ' · ' : ''}${num(result.ms)} ms</small>`
+        : '')
+  }
+  const toggle = form.elements.dnssec
+  toggle.disabled = readonly() || (!ready && !toggle.checked)
+  const submit = form.querySelector('button[type=submit]')
+  if (submit) submit.disabled = readonly() || (toggle.checked && !ready)
+  $('#probeHint').textContent = ready
+    ? 'Alle ausgewählten Server haben den DNSSEC-Test bestanden.'
+    : pending
+      ? 'DNSSEC wird nach erfolgreicher Prüfung aller Server verfügbar.'
+      : 'Für DNSSEC müssen alle Server den Test bestehen. Auswahl ändern, erneut messen oder DNSSEC deaktivieren.'
+}
+function checkServers(force = false) {
+  const rows = document.querySelectorAll('.upstream-row')
+  const sources = new Set(Array.from(rows, selectedUpstream))
+  for (const url of probes.keys()) if (!sources.has(url)) probes.delete(url)
+  for (const server of sources) {
+    const old = probes.get(server)
+    if (
+      !URL.canParse(server) ||
+      !new URL(server).hostname ||
+      old?.status === 'pending' ||
+      (!force && old?.until > Date.now())
+    )
+      continue
+    const entry = { status: 'pending' }
+    probes.set(server, entry)
+    api('upstream-dnssec', { server })
+      .catch(() => ({ status: 'unknown' }))
+      .then((result) => {
+        if (probes.get(server) !== entry) return
+        probes.set(server, {
+          ...result,
+          until: Date.now() + (result.status === 'supported' ? 300000 : 30000),
+        })
+        renderProbes()
+      })
+  }
+  renderProbes()
 }
 function upstreams() {
   return (
@@ -1848,11 +1867,14 @@ function upstreams() {
       )
       .join('')}</select></label>
     <p id="strategyInfo" class="notice">${strategies[state.config.strategy][1]}</p>
+    <label class="accept"><input type="checkbox" name="dnssec" ${state.config.dnssec ? 'checked' : ''} ${readonly() ? 'disabled' : ''}>DNSSEC lokal validieren</label>
+    <p>Prüft Signaturen bis zur DNS-Wurzel. Ungültige oder nicht prüfbare Antworten führen zu SERVFAIL. Nachweislich unsignierte Domains bleiben erreichbar. Nutze Upstreams, die DNSSEC-Daten vollständig liefern.</p>
+    <p id="probeHint" role="status" class="notice"></p>
     <div id="serverRows">${state.config.upstreams.map(upstreamRow).join('')}</div>
     ${readonly() ? '' : `<div class="row"><button type="button" data-click="addUpstream">${icon('plus')}Server hinzufügen</button><button class="primary" type="submit">Speichern</button></div>`}
     </form>
-    <p>Bis zu vier Server. Eigene Adressen ohne Protokoll eintragen, bei DoH mit Pfad. Die Dauer enthält den Verbindungsaufbau, falls eine neue Verbindung nötig war.</p>
-    <p>„Zeiten messen“ fragt example.org (A) parallel bei allen gespeicherten Servern ab. Lokaler Cache und Statistiken bleiben unverändert.</p>`,
+    <p>DoH nutzt HTTP/2 und wechselt bei Ankündigung auf HTTP/3. Die Auswahl HTTP/3 bevorzugt QUIC. Bei Verbindungsproblemen wechselt Resolvia zum selben Server über TLS mit HTTP/2 oder HTTP/1.1.</p><p>Bis zu vier Server. Eigene Adressen ohne Protokoll eintragen, bei DoH mit Pfad. Die Dauer enthält den Verbindungsaufbau, falls eine neue Verbindung nötig war.</p>
+    <p>Die Auswahl prüft example.org (A) automatisch mit Signaturen und Vertrauenskette. Eigene Adressen werden beim Verlassen des Felds geprüft. „Zeiten messen“ wiederholt die Prüfung und fragt example.org (A) parallel bei allen gespeicherten Servern ab. Lokaler Cache und Statistiken bleiben unverändert.</p>`,
       button('measure', 'Zeiten messen', 'time'),
     ) +
     card(
@@ -2451,6 +2473,7 @@ function render() {
   updateNotice()
   if (latencyScroll && $('.latency-range')) $('.latency-range').scrollTop = latencyScroll
   if (page === 'log') void records(true)
+  if (page === 'upstreams') checkServers()
   if (page === 'cache') void showCache()
   if (locked)
     $('#content')
@@ -2788,7 +2811,7 @@ document.addEventListener('submit', async (e) => {
       const upstreams = rows.map(selectedUpstream)
       if (new Set(upstreams).size !== rows.length)
         throw Error('Jeden Server pro Protokoll nur einmal auswählen.')
-      await save({ action: 'upstreams', upstreams, strategy: data.strategy })
+      await save({ action: 'upstreams', upstreams, strategy: data.strategy, dnssec: data.dnssec === 'on' })
     } else await save({ action: form.id, ...data })
   } catch (error) {
     if (form.classList.contains('manage')) form.querySelector('[role=alert]').textContent = error.message
@@ -2799,6 +2822,7 @@ document.addEventListener('submit', async (e) => {
     else notify(error.message)
   } finally {
     submit.disabled = false
+    if (form.id === 'upstreams') renderProbes()
   }
 })
 document.addEventListener('click', async (e) => {
@@ -3018,6 +3042,7 @@ document.addEventListener('click', async (e) => {
         const prev = btn.innerHTML
         btn.textContent = 'Messung läuft …'
         try {
+          checkServers(true)
           const measured = await api('upstream-test', {})
           if (!state || page !== 'upstreams') break
           state.upstreamTimings = measured.timings
@@ -3036,6 +3061,7 @@ document.addEventListener('click', async (e) => {
           .flatMap(([scheme, items]) => items.slice(1).map((host) => scheme + '://' + host))
           .find((url) => !used.includes(url))
         list.insertAdjacentHTML('beforeend', upstreamRow(next))
+        checkServers()
         break
       }
       case 'removeUpstream':
@@ -3047,6 +3073,7 @@ document.addEventListener('click', async (e) => {
           row.remove()
         } else if (action === 'upPriority') row.previousElementSibling?.before(row)
         else row.nextElementSibling?.after(row)
+        checkServers()
         break
       }
       case 'copy':
@@ -3125,6 +3152,8 @@ document.addEventListener('change', (e) => {
     if (!target.hidden) target.focus()
     displayTimes()
   }
+  if (row) checkServers()
+  if (e.target.name === 'dnssec') renderProbes()
   if (e.target.name === 'auth' && $('#probeKey')) $('#probeKey').hidden = e.target.value === 'auto'
   if (e.target.id === 'rankDay') {
     const field = e.target,
@@ -3155,7 +3184,10 @@ document.addEventListener('change', (e) => {
 document.addEventListener('input', (e) => {
   if (e.target.id === 'rewriteSearch')
     $('#rewriteRows').innerHTML = rewriteRows(e.target.value, $('#rewriteFilter').value)
-  if (e.target.name === 'target') displayTimes()
+  if (e.target.name === 'target') {
+    displayTimes()
+    renderProbes()
+  }
   if (e.target.id === 'search') {
     query = e.target.value
     clearTimeout(searchDelay)

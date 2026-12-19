@@ -28,7 +28,7 @@ export function upstreamPool(settings, exchange, { retryMs = 5000, hedgeMs = 100
         server,
         ...(sample?.checked >= since && sample.checked < until
           ? sample
-          : last && { checked: last.time, ms: last.ms, result: last.result }),
+          : last && { checked: last.time, ms: last.ms, result: last.result, transport: last.transport }),
         trace: window.map((s) => [s.time, s.ms]),
         average,
         retryAt: until > Date.now() ? retryAt : 0,
@@ -60,11 +60,13 @@ export function upstreamPool(settings, exchange, { retryMs = 5000, hedgeMs = 100
       seq = ++sequence,
       started = performance.now()
     let result = 'Keine Antwort',
+      transport,
       received = false,
       success = false
     s.active++
     try {
       const answer = await exchange(source, packet, q, { allowPrivate: settings.allowPrivate })
+      transport = answer.transport
       received = true
       result = status(answer.code)
       success = test ? answer.code === 0 && answer.addresses.length > 0 : [0, 3].includes(answer.code)
@@ -73,17 +75,24 @@ export function upstreamPool(settings, exchange, { retryMs = 5000, hedgeMs = 100
     } catch (error) {
       if (['AbortError', 'TimeoutError'].includes(error.name) || error.message === 'Zeitüberschreitung')
         result = 'Zeitüberschreitung'
+      else if (
+        /^(HTTP\/[23] (?:\d{3}|ohne Antwort)|Unerwartete HTTPS-Antwort \(\d{3}\))$/.test(error.message)
+      )
+        result = error.message
+      else if (/CERT|TLS|UNABLE_TO_VERIFY/.test(error.code)) result = 'TLS-Prüfung fehlgeschlagen'
+      else if (['ENOTFOUND', 'EAI_AGAIN'].includes(error.code)) result = 'Hostname nicht aufgelöst'
+      else if (error.code === 'ECONNREFUSED') result = 'Verbindung abgelehnt'
       throw error
     } finally {
       s.active--
       const ms = Math.round((performance.now() - started) * 10) / 10
       if (success) {
-        s.samples.push({ time: Date.now(), ms, result })
+        s.samples.push({ time: Date.now(), ms, result, transport })
         if (s.samples.length > 50) s.samples.shift()
       }
       if (seq > s.seq && settings.value.upstreams.includes(source) && health.get(source) === s) {
         s.seq = seq
-        s.sample = { result, ms, checked: Date.now(), test }
+        s.sample = { result, ms, transport, checked: Date.now(), test }
         if (success) {
           s.average = s.average === undefined ? ms : 0.8 * s.average + 0.2 * ms
           clearTimeout(s.timer)

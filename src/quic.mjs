@@ -146,6 +146,7 @@ export async function quicRequest(url, target, body, options) {
           ':scheme': 'https',
           ':path': (url.pathname || '/') + url.search,
           'content-type': options.media,
+          'content-length': String(body.length),
           accept: options.media,
         })
       : session.openStream()
@@ -164,8 +165,11 @@ export async function quicRequest(url, target, body, options) {
     }
     const data = Buffer.concat(chunks)
     if (h3) {
-      if (Number(headers?.[':status']) !== 200 || headers['content-type']?.split(';')[0] !== options.media)
-        throw Error('Ungültige DoH3-Antwort')
+      if (
+        Number(headers?.[':status']) !== 200 ||
+        headers['content-type']?.split(';')[0].trim().toLowerCase() !== options.media
+      )
+        throw Error('HTTP/3 ' + (headers?.[':status'] ?? 'ohne Antwort'))
       return { data, age: Number(headers.age) || 0 }
     }
     if (data.readUInt16BE() !== data.length - 2) throw Error('Ungültige DoQ-Antwort')

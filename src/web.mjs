@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { randomBytes, createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import { clientNames } from './client-names.mjs'
 import { dohClient, validAddress } from './client-networks.mjs'
-import { media } from './upstream.mjs'
+import { media, endpoint } from './upstream.mjs'
 import { probeSignature } from './failover.mjs'
 import { reverseName } from './zones.mjs'
 import { makeQuery } from './wire.mjs'
@@ -100,7 +100,8 @@ export function web({
   const secure = origin.startsWith('https://')
   const cookie = (secure ? '__Host-' : '') + 'resolvia'
   const sessions = new Map()
-  const canBenchmark = limiter(10, 60000),
+  const canProbe = limiter(40, 60000),
+    canBenchmark = limiter(10, 60000),
     canChallenge = limiter(50, 60000),
     canReport = limiter(600, 60000),
     canPoll = limiter(3500, 60000),
@@ -521,6 +522,13 @@ export function web({
             e.code || e instanceof TypeError ? 'Eingaben und Datenspeicher prüfen.' : e.message,
           )
         }
+      } else if (path === '/api/upstream-dnssec') {
+        if (!canProbe()) return error(429, 'Bitte kurz warten und erneut prüfen.')
+        const { server } = await json()
+        const source = endpoint(server, false, settings.allowPrivate).href
+        if ((cluster.sync || cluster.joining) && !settings.value.upstreams.includes(source))
+          return error(403, 'Nur gespeicherte Server prüfen.')
+        return send(200, await dns.probeDnssec(source))
       } else if (path === '/api/upstream-test') {
         if (!canBenchmark()) return error(429, 'Bitte kurz warten und erneut messen.')
         await json()
@@ -565,6 +573,8 @@ export function web({
         else if (data.action === 'clearCache') dns.clearCache()
         else {
           if (cluster.sync || cluster.joining) return error(403, 'Einstellungen am Hauptserver ändern')
+          if (data.action === 'upstreams' && data.dnssec && !canProbe())
+            return error(429, 'Bitte kurz warten und erneut prüfen.')
           if (cluster.ha) await cluster.change('settings', data)
           else await settings.update(data)
           if (data.action === 'retention') dns.checkpoint(false)

@@ -1,3 +1,4 @@
+import { dohClient } from './doh-client.mjs'
 import { lookup } from 'node:dns/promises'
 import { BlockList, isIP, connect } from 'node:net'
 import { connect as secureConnect } from 'node:tls'
@@ -121,7 +122,13 @@ export async function httpsData(
           if ((size += chunk.length) > limit) res.destroy(Error('Download zu groß'))
           else chunks.push(chunk)
         })
-        res.on('end', () => resolve({ data: Buffer.concat(chunks), age: Number(res.headers.age) || 0 }))
+        res.on('end', () =>
+          resolve({
+            data: Buffer.concat(chunks),
+            age: Number(res.headers.age) || 0,
+            ...(body && { alt: res.headers['alt-svc'] }),
+          }),
+        )
       },
     )
     req.on('error', reject)
@@ -158,6 +165,7 @@ function datagram(target, port, body, signal) {
 export function dnsTransport(allowPrivate, ca) {
   const agent = new Agent({ keepAlive: true, maxFreeSockets: 8, maxTotalSockets: 160, timeout: 15000 })
   const quic = quicPool()
+  const doh = dohClient({ destination, httpsData, allowPrivate, ca, agent, quic, media })
   const idle = new Map(),
     urls = new Map()
   let closed = false
@@ -186,17 +194,18 @@ export function dnsTransport(allowPrivate, ca) {
     },
   }
   return {
-    async exchange(value, packet, q, { timeout } = {}) {
+    async exchange(value, packet, q, { timeout, token } = {}) {
       let url = urls.get(value)
       if (!url) {
         url = endpoint(value, false, allowPrivate)
         if (urls.size >= 80) urls.delete(urls.keys().next().value)
         urls.set(value, url)
       }
-      return send(url, packet, q, { allowPrivate, timeout, agent, ca, pool, quic })
+      return send(url, packet, q, { allowPrivate, timeout, token, agent, ca, pool, quic, doh })
     },
     close() {
       closed = true
+      doh.close()
       agent.destroy()
       quic.close()
       for (const socket of idle.keys()) socket.destroy()
@@ -267,6 +276,14 @@ async function stream(url, target, port, body, signal, tls, { ca, pool }) {
 
 export async function forward(value, packet, q, opts = {}) {
   const url = endpoint(value, false, opts.allowPrivate)
+  if (url.protocol === 'https:') {
+    const temporary = dnsTransport(opts.allowPrivate, opts.ca)
+    try {
+      return await temporary.exchange(value, packet, q, opts)
+    } finally {
+      temporary.close()
+    }
+  }
   return send(url, packet, q, opts)
 }
 async function send(url, packet, q, opts) {
@@ -275,9 +292,10 @@ async function send(url, packet, q, opts) {
   body.writeUInt16BE(id)
   const timeout = opts.timeout ?? 3500
   let data,
+    transport,
     age = 0
-  if (url.protocol === 'https:') {
-    ;({ data, age } = await httpsData(url, { ...opts, timeout, body, limit: 65535 }))
+  if (opts.doh && ['https:', 'h3:'].includes(url.protocol)) {
+    ;({ data, age, transport } = await opts.doh.query(url, body, timeout, opts.token))
   } else if (['quic:', 'h3:'].includes(url.protocol)) {
     const target = await destination(url, opts.allowPrivate)
     ;({ data, age } = await quicRequest(url, target, body, { timeout, media, ca: opts.ca, pool: opts.quic }))
@@ -296,5 +314,5 @@ async function send(url, packet, q, opts) {
     info.ttl = Math.max(0, info.ttl - age)
   }
   data.writeUInt16BE(q.id)
-  return { data, ...info }
+  return { data, ...info, transport }
 }

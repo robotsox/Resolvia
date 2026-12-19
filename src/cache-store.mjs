@@ -11,6 +11,7 @@ export function cacheStore(dir, cache, settings, now, limit, clock = Date.now) {
   const manifest = storage(folder, undefined, 'responses')
   const part = (index) => storage(folder, undefined, 'part-' + index, 'responses')
   const upstreams = () =>
+    (settings.value.dnssec ? 'dnssec-v1:' : '') +
     JSON.stringify(
       settings.value.zones?.length
         ? [settings.value.upstreams, settings.value.zones]
@@ -51,13 +52,14 @@ export function cacheStore(dir, cache, settings, now, limit, clock = Date.now) {
       for (let i = 0; i < meta.parts; i++) {
         const block = part(i).load()
         if (block.index !== i || block.saved !== meta.saved || block.rows.length > 256) throw Error()
-        for (const [key, wire, age, source, hits] of block.rows) {
+        for (const [key, wire, age, source, hits, dnssec] of block.rows) {
           if (!Number.isFinite(age) || age < 0 || typeof key !== 'string' || typeof wire !== 'string')
             continue
           const data = Buffer.from(wire, 'base64')
           if (data.length > 4096) continue
           const q = parseQuery(Buffer.concat([data.subarray(0, 2), Buffer.from(key, 'base64')]))
           const reply = inspectReply(data, q)
+          if (dnssec !== 'secure') data[3] &= ~32
           const elapsed = age + downtime
           if (
             !reply.ttl ||
@@ -69,6 +71,8 @@ export function cacheStore(dir, cache, settings, now, limit, clock = Date.now) {
             continue
           cache.set(key, {
             ...reply,
+            dnssec,
+            ...(dnssec && { expires: clock() + reply.ttl * 1000 - elapsed }),
             data,
             name: q.name || '.',
             type: q.label,
@@ -103,7 +107,7 @@ export function cacheStore(dir, cache, settings, now, limit, clock = Date.now) {
       for (const [key, item] of cache) {
         const age = Math.ceil(start - item.at)
         if (age < 0 || age >= item.ttl * 1000) continue
-        rows.push([key, item.data.toString('base64'), age, item.source, item.hits])
+        rows.push([key, item.data.toString('base64'), age, item.source, item.hits, item.dnssec])
         if (rows.length === 256) flush()
       }
       flush()

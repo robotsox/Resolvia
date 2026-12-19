@@ -1,3 +1,4 @@
+import { dnssecValidator, probeDnssec } from './dnssec.mjs'
 import { privateClients } from './client-networks.mjs'
 import { zoneFor, zoneServer } from './zones.mjs'
 import { cacheStore } from './cache-store.mjs'
@@ -13,6 +14,9 @@ import { parseQuery, makeQuery, localReply, errorReply, status, domain } from '.
 export function resolver(settings, exchange = forward, now = () => performance.now(), dir) {
   const transport = exchange === forward ? dnsTransport(settings.allowPrivate) : undefined
   if (transport) exchange = transport.exchange
+  const validator = dnssecValidator((source, body, q, options) =>
+    exchange(source, body, q, { ...options, allowPrivate: settings.allowPrivate }),
+  )
   const stats = historyStore(settings, dir)
   const { history, minutes, rankings } = stats
   const queries = queryLog(settings, dir)
@@ -50,12 +54,14 @@ export function resolver(settings, exchange = forward, now = () => performance.n
   const limit = () => (settings.value.cache === false ? 0 : (settings.value.cacheLimit ?? 2048))
   const transfer = cacheStore(dir, cache, settings, now, limit)
   let generation = 0
-  let upstreams = JSON.stringify([settings.value.upstreams, settings.value.zones])
+  let upstreams = JSON.stringify([settings.value.upstreams, settings.value.zones, settings.value.dnssec])
   function revalidateCache() {
     generation++
-    const next = JSON.stringify([settings.value.upstreams, settings.value.zones])
-    if (next !== upstreams) cache.clear()
-    else
+    const next = JSON.stringify([settings.value.upstreams, settings.value.zones, settings.value.dnssec])
+    if (next !== upstreams) {
+      cache.clear()
+      validator.clear()
+    } else
       for (const [key, item] of cache)
         if (settings.rewrite(item.name) || settings.blocked(item.name) || item.aliases.some(settings.blocked))
           cache.delete(key)
@@ -69,9 +75,11 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     latestHit = undefined
     transfer?.discard()
     const before = cache.size
-    if (name === undefined) cache.clear()
-    else for (const [key, item] of cache) if (item.name === name) cache.delete(key)
-    upstreams = JSON.stringify([settings.value.upstreams, settings.value.zones])
+    if (name === undefined) {
+      cache.clear()
+      validator.clear()
+    } else for (const [key, item] of cache) if (item.name === name) cache.delete(key)
+    upstreams = JSON.stringify([settings.value.upstreams, settings.value.zones, settings.value.dnssec])
     return before - cache.size
   }
   function reconcile() {
@@ -152,6 +160,10 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         blocked: 0,
         cached: 0,
         rewritten: 0,
+        secure: 0,
+        insecure: 0,
+        bogus: 0,
+        indeterminate: 0,
         eligible: 0,
         errors: 0,
         ms: 0,
@@ -261,6 +273,8 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     reconcile()
     const version = currentRevision(),
       epoch = generation
+    const checking = settings.value.dnssec
+    let dnssec, usedTransport
     const finish = (data, kind, code, source = '', addresses = [], block, rewrite, ede) => {
       const event = {
         time: Date.now(),
@@ -270,6 +284,8 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         client,
         ...(publicName ? { publicName: true } : {}),
         kind,
+        ...(dnssec && { dnssec }),
+        ...(usedTransport && { transport: usedTransport }),
         ...(block && { block }),
         ...(q.edns && ede !== undefined && { ede }),
         ...(rewrite && { rewrite: { ...rewrite, addresses: addresses.slice(0, 16) } }),
@@ -292,12 +308,24 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         undefined,
         15,
       )
-    const fail = (info = 0) =>
+    const fail = (info = 0, server = '') =>
       finish(
-        errorReply(packet, q, 2, info, info === 22 ? 'No reachable upstream' : 'Resolution failed'),
+        errorReply(
+          packet,
+          q,
+          2,
+          info,
+          info === 6
+            ? 'DNSSEC Bogus'
+            : info === 5
+              ? 'DNSSEC Indeterminate'
+              : info === 22
+                ? 'No reachable upstream'
+                : 'Resolution failed',
+        ),
         'errors',
         2,
-        '',
+        server,
         [],
         undefined,
         undefined,
@@ -351,7 +379,8 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     const hit = cache.get(key)
     if (hit) {
       const age = Math.floor((now() - hit.at) / 1000)
-      if (age < hit.ttl) {
+      if (age < hit.ttl && (!hit.expires || hit.expires > Date.now())) {
+        dnssec = hit.dnssec
         hit.hits++
         if (latestHit !== hit) {
           cache.delete(key)
@@ -372,7 +401,8 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     if (reuse && existing.waiters >= 256) return fail()
     if (!reuse && active >= 128) return fail()
     function routed() {
-      if (!zone) return request(packet, q)
+      if (!zone)
+        return checking && !(q.flags & 16) ? validator.request(request, packet, q) : request(packet, q)
       const source = zoneServer(zone)
       return exchange(source, packet, q, { allowPrivate: true, timeout: 1800 }).then(
         (reply) => ({ source, reply }),
@@ -390,17 +420,30 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     try {
       const result = await job.work
       if (version !== currentRevision()) {
-        if (zone || zoneFor(settings.value.zones, q.name) || settings.rewrite(q.name, clientIP))
+        if (
+          checking !== settings.value.dnssec ||
+          zone ||
+          zoneFor(settings.value.zones, q.name) ||
+          settings.rewrite(q.name, clientIP)
+        )
           return answer(packet, protocol, client, publicName, clientIP, internal)
         const updated = settings.blockReason(q.name)
         if (updated) return block(updated)
       }
       if (!result) return fail(22)
+      usedTransport = result.transport ?? result.reply?.transport
+      if (result.dnssec) {
+        dnssec = result.dnssec
+        return fail(dnssec === 'bogus' ? 6 : 5, result.source ? new URL(result.source).hostname : '')
+      }
       const { source, reply } = result
+      // An upstream AD bit is never evidence of local validation.
+      if (reply.dnssec !== 'secure') reply.data[3] &= ~32
       for (const alias of reply.aliases) {
         const reason = settings.blockReason(alias)
         if (reason) return block({ ...reason, alias })
       }
+      dnssec = reply.dnssec
       const hostname = zone?.server ?? new URL(source).hostname
       if (
         !reuse &&
@@ -412,7 +455,15 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         reply.data.length <= 4096
       ) {
         latestHit = undefined
-        cache.set(key, { ...reply, name: q.name || '.', type: q.label, hits: 0, source: hostname, at: now() })
+        cache.set(key, {
+          ...reply,
+          ...(dnssec && { expires: Date.now() + reply.ttl * 1000 }),
+          name: q.name || '.',
+          type: q.label,
+          hits: 0,
+          source: hostname,
+          at: now(),
+        })
         reconcile()
       }
       const data = reuse ? Buffer.from(reply.data) : reply.data
@@ -434,6 +485,10 @@ export function resolver(settings, exchange = forward, now = () => performance.n
   return {
     answer,
     benchmark,
+    probeDnssec: (source) =>
+      probeDnssec(source, (value, body, q, options) =>
+        exchange(value, body, q, { ...options, allowPrivate: settings.allowPrivate }),
+      ),
     snapshot,
     archive,
     clearLog() {

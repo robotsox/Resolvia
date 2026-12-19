@@ -2,6 +2,7 @@ import { failoverAdmin } from '../src/failover-admin.mjs'
 import { probeSignature } from '../src/failover.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createServer as httpsServer } from 'node:https'
 import { createSecureServer, connect } from 'node:http2'
 import { createServer } from 'node:net'
 import { once } from 'node:events'
@@ -128,8 +129,22 @@ test(
     const url = origin + '/dns-query'
     assert.equal((await forward(url, packet, parseQuery(packet), { ...opts, token })).code, 3)
     const path = '/dns-query/' + token
+    const legacy = httpsServer({ cert: ca, key: readFileSync(key) }, handler)
+    legacy.listen(0, '127.0.0.1')
+    await once(legacy, 'listening')
+    t.after(() => legacy.close())
     const pooled = dnsTransport(true, ca)
     try {
+      const h1 = 'https://localhost:' + legacy.address().port + path
+      assert.equal((await pooled.exchange(h1, packet, parseQuery(packet))).transport, 'HTTP/1.1')
+      const h2 = 'https://localhost:' + port + path
+      const concurrent = await Promise.all(
+        Array.from({ length: 6 }, () => pooled.exchange(h2, packet, parseQuery(packet))),
+      )
+      assert.ok(concurrent.every((r) => r.transport === 'HTTP/2' && r.code === 3))
+      const fallback = await pooled.exchange(h2.replace('https:', 'h3:'), packet, parseQuery(packet))
+      assert.equal(fallback.transport, 'HTTP/2')
+      assert.equal(fallback.code, 3)
       for (const address of ['https://localhost:' + port + path, 'tls://127.0.0.1:' + DOT_PORT]) {
         for (let i = 0; i < 3; i++)
           assert.equal((await pooled.exchange(address, packet, parseQuery(packet))).code, 3)
@@ -155,10 +170,13 @@ test(
     const headers = { 'x-resolvia': '1', origin }
     assert.equal((await send('/api/failover', '{}', headers)).status, 401)
     assert.equal((await send('/api/state', null, headers)).status, 401)
+    const privateProbe = JSON.stringify({ server: 'https://127.0.0.1/dns-query' })
+    assert.equal((await send('/api/upstream-dnssec', privateProbe, headers)).status, 401)
     const login = await send('/api/login', JSON.stringify({ password }), headers)
     assert.equal(login.status, 200)
     headers.cookie = login.head['set-cookie'][0].split(';')[0]
     assert.equal((await send('/api/state', null, headers)).status, 200)
+    assert.equal((await send('/api/upstream-dnssec', privateProbe, headers)).status, 400)
     const fakeToken = 'private-token-test-only'
     const form = {
       action: 'save',
@@ -300,6 +318,7 @@ test('DNS over QUIC und DoH über HTTP/3 mit Zertifikatsprüfung', { timeout: 15
           Array.from({ length: 3 }, async () => {
             const query = makeQuery('block.test')
             const reply = await transport.exchange(url, query, parseQuery(query))
+            if (url.startsWith('h3:')) assert.equal(reply.transport, 'HTTP/3')
             assert.equal(reply.code, 3)
             assert.equal(reply.data.readUInt16BE(), query.readUInt16BE())
           }),
