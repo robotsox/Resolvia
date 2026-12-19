@@ -1,7 +1,7 @@
 name: resolvia
 services:
   resolvia:
-    image: robotsox/resolvia:0.5.11
+    image: robotsox/resolvia:0.5.12
     platform: linux/amd64
     init: true
     restart: unless-stopped

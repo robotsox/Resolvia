@@ -100,6 +100,10 @@ export async function createApplication(env, updates, restart) {
       reset: () => stats?.reset(),
     })
     const checks = http3Checks(cluster, protocols, undefined, undefined, {
+      canProbe: await import('@currentspace/http3').then(
+        (m) => typeof m.connectAsync === 'function',
+        () => false,
+      ),
       failover: () => failover?.state().config,
     })
     stats = statistics(cluster, dns, config, Date.now, checks)

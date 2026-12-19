@@ -214,6 +214,8 @@ Seit 0.5.11 zeigt **Einzelprüfung** zusätzlich für jede öffentliche IPv4- un
 - **HTTP/3 aktiv · Nativ** bedeutet, dass die Anfrage direkt über den HTTP/3-Listener von Resolvia verarbeitet wurde.
 - **Selbsttest** kennzeichnet die Prüfung der eigenen öffentlichen Adresse, wenn kein anderer geeigneter Prüfer zur Verfügung steht. Sonst prüft ein anderer Knoten. Ausgehendes UDP zum HTTPS-Port und das optionale HTTP/3-Modul sind auf dem prüfenden Host erforderlich. Ein fehlgeschlagener Test kann auch vom Netz dieses Hosts abhängen. Er löst kein DNS-Failover aus.
 
+Seit 0.5.12 verteilt der Hauptserver die Prüfaufträge nur an verfügbare Prüfer mit QUIC-Modul. Knoten ohne Modul können weiterhin über ihren HTTPS-Proxy antworten. Der Hinweis am Knotennamen bezieht sich auf ausgehende Prüfungen. Ist kein Prüfer verfügbar, bleibt die Erreichbarkeit ungeklärt. Bei Verbindungsfehlern zeigt die Oberfläche nach Möglichkeit den Fehlercode des Prüfers oder den HTTP-Status an.
+
 Der Test löst `example.org` (A) über `/dns-query` mit Zertifikatsprüfung und ohne HTTP/2-Fallback auf. Bei einer Sperrregel für diese Domain erscheint ein fehlgeschlagener DNS-Test. Eine kurzlebige Einmalberechtigung ist auf dieses Paket beschränkt. Der erwartete Antwortwert wird über den authentifizierten Clusterkanal abgeglichen. Der Test erzeugt keinen Eintrag im Abfrageprotokoll. Private Zieladressen sind ausgeschlossen.
 
 ### Zugriffsmodi

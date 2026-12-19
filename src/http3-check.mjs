@@ -1,3 +1,4 @@
+import { getSystemErrorName } from 'node:util'
 import { Resolver } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { createHmac, randomBytes } from 'node:crypto'
@@ -47,7 +48,19 @@ const failures = [
   'dns',
   'identity',
   'network',
+  'permission',
+  'http',
+  'session',
+  'stream',
+  'noTester',
 ]
+// Only relay bounded error codes. Raw messages may contain URLs or headers.
+function diagnostic(code) {
+  return typeof code === 'string' &&
+    /^(?:ERR_HTTP3_[A-Z_]{1,48}|E[A-Z]{2,20}|(?:QUIC|H3) \d{1,16}|HTTP [1-5]\d\d)$/.test(code)
+    ? { code }
+    : {}
+}
 const fresh = 90000
 const interval = 300000
 function external(origin) {
@@ -86,15 +99,43 @@ export async function checkHttp3({ origin, id, address }, resolve = destination,
     const reply = inspectReply(data, question)
     return reply.code === 0 && reply.addresses.length ? { status, proof } : { status: 'dns' }
   } catch (e) {
-    if (['ERR_MODULE_NOT_FOUND', 'MODULE_NOT_FOUND', 'ERR_DLOPEN_FAILED'].includes(e.code))
+    if (
+      [
+        'ERR_MODULE_NOT_FOUND',
+        'MODULE_NOT_FOUND',
+        'ERR_DLOPEN_FAILED',
+        'ERR_HTTP3_RUNTIME_UNSUPPORTED',
+        'ERR_HTTP3_FAST_PATH_UNAVAILABLE',
+      ].includes(e.code)
+    )
       return { status: 'module' }
+    const errno = Number(e.errno ?? /^\[h3:io\|errno=(\d{1,5})\]/.exec(e.message)?.[1])
+    const code =
+      Number.isInteger(errno) && errno !== 0 && Math.abs(errno) < 65536
+        ? getSystemErrorName(-Math.abs(errno))
+        : e.code
+    const detail = diagnostic(
+      Number.isSafeInteger(e.h3Code)
+        ? 'H3 ' + e.h3Code
+        : Number.isSafeInteger(e.quicCode)
+          ? 'QUIC ' + e.quicCode
+          : code,
+    )
+    if (['EPERM', 'EACCES'].includes(code) || /permission denied|operation not permitted/i.test(e.message))
+      return { status: 'permission', ...detail }
     if (/reset/i.test(e.message) || e.code === 'ECONNRESET') return { status: 'reset' }
     if (/CERT|TLS|SSL/i.test(e.code + ' ' + e.message)) return { status: 'tls' }
-    if (['ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH'].includes(e.code)) return { status: 'unreachable' }
+    if (['ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH'].includes(code))
+      return { status: 'unreachable', ...detail }
     if (/HTTP\/3 (401|403|404|405)/.test(e.message)) return { status: 'access' }
-    return {
-      status: /timeout|timed out|zeitüberschreitung/i.test(e.name + ' ' + e.message) ? 'timeout' : 'network',
-    }
+    const http = /^HTTP\/3 ([1-5]\d\d)$/.exec(e.message)
+    if (http) return { status: 'http', code: 'HTTP ' + http[1] }
+    if (/timeout|timed out|zeitüberschreitung/i.test(e.name + ' ' + e.message) || code === 'ETIMEDOUT')
+      return { status: 'timeout' }
+    if (e.code === 'ERR_HTTP3_SESSION_ERROR') return { status: 'session', ...detail }
+    if (e.code === 'ERR_HTTP3_STREAM_ERROR' || e.message === 'HTTP/3 ohne Antwort')
+      return { status: 'stream', ...detail }
+    return { status: 'network', ...detail }
   }
 }
 
@@ -106,7 +147,7 @@ export function http3Checks(
   protocols,
   run = checkHttp3,
   now = Date.now,
-  { failover = () => null, resolve = resolveFamily } = {},
+  { failover = () => null, resolve = resolveFamily, canProbe = true } = {},
 ) {
   const targets = new Map()
   const grants = new Map()
@@ -183,7 +224,13 @@ export function http3Checks(
   }
   function ticket() {
     const modes = ['DoH', 'DoH3'].map((k) => protocols.mode(k)).join('/')
-    return { ...permit('node', modes), modes, domain: permit(shared, modes), pin: permit('pin', modes) }
+    return {
+      ...permit('node', modes),
+      modes,
+      canProbe,
+      domain: permit(shared, modes),
+      pin: permit('pin', modes),
+    }
   }
   function redeem(id, body, protocol) {
     if (!validCheckId(id) || !packet.equals(body) || protocols.mode(protocol) === 'off') return
@@ -229,7 +276,11 @@ export function http3Checks(
       valid(permit.pin?.id) && valid(permit.pin?.proof)
         ? { id: permit.pin.id, proof: permit.pin.proof }
         : undefined
-    Object.assign(target, { permit: { id: permit.id, proof: permit.proof, domain, pin }, seen: now() })
+    Object.assign(target, {
+      canProbe: permit.canProbe !== false,
+      permit: { id: permit.id, proof: permit.proof, domain, pin },
+      seen: now(),
+    })
     targets.set(node, target)
   }
   function members() {
@@ -246,6 +297,12 @@ export function http3Checks(
     if (!result || !valid(result.id)) return
     const t = targets.get(result.node) ?? pins.get(result.node)
     if (!t?.job || t.job.by !== worker || t.job.request !== result.id || t.job.until < now()) return
+    if (result.status === 'module') {
+      const tester = targets.get(worker)
+      if (tester) tester.disabledUntil = now() + interval
+      t.job = null
+      return
+    }
     const responder = t.job.proofs.get(result.proof)
     const status =
       success(result.status) && responder && targets.has(responder)
@@ -257,9 +314,13 @@ export function http3Checks(
       by: worker,
       status,
       checked: now(),
+      ...(!success(status) && diagnostic(result.code)),
       ...((t.node === shared || t.address) && success(status) && { responder }),
     }
     t.job = null
+  }
+  function eligible(t) {
+    return t && t.node !== shared && t.canProbe && !(t.disabledUntil > now()) && now() - t.seen <= fresh
   }
   function assign(worker) {
     const c = cluster.state()
@@ -289,6 +350,8 @@ export function http3Checks(
         active.push(pin)
       }
     }
+    const testers = nodes.filter(eligible)
+    if (!eligible(targets.get(worker))) return
     if (active.some((t) => t.job?.by === worker && t.job.until > now())) return
     const candidates = active.filter((t) => {
       if (!external(t.origin) || t.modes === 'off/off' || t.job?.until > now()) return false
@@ -301,12 +364,12 @@ export function http3Checks(
       const r = t.result
       if (r && now() - r.checked < (success(r.status) ? interval : 60000)) return false
       if (
-        nodes.length > 1 &&
+        testers.length > 1 &&
         worker === t.node &&
-        !(nodes.length === 2 && r && !success(r.status) && r.by !== worker)
+        !(testers.length === 2 && r && !success(r.status) && r.by !== worker)
       )
         return false
-      if (nodes.length > 1 && r && !success(r.status) && r.by === worker && now() - r.checked < 120000)
+      if (testers.length > 1 && r && !success(r.status) && r.by === worker && now() - r.checked < 120000)
         return false
       return true
     })
@@ -356,30 +419,33 @@ export function http3Checks(
   function rows() {
     const c = cluster.state()
     if (c.role === 'replica' && remote && now() - remote.time <= fresh) return remote.rows
+    const hasTester = [...targets.values()].some(eligible)
     return members().map(({ name: node, origin }) => {
       const t = targets.get(node)
       const base = { node, origin: external(origin) ? origin : undefined }
       if (c.role === 'replica' || (t && now() - t.seen > fresh)) return { ...base, status: 'missing' }
+      if (t && node !== shared && !eligible(t)) base.noModule = true
       if (node === shared && discovery?.origin === origin) {
         if (!discovery.loading || pins.size)
           base.addresses = [...pins.values()].map((pin) => ({
             address: pin.address,
             configured: pin.configured,
             published: pin.published,
-            ...measurement(pin),
+            ...measurement(pin, hasTester),
           }))
         base.incomplete = !!discovery.incomplete
         base.truncated = !!discovery.truncated
       }
       if (!t || t.origin !== origin) return { ...base, status: node === c.name ? 'pending' : 'missing' }
       if (!external(origin)) return { ...base, status: 'address' }
-      return { ...base, ...measurement(t) }
+      return { ...base, ...measurement(t, hasTester) }
     })
   }
-  function measurement(t) {
+  function measurement(t, hasTester) {
     if (t.modes === 'off/off') return { status: 'off' }
     if (t.job?.until > now()) return { status: 'running', by: t.job.by }
-    if (!t.result || now() - t.result.checked > interval + fresh) return { status: 'pending' }
+    if (!t.result || now() - t.result.checked > interval + fresh)
+      return { status: hasTester ? 'pending' : 'noTester' }
     return t.result
   }
   return {
@@ -426,7 +492,9 @@ export function http3Checks(
     accept(data, hosts) {
       if (!Array.isArray(data?.rows) || data.rows.length > 102) return
       const allowed = new Set([...hosts, shared])
-      const clean = ({ status, by, checked, responder }) => ({
+      const clean = ({ status, by, checked, responder, code, noModule }) => ({
+        ...diagnostic(code),
+        ...(noModule === true && { noModule: true }),
         status:
           success(status) || [...failures, 'off', 'pending', 'running'].includes(status) ? status : 'missing',
         ...(allowed.has(responder) && { responder }),

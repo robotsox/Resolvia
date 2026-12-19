@@ -448,3 +448,92 @@ test('Cluster-Domain prüft alle DNS- und Failover-IPs separat und teilt die Erg
   checks[0].reset()
   assert(!checks[0].rows().at(-1).addresses)
 })
+
+test('Ohne eigenes QUIC-Modul bleibt der Hauptserver über den Proxy prüfbar', async () => {
+  let t = 1000000
+  const master = { name: 'alpha', origin: 'https://alpha.example' }
+  const peer = { name: 'beta', origin: 'https://beta.example' }
+  const dohOrigin = 'https://group.example'
+  const resolve = async (h, f) => (f === 4 ? ['1.1.1.1'] : [])
+  let attempts = 0
+  const primary = http3Checks(
+    { dohOrigin, state: () => ({ ...master, role: 'primary', peers: [peer] }) },
+    access,
+    async () => {
+      attempts++
+    },
+    () => t,
+    { resolve, canProbe: false },
+  )
+  await primary.tick()
+  assert.equal(primary.rows()[0].status, 'noTester')
+  const replica = http3Checks(
+    { dohOrigin, state: () => ({ ...peer, role: 'replica' }) },
+    access,
+    async (job) => {
+      const target = job.origin === peer.origin ? replica : primary
+      const [status, proof] = target.redeem(job.id, packet, 'DoH').split('.')
+      return { status, proof }
+    },
+    () => t,
+  )
+  for (let i = 0; i < 6; i++) {
+    replica.accept(primary.receive('beta', replica.send()), ['alpha', 'beta'])
+    await primary.tick()
+    t += 20000
+  }
+  for (const s of [primary, replica]) {
+    const rows = s.rows()
+    assert(rows[0].noModule)
+    assert(!rows[1].noModule)
+    assert(rows.every((row) => row.status === 'proxy' && row.by === 'beta'))
+    assert.equal(rows[2].addresses[0].responder, 'alpha')
+  }
+  assert.equal(attempts, 0)
+})
+test('Fehler beim Laden des Moduls betrifft nur den Prüfer, die Aufgabe wird neu verteilt', async () => {
+  let t = 1000000
+  const peer = { name: 'beta', origin: 'https://beta.example' }
+  const primary = http3Checks(
+    { state: () => ({ ...local.state(), role: 'primary', peers: [peer] }) },
+    access,
+    async () => ({ status: 'module' }),
+    () => t,
+  )
+  const replica = http3Checks(
+    { state: () => ({ ...peer, role: 'replica' }) },
+    access,
+    async (job) => {
+      const [status, proof] = (job.node === 'beta' ? replica : primary)
+        .redeem(job.id, packet, 'DoH')
+        .split('.')
+      return { status, proof }
+    },
+    () => t,
+  )
+  for (let i = 0; i < 4; i++) {
+    replica.accept(primary.receive('beta', replica.send()), ['one', 'beta'])
+    await primary.tick()
+    t += 20000
+  }
+  assert(primary.rows()[0].noModule)
+  assert(primary.rows().every((r) => r.status === 'proxy' && r.by === 'beta'))
+})
+test('Diagnose meldet HTTP-Status und lokale Prüffehler ohne beliebige Fehlerdetails', async () => {
+  const job = { origin: 'https://group.example', address: '1.1.1.1', id: 'a'.repeat(32) }
+  const run = (message, code) =>
+    checkHttp3(job, undefined, undefined, async () => {
+      throw Object.assign(Error(message), { code })
+    })
+  assert.deepEqual(await run('HTTP/3 502'), { status: 'http', code: 'HTTP 502' })
+  assert.deepEqual(await run('[h3:io|errno=1] IO error', 'GenericFailure'), {
+    status: 'permission',
+    code: 'EPERM',
+  })
+  assert.deepEqual(await run('restricted', 'EPERM'), { status: 'permission', code: 'EPERM' })
+  assert.deepEqual(await run('blocked', 'ERR_HTTP3_SESSION_ERROR'), {
+    status: 'session',
+    code: 'ERR_HTTP3_SESSION_ERROR',
+  })
+  assert.deepEqual(await run('server details', 'private.value'), { status: 'network' })
+})

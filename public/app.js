@@ -1120,7 +1120,12 @@ const h3Labels = {
   native: ['HTTP/3 aktiv · Nativ', 'forward'],
   off: ['DoH ausgeschaltet', ''],
   missing: ['Kein aktueller Bericht', ''],
-  module: ['QUIC-Modul fehlt', 'warning'],
+  module: ['QUIC-Modul beim Prüfer fehlt', 'warning'],
+  noTester: ['Kein Prüfer mit QUIC verfügbar', 'warning'],
+  session: ['QUIC-Sitzung fehlgeschlagen', 'warning'],
+  stream: ['Keine vollständige HTTP/3-Antwort', 'warning'],
+  http: ['HTTP/3-Antwort prüfen', 'warning'],
+  permission: ['Zugriff beim Prüfer verweigert', 'warning'],
   address: ['Öffentliche Adresse prüfen', 'warning'],
   access: ['Zugriff verweigert', 'errors'],
   dns: ['DNS-Test fehlgeschlagen', 'errors'],
@@ -1157,8 +1162,8 @@ function h3Result(r) {
     : r.origin
       ? new URL(r.origin).host
       : 'Keine öffentliche HTTPS-Adresse'
-  const row = `<div class="h3-result${pin ? ' h3-ip' : ''}"><div>${pin ? '' : icon(common ? 'globe' : 'cluster')}<b>${esc(title)}</b><small>${esc(subtitle)}</small></div>
-        <span>${badge(label, color)}${(common || pin) && r.responder ? '<small>Antwort von ' + esc(r.responder) + '</small>' : ''}</span>
+  const row = `<div class="h3-result${pin ? ' h3-ip' : ''}"><div>${pin ? '' : icon(common ? 'globe' : 'cluster')}<b>${esc(title)}</b><small>${esc(subtitle)}</small>${r.noModule ? '<small>Kein QUIC-Modul zum Prüfen</small>' : ''}</div>
+        <span>${badge(label, color)}${r.code ? '<small>' + esc(r.code) + '</small>' : ''}${(common || pin) && r.responder ? '<small>Antwort von ' + esc(r.responder) + '</small>' : ''}</span>
         <div><time>${esc(checked)}</time><small>${esc(by)}</small></div></div>`
   if (!common || !r.addresses) return row
   const list = r.addresses
@@ -1187,7 +1192,7 @@ function externalStatus() {
       '<p>Automatische Prüfung etwa alle 5 Minuten. Bei Fehlern wird früher erneut geprüft.</p>',
     '<div class="chart-tools h3-actions">' +
       badge(
-        passed + ' von ' + nodes.length + ' Knoten aktiv',
+        passed + ' von ' + nodes.length + ' Knoten bestätigt',
         passed && passed === nodes.length ? 'forward' : '',
       ) +
       button('checkHttp3', 'Jetzt prüfen', 'refresh') +
