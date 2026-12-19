@@ -268,3 +268,79 @@ test('Zeitauswahl validiert Grenzen und zerlegt Zeiträume auch an angebrochenen
     assert.throws(() => parsePeriod(new URLSearchParams(query)))
   }
 })
+
+test('Upstream-Verläufe bleiben pro Knoten getrennt und enthalten nur Zeit und Dauer im Zeitfenster', async (t) => {
+  const advance = clock(t)
+  const cfg = settings(null)
+  await cfg.update({ action: 'upstreams', upstreams: ['https://dns.example/private?token=hidden'] })
+  const dns = resolver(cfg, exchange)
+  t.after(() => dns.closePool())
+  const main = statistics(
+    { state: () => ({ name: 'one', role: 'primary', peers: [{ name: 'two' }, { name: 'old' }] }) },
+    dns,
+    cfg,
+  )
+  const replica = statistics(
+    {
+      state: () => ({ name: 'two', role: 'replica' }),
+      stats: async (json, view, detailed) => main.receive('two', structuredClone(json), view, detailed),
+    },
+    dns,
+    cfg,
+  )
+  const start = Date.now()
+  await dns.answer(makeQuery('first.test'), 'UDP')
+  advance(2)
+  await dns.answer(makeQuery('second.test'), 'UDP')
+  const old = { ...dns.snapshot(), cacheLimit: 10 }
+  old.upstreamTimings = [{ server: 'https://dns.example', checked: true, ms: 7, result: 'NOERROR' }]
+  main.receive('old', old)
+  await replica.publish()
+  for (const host of [main, replica]) {
+    const { data } = await host.view('*')
+    const rows = data.upstreamTimings
+    assert.deepEqual(
+      rows.map((r) => r.node),
+      ['one', 'two', 'old'],
+    )
+    assert.equal(rows[2].trace, undefined)
+    assert.equal(rows[2].checked, true)
+    for (const row of rows.slice(0, 2)) {
+      assert.equal(row.server, 'https://dns.example')
+      assert.equal(row.checked, start + 2 * hour)
+      assert.deepEqual(
+        row.trace.map((p) => p[0]),
+        [start, start + 2 * hour],
+      )
+      assert.equal(row.trace[1][1], row.ms)
+    }
+    const short = await host.view('two', false, 4)
+    assert.deepEqual(
+      short.data.upstreamTimings[0].trace.map((p) => p[0]),
+      [start + 2 * hour],
+    )
+  }
+  const historical = await dns.archive({ from: start, to: start + hour })
+  assert.equal(historical.upstreamTimings[0].checked, start)
+  assert.equal(historical.upstreamTimings[0].trace.length, 1)
+  const timing = { ...dns.snapshot().upstreamTimings[0] }
+  const bad = (trace) => report({ ...old, upstreamTimings: [{ ...timing, trace }] })
+  for (const trace of [
+    [[start, 3]],
+    [
+      [start, 3],
+      [start, -1],
+    ],
+    [
+      [start, 3],
+      [start - 1, 4],
+    ],
+    [
+      [start, 3],
+      [start, 5, 'secret'],
+    ],
+    Array(51).fill([start, 4]),
+  ])
+    assert.throws(() => bad(trace))
+  assert(!JSON.stringify(report({ ...old, upstreamTimings: [timing] })).includes('hidden'))
+})

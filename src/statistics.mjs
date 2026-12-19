@@ -143,13 +143,27 @@ function windowReport(data, aggregate = false, detailed = false) {
             m.samples <= 50 &&
             (!m.samples || m.median <= m.p95),
         )
+      // Older peers sent a boolean instead of a timestamp and no timeline.
+      const timestamp = (t) => {
+        check(Number.isSafeInteger(t) && t > 0 && t <= 8640000000000000)
+        return t
+      }
+      const trace =
+        m.trace === undefined
+          ? undefined
+          : list(m.trace, 50, (point, i) => {
+              check(Array.isArray(point) && point.length === 2 && (!i || point[0] >= m.trace[i - 1][0]))
+              return [timestamp(point[0]), number(point[1])]
+            })
+      if (trace) check(trace.length === (m.samples ?? 0))
       const url = new URL(m.server)
       check(
         ['h3:', 'https:', 'tls:', 'udp:', 'tcp:', 'quic:'].includes(url.protocol) && url.host.length <= 256,
       )
       return {
         server: url.protocol + '//' + url.host,
-        checked: !!m.checked,
+        checked: typeof m.checked === 'number' && m.checked ? timestamp(m.checked) : !!m.checked,
+        ...(trace && { trace }),
         retryAt: !!m.retryAt,
         ms: number(m.ms ?? 0),
         ...(m.samples && { samples: number(m.samples), median: number(m.median), p95: number(m.p95) }),

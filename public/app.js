@@ -258,6 +258,7 @@ function selectMinute(target, x, step) {
 }
 function pointTip(event) {
   const target = event.target.closest('[data-tip]')
+  if (target?.dataset.trace) selectTrace(target, event.clientX)
   if (target?.dataset.minutes) selectMinute(target, event.clientX)
   if (target || activeTip) showTip(target, event.clientX, event.clientY)
 }
@@ -291,6 +292,7 @@ function navigatePlot(plot, step) {
   const i = targets.indexOf(activeTip)
   const target = targets[Math.min(targets.length - 1, Math.max(0, i < 0 ? targets.length - 1 : i + step))]
   if (!target) return
+  if (target.dataset.trace) return selectTrace(target, undefined, step)
   if (target.dataset.minutes) return selectMinute(target, undefined, step)
   const rect = target.getBoundingClientRect()
   showTip(target, rect.left + rect.width / 2, rect.top + rect.height / 2)
@@ -425,21 +427,84 @@ function measured(m) {
   return !!m.checked && !m.retryAt && ['NOERROR', 'NXDOMAIN'].includes(m.result)
 }
 function timingRows(data) {
-  return data.upstreamTimings
-    .map((m) => {
-      const url = new URL(m.server)
-      return {
-        name: url.host,
-        protocol: protocols[url.protocol.slice(0, -1)][0],
-        node: m.node || state.cluster.name,
-        result: !m.checked ? 'Ausstehend' : m.retryAt ? 'Pausiert' : m.result,
-        latest: measured(m) ? m.ms : null,
-        median: m.median,
-        p95: m.p95,
-        samples: m.samples,
-      }
-    })
-    .sort((a, b) => (a.latest ?? Infinity) - (b.latest ?? Infinity))
+  // Cluster reports omit URL paths and query strings. Use configuration order
+  // to distinguish multiple profiles on the same origin without exposing them.
+  const seen = new Map()
+  return data.upstreamTimings.map((m) => {
+    const url = new URL(m.server)
+    const protocol = protocols[url.protocol.slice(0, -1)][0]
+    const node = m.node || state.cluster.name
+    const host = url.hostname.toLowerCase()
+    const defaultPort = { 'udp:': 53, 'tcp:': 53, 'tls:': 853, 'quic:': 853, 'https:': 443, 'h3:': 443 }[
+      url.protocol
+    ]
+    const name = host + (url.port && Number(url.port) !== defaultPort ? ':' + url.port : '')
+    const key = JSON.stringify([node, protocol, name])
+    const slot = (seen.get(key) ?? 0) + 1
+    seen.set(key, slot)
+    return {
+      name: slot > 1 ? name + ' · #' + slot : name,
+      protocol,
+      node,
+      result: !m.checked ? 'Ausstehend' : m.retryAt ? 'Pausiert' : m.result,
+      latest: measured(m) ? m.ms : null,
+      median: m.median,
+      p95: m.p95,
+      samples: m.samples,
+      trace: m.trace ?? [],
+      last: typeof m.checked === 'number' ? m.checked : null,
+    }
+  })
+}
+function groupTimings(rows) {
+  const groups = new Map()
+  for (const row of rows) {
+    const key = row.protocol + ' ' + row.name
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(row)
+  }
+  return [...groups.values()]
+}
+const traceDate = new Intl.DateTimeFormat('de-AT', {
+  day: '2-digit',
+  month: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+})
+const traceClock = new Intl.DateTimeFormat('de-AT', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+const tracePlots = new WeakMap()
+function selectTrace(target, x, step) {
+  let points = tracePlots.get(target)
+  if (!points) {
+    points = JSON.parse(target.dataset.trace)
+    tracePlots.set(target, points)
+  }
+  const box = target.getBoundingClientRect()
+  const start = Number(target.dataset.start),
+    span = Number(target.dataset.span)
+  const position = (i) => (span ? (points[i][0] - start) / span : (i + 1) / points.length)
+  const last = points.length - 1
+  let i = last
+  if (step === undefined) {
+    const pos = (x - box.left) / box.width
+    while (i && pos < (position(i - 1) + position(i)) / 2) i--
+  } else if (activeTip === target) i = Math.max(0, Math.min(last, Number(target.dataset.index) + step))
+  if (Number(target.dataset.index) !== i) {
+    hideTip()
+    target.dataset.index = i
+    const [time, ms] = points[i]
+    target.dataset.tip = JSON.stringify([
+      target.getAttribute('aria-label'),
+      [
+        ['blue', 'Antwortzeit', num(ms) + ' ms'],
+        ['gray', 'Zeitpunkt', traceDate.format(time)],
+        ['gray', 'Messung', i + 1 + ' / ' + points.length],
+      ],
+    ])
+    target.querySelector('.trace-cursor').style.left = position(i) * 100 + '%'
+  }
+  if (step !== undefined) showTip(target, box.left + box.width * position(i), box.top + box.height / 2)
 }
 const drillStack = []
 insight.addEventListener('close', () => (drillStack.length = 0))
@@ -466,6 +531,7 @@ async function explore(id, search = '', initialSort, relation) {
   const ranked = Number.isInteger(index)
   const outcome = relation?.outcome ?? outcomes[index]
   const timings = id === 'timings'
+  const byServer = timings && scope === '*'
   const minutes = id === 'minutes'
   const title = relation
     ? (index === 2 ? 'Domains von ' : 'Clients für ') +
@@ -492,7 +558,7 @@ async function explore(id, search = '', initialSort, relation) {
     : ranked
       ? groupLabel(index)
       : timings
-        ? periodText() + ' · bis zu 50 erfolgreiche Messungen je Server'
+        ? periodText() + ' · bis zu 50 erfolgreiche Messungen je Knoten und Upstream'
         : periodText() + ' · ' + (minutes && !isHistory() ? 'je Minute' : intervalText())
   insight.innerHTML = `<div class="row"><div><h2 id="detailTitle">${title}${outcomeLabel}</h2><p>${esc(selected ? scopeName() : state.cluster.name)} · ${subtitle} · Stand ${clock(Date.now())}</p></div><button aria-label="Schließen" autofocus>${icon('close')}</button></div><div id="detailView">Wird geladen …</div>`
   insight.querySelector('button').onclick = () => insight.close()
@@ -602,14 +668,14 @@ async function explore(id, search = '', initialSort, relation) {
     }
   } else if (timings) {
     columns = {
-      name: 'Server',
+      ...(!byServer && { name: 'Server', protocol: 'Protokoll' }),
       node: 'Knoten',
-      protocol: 'Protokoll',
       result: 'Status',
       latest: 'Zuletzt',
       median: 'Median',
       p95: 'P95',
       samples: 'Messungen',
+      ...(byServer && { last: 'Zeitpunkt' }),
     }
     rows = timingRows(data)
   } else {
@@ -641,6 +707,7 @@ async function explore(id, search = '', initialSort, relation) {
   const format = (row, k) => {
     const v = row[k]
     if (v == null) return '–'
+    if (k === 'last' && timings) return traceDate.format(v)
     if (k === 'last' || k === 'time') return date(v)
     if (typeof v === 'number')
       return num(v) + (['avg', 'latest', 'median', 'p95'].includes(k) ? ' ms' : k === 'rate' ? ' %' : '')
@@ -681,6 +748,8 @@ async function explore(id, search = '', initialSort, relation) {
       if (x == null || y == null) return Number(x == null) - Number(y == null)
       return dir * (typeof x === 'string' ? x.localeCompare(y, 'de', { numeric: true }) : x - y)
     })
+    // Sort within each upstream and repeat its heading after a page break.
+    const ordered = byServer ? groupTimings(filtered).flat() : filtered
     select.value = sort
     order.textContent = dir === 1 ? '↑' : '↓'
     const end = Math.min(start + size, filtered.length)
@@ -690,14 +759,21 @@ async function explore(id, search = '', initialSort, relation) {
           `<th scope="col" aria-sort="${sort === k ? (dir === 1 ? 'ascending' : 'descending') : 'none'}"><button data-sort="${k}">${columns[k]}${sort === k ? ' ' + order.textContent : ''}</button></th>`,
       )
       .join('')
-    const body = filtered
+    const body = ordered
       .slice(start, end)
-      .map(
-        (r) =>
+      .map((r, i, pageRows) => {
+        const previous = pageRows[i - 1]
+        const header =
+          byServer && (previous?.name !== r.name || previous.protocol !== r.protocol)
+            ? `<tr class="timing-heading"><td colspan="${keys.length}"><b>${esc(r.name)}</b> ${badge(r.protocol)}</td></tr>`
+            : ''
+        return (
+          header +
           '<tr>' +
           keys.map((k) => `<td data-label="${columns[k]}"><span>${format(r, k)}</span></td>`).join('') +
-          '</tr>',
-      )
+          '</tr>'
+        )
+      })
       .join('')
     table.innerHTML = body
       ? `<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`
@@ -960,35 +1036,78 @@ function trend(series, field, unit, color) {
 function upstreamBars(data) {
   const rows = timingRows(data)
   if (!rows.length) return empty('Keine Server konfiguriert.')
+  const grouped = scope === '*'
   const peak = Math.max(1, ...rows.map((m) => Math.max(m.latest ?? 0, m.p95 ?? 0)))
   const step = Math.pow(10, Math.floor(Math.log10(peak / 4)))
   const max = 4 * Math.ceil(peak / (step * 4)) * step
   const pct = (n) => (100 * n) / max + '%'
   const axis = [0, 1, 2, 3, 4].map((i) => '<small>' + num((i * max) / 4) + '</small>').join('')
-  return `<div class="latency-key"><span>Letzte Antwort</span><span>Median bis P95</span><small>Bis zu 50 erfolgreiche Messungen je Server · in ms</small></div>
-  <div class="latency-range"><div class="latency-row scale"><span>Server / Protokoll</span><div>${axis}</div><span>Zuletzt</span></div>
-  ${rows
-    .map(
-      (m) => `<div class="latency-row" ${plotAttr} ${tipAttr(
-        m.name + ' · ' + m.protocol + (scope ? ' · ' + m.node : ''),
-        [
-          ['blue', 'Letzte Antwort', m.latest == null ? m.result : num(m.latest) + ' ms'],
-          ['range', 'Median', m.median == null ? '–' : num(m.median) + ' ms'],
-          ['range', 'P95', m.p95 == null ? '–' : num(m.p95) + ' ms'],
-          ['gray', 'Messungen', m.samples ?? '–'],
-        ],
-      )}>
-    <div><b>${esc(m.name)}</b><small>${esc(m.protocol)}${scope ? ' · ' + esc(m.node) : ''}</small></div>
-    <svg height="28" width="100%" role="img" aria-label="${m.samples ? 'Median ' + num(m.median) + ' ms, P95 ' + num(m.p95) + ' ms' : 'Keine Verteilung'}">
-      <line x2="100%" y1="14" y2="14" stroke="var(--line)"/>
-      ${[0, 25, 50, 75, 100].map((x) => `<line x1="${x}%" x2="${x}%" y1="3" y2="25" stroke="var(--line)"/>`).join('')}
-      ${m.samples ? `<g><line x1="${pct(m.median)}" x2="${pct(m.p95)}" y1="14" y2="14" stroke="#9cb9ff" stroke-width="9" stroke-linecap="round"/></g>` : ''}
-      ${m.latest != null ? `<circle cx="${pct(m.latest)}" cy="14" r="6" fill="var(--blue)" stroke="var(--panel)" stroke-width="2"></circle>` : ''}
-    </svg>
-    ${m.latest != null ? '<b>' + num(m.latest) + ' ms</b>' : badge(m.result, m.result === 'Ausstehend' ? '' : 'errors')}
-  </div>`,
-    )
-    .join('')}</div>`
+  const legend = `<div class="latency-key"><span>Letzte Antwort</span><span>Median bis P95</span><small>Bis zu 50 erfolgreiche Messungen je Knoten und Upstream · in ms</small></div>`
+  function renderGroup(group) {
+    const { name, protocol } = group[0]
+    const points = group.flatMap((m) => m.trace)
+    const from = Math.min(...points.map((p) => p[0]))
+    const to = Math.max(...points.map((p) => p[0]))
+    const span = to - from
+    const height = Math.max(1, ...points.map((p) => p[1]))
+    const fmt = new Date(from).toDateString() !== new Date(to).toDateString() ? traceDate : traceClock
+    const stamp = points.length ? fmt.format(from) + (span ? ' – ' + fmt.format(to) : '') : ''
+    const title = grouped
+      ? `<div class="upstream-heading">${icon('globe')}<b>${esc(name)}</b>${badge(protocol)}<small>${group.length} Knoten</small></div>`
+      : ''
+    function trace(m) {
+      if (!m.trace.length)
+        return `<small class="no-trace">${m.samples ? 'Verlauf nicht verfügbar' : 'Keine Messwerte'}</small>`
+      const coords = m.trace.map(([time, ms], i) => {
+        const pos = span ? (time - from) / span : (i + 1) / m.trace.length
+        return (pos * 240).toFixed(2) + ',' + (32 - (ms * 29) / height).toFixed(2)
+      })
+      const last = coords.at(-1).split(',')
+      return `<div class="upstream-trace" ${plotAttr} data-tip="" data-trace="${JSON.stringify(m.trace)}" data-start="${from}" data-span="${span}" role="img" aria-label="${esc(m.name + ' · ' + m.protocol + ' · ' + m.node)}">
+        <svg viewBox="0 0 240 36" preserveAspectRatio="none" width="100%" height="36" aria-hidden="true">
+          <path d="M0 33H240" stroke="var(--line)"/>
+          <polyline points="${coords.join(' ')}" fill="none" stroke="var(--blue)" stroke-width="1.8" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+          <circle cx="${last[0]}" cy="${last[1]}" r="3" fill="var(--blue)"/>
+        </svg><i class="trace-cursor"></i></div>`
+    }
+    function row(m) {
+      const label = grouped
+        ? `<div class="upstream-node">${icon('cluster')}<b>${esc(m.node)}</b></div>`
+        : `<div><b>${esc(m.name)}</b><small>${esc(m.protocol)}</small></div>`
+      const latest =
+        m.latest != null
+          ? '<b>' + num(m.latest) + ' ms</b>'
+          : badge(m.result, m.result === 'Ausstehend' ? '' : 'errors')
+      return `<div class="latency-row" ${plotAttr} ${tipAttr(m.name + ' · ' + m.protocol + ' · ' + m.node, [
+        ['blue', 'Letzte Antwort', m.latest == null ? m.result : num(m.latest) + ' ms'],
+        ['range', 'Median', m.median == null ? '–' : num(m.median) + ' ms'],
+        ['range', 'P95', m.p95 == null ? '–' : num(m.p95) + ' ms'],
+        ['gray', 'Messungen', m.samples ?? '–'],
+        ...(m.last ? [['gray', 'Zeitpunkt', traceDate.format(m.last)]] : []),
+      ])}>
+        ${label}
+        <div class="trace-cell">${trace(m)}</div>
+        <svg class="latency-bar" height="28" width="100%" role="img" aria-label="${m.samples ? 'Median ' + num(m.median) + ' ms, P95 ' + num(m.p95) + ' ms' : 'Keine Verteilung'}">
+          <line x2="100%" y1="14" y2="14" stroke="var(--line)"/>
+          ${[0, 25, 50, 75, 100].map((x) => `<line x1="${x}%" x2="${x}%" y1="3" y2="25" stroke="var(--line)"/>`).join('')}
+          ${m.samples ? `<line x1="${pct(m.median)}" x2="${pct(m.p95)}" y1="14" y2="14" stroke="#9cb9ff" stroke-width="9" stroke-linecap="round"/>` : ''}
+          ${m.latest != null ? `<circle cx="${pct(m.latest)}" cy="14" r="6" fill="var(--blue)" stroke="var(--panel)" stroke-width="2"/>` : ''}
+        </svg>
+        <div class="latency-last">${latest}${m.last ? '<small>' + traceClock.format(m.last) + '</small>' : ''}</div>
+      </div>`
+    }
+    const scale = `<div class="latency-row scale"><span>${grouped ? 'Knoten' : 'Server / Protokoll'}</span><span class="trace-title">Verlauf${stamp ? '<small>' + stamp + '</small>' : ''}</span><div>${axis}</div><span>Zuletzt</span></div>`
+    return `<section class="upstream-group"><div class="upstream-head">${title}${scale}</div>${group.map(row).join('')}</section>`
+  }
+  const groups = grouped
+    ? groupTimings(rows).map((group) =>
+        group.sort((a, b) => a.node.localeCompare(b.node, 'de', { numeric: true })),
+      )
+    : [rows.sort((a, b) => (a.latest ?? Infinity) - (b.latest ?? Infinity))]
+  return (
+    legend +
+    `<div class="latency-range${grouped ? ' grouped' : ''}">${groups.map(renderGroup).join('')}</div>`
+  )
 }
 function performanceCharts(series, state) {
   const eligible = series.reduce((a, p) => a + p.eligible, 0)
@@ -2309,6 +2428,7 @@ async function submitManagement(form, data) {
 }
 function render() {
   if (!state) return
+  const latencyScroll = page === 'dashboard' ? $('.latency-range')?.scrollTop : 0
   hideTip()
   const hash = location.hash.slice(1)
   page = Object.hasOwn(pages, hash) ? hash : 'dashboard'
@@ -2329,6 +2449,7 @@ function render() {
   ${locked ? '<p class="notice">Dieses Replikat übernimmt seine Einstellungen vom Hauptserver.</p>' : ''}
   ${{ dashboard, log: logs, retention, filters, rewrites, zones, upstreams, clients, cache, cluster, failover, updates, passkeys }[page]()}`
   updateNotice()
+  if (latencyScroll && $('.latency-range')) $('.latency-range').scrollTop = latencyScroll
   if (page === 'log') void records(true)
   if (page === 'cache') void showCache()
   if (locked)

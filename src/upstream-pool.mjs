@@ -19,14 +19,17 @@ export function upstreamPool(settings, exchange, { retryMs = 5000, hedgeMs = 100
       }
     return servers.map((server) => {
       const { sample, average, retryAt, samples } = state(server)
-      const sorted = samples
-        .filter((s) => s.time >= since && s.time < until)
-        .map((s) => s.ms)
-        .sort((a, b) => a - b)
+      // Preserve completion order for the time axis, sort a copy for percentiles.
+      const window = samples.filter((s) => s.time >= since && s.time < until).sort((a, b) => a.time - b.time)
+      const sorted = window.map((s) => s.ms).sort((a, b) => a - b)
+      const last = window.at(-1)
       const n = sorted.length
       return {
         server,
-        ...(sample?.checked >= since && sample.checked < until && sample),
+        ...(sample?.checked >= since && sample.checked < until
+          ? sample
+          : last && { checked: last.time, ms: last.ms, result: last.result }),
+        trace: window.map((s) => [s.time, s.ms]),
         average,
         retryAt: until > Date.now() ? retryAt : 0,
         samples: n,
@@ -75,7 +78,7 @@ export function upstreamPool(settings, exchange, { retryMs = 5000, hedgeMs = 100
       s.active--
       const ms = Math.round((performance.now() - started) * 10) / 10
       if (success) {
-        s.samples.push({ time: Date.now(), ms })
+        s.samples.push({ time: Date.now(), ms, result })
         if (s.samples.length > 50) s.samples.shift()
       }
       if (seq > s.seq && settings.value.upstreams.includes(source) && health.get(source) === s) {
