@@ -2533,8 +2533,9 @@ function updates() {
     'Installierte Version',
     `<div class="item"><h3>Resolvia ${esc(u.version)}</h3>${badge(u.docker ? 'Container' : u.hosted ? 'konsoleH' : 'Node.js', 'cached')}</div>
     ${u.failed ? '<p class="notice danger">Die neue Version konnte nicht starten. Die vorherige Version wurde wieder geladen.</p>' : ''}
-    <p>Automatische GitHub-Prüfung beim Start und alle sechs Stunden.</p>
-    <p>${u.busy ? 'GitHub wird geprüft …' : u.checked ? 'Letzte Prüfung · ' + date(u.checked) : 'Erste Prüfung steht aus.'}</p>
+    <p>GitHub-Prüfung beim Start und alle sechs Stunden.${u.docker ? '' : ' Diese Seite prüft beim Öffnen erneut, wenn der letzte Abruf länger als eine Minute zurückliegt.'}</p>
+    ${u.latest && !u.error ? '<p>Zuletzt von GitHub gemeldet · <strong>Resolvia ' + esc(u.latest) + '</strong></p>' : ''}
+    <p>${u.busy ? 'GitHub wird geprüft …' : u.checked ? 'Letzte Prüfung · ' + new Date(u.checked).toLocaleString('de-AT', { dateStyle: 'short', timeStyle: 'medium' }) : 'Erste Prüfung steht aus.'}</p>
     ${u.error ? '<p class="notice danger">' + esc(u.error) + '</p>' : ''}`,
   )
   if (u.pending)
@@ -2562,13 +2563,15 @@ docker compose up -d --wait resolvia</pre>`,
     card(
       info
         ? 'Resolvia ' + esc(info.version) + ' verfügbar'
-        : u.error
-          ? 'Prüfung nicht abgeschlossen'
-          : u.checked
-            ? 'Resolvia ist aktuell'
-            : 'Updates von GitHub',
+        : u.busy
+          ? 'Prüfung läuft …'
+          : u.error
+            ? 'Prüfung nicht abgeschlossen'
+            : u.checked
+              ? 'Bei der letzten Prüfung war kein Update verfügbar'
+              : 'Updates von GitHub',
       `<p>Neue Pakete werden im Hintergrund heruntergeladen und auf ihre Signatur geprüft. Erst deine Bestätigung startet die Installation.</p>
-    <form class="manage" id="checkRelease"><button type="submit" class="primary">Jetzt prüfen</button><p class="danger" role="alert"></p></form>
+    <form class="manage" id="checkRelease"><button type="submit" class="primary" ${u.busy ? 'disabled' : ''}>${u.busy ? 'Prüfung läuft …' : 'Jetzt prüfen'}</button><p class="danger" role="alert"></p></form>
     <div id="releasePreview" aria-live="polite">${
       info
         ? badge('Heruntergeladen · Signatur gültig', 'forward') +
@@ -2592,8 +2595,14 @@ docker compose up -d --wait resolvia</pre>`,
 async function submitManagement(form, data) {
   const action = form.dataset.manage
   if (form.id === 'checkRelease') {
-    await api('updates', { action: 'check' })
-    await load()
+    const button = form.querySelector('button')
+    button.textContent = 'Prüfung läuft …'
+    try {
+      await api('updates', { action: 'check' })
+      await load()
+    } finally {
+      button.textContent = 'Jetzt prüfen'
+    }
     return
   }
   if (action === 'install') {
@@ -2647,6 +2656,7 @@ function render() {
   const latencyScroll = page === 'dashboard' ? $('.latency-range')?.scrollTop : 0
   hideTip()
   const hash = location.hash.slice(1)
+  const enteringUpdates = hash === 'updates' && page !== 'updates'
   page = Object.hasOwn(pages, hash) ? hash : 'dashboard'
   document.title = pages[page] + ' · Resolvia'
   $('nav')
@@ -2668,6 +2678,15 @@ function render() {
   if (latencyScroll && $('.latency-range')) $('.latency-range').scrollTop = latencyScroll
   if (page === 'log') void records(true)
   if (page === 'upstreams') checkServers()
+  if (
+    enteringUpdates &&
+    state.updates &&
+    !state.updates.busy &&
+    !state.updates.pending &&
+    !state.updates.docker &&
+    Date.now() - state.updates.checked > 60000
+  )
+    $('#checkRelease')?.requestSubmit()
   if (page === 'cache') void showCache()
   if (locked)
     $('#content')
@@ -2737,11 +2756,7 @@ async function load(auto = false) {
     state?.config.logging !== data.config.logging || state?.config.queryLimit !== data.config.queryLimit
   state = data
   if (auto && updateChanged) updateNotice()
-  if (
-    auto &&
-    ((page === 'updates' && updateChanged && !$('#releasePreview form')) || (page === 'log' && logChanged))
-  )
-    auto = false
+  if (auto && ((page === 'updates' && updateChanged) || (page === 'log' && logChanged))) auto = false
   stopLoginKey()
   $('#login').hidden = true
   $('#shell').hidden = false

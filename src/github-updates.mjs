@@ -1,4 +1,4 @@
-import { createHash, verify } from 'node:crypto'
+import { createHash, randomUUID, verify } from 'node:crypto'
 const source = 'https://raw.githubusercontent.com/robotsox/Resolvia/updates/'
 const publicKey = `-----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEAtn3JUzr/xKn5VPB+oMiF1JOu5d5aMU4aBLlXDVXak1w=
@@ -9,7 +9,11 @@ const versionNumber = (version) => {
   return version.split('.').reduce((n, x) => n * 10000 + Number(x), 0)
 }
 async function download(name, limit) {
-  const res = await fetch(source + name, {
+  // The branch manifest changes in place. Keep immutable package URLs stable.
+  const url = new URL(source + name)
+  if (name === 'latest.json') url.searchParams.set('check', randomUUID())
+  const res = await fetch(url, {
+    cache: 'no-store',
     redirect: 'error',
     signal: AbortSignal.timeout(25000),
     headers: { 'user-agent': 'Resolvia-Updater' },
@@ -62,8 +66,12 @@ export function githubUpdates(loader, get = download, key = publicKey) {
       )
         throw Error()
       const next = versionNumber(meta.version)
-      if (next <= versionNumber(version)) {
-        if (ready) throw Error()
+      if (next < versionNumber(version) || (latest && next < versionNumber(latest))) {
+        error =
+          'GitHub meldet einen älteren Stand (' + meta.version + '). Bitte die Prüfung später wiederholen.'
+        return
+      }
+      if (next === versionNumber(version)) {
         latest = meta.version
       } else if (docker) {
         latest = meta.version
@@ -114,7 +122,9 @@ export function githubUpdates(loader, get = download, key = publicKey) {
     }
   }
   function schedule() {
-    const initial = setTimeout(check, 5000).unref()
+    const initial = setTimeout(() => {
+      if (!checked) void check()
+    }, 5000).unref()
     const periodic = setInterval(check, 6 * 3600000).unref()
     return () => {
       clearTimeout(initial)

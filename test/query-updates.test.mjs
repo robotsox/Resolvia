@@ -196,3 +196,51 @@ test('konsoleH behält den Handler bei zwei signierten Updates und einem fehlerh
   assert.equal(env.stops, 3)
   await service.stop()
 })
+
+test('Versionsprüfung umgeht alte Feed-Antworten und behält das neueste geprüfte Paket', async (t) => {
+  const { publicKey: key, privateKey } = generateKeyPairSync('ed25519')
+  const dir = folder(t)
+  const create = (version) => {
+    const files = { 'src/start.mjs': 'YQ==', 'public/index.html': 'Yg==' }
+    const data = Buffer.from(JSON.stringify({ version, product: 'Resolvia', runtime: runtimeHash(), files }))
+    const bytes = Buffer.concat([sign(null, data, privateKey), data])
+    const sha256 = sha(bytes)
+    const signature = sign(
+      null,
+      Buffer.from(JSON.stringify(['Resolvia', version, sha256])),
+      privateKey,
+    ).toString('base64')
+    return { bytes, meta: JSON.stringify({ version, sha256, signature }) }
+  }
+  const installed = JSON.parse(readFileSync(new URL('../package.json', import.meta.url))).version
+  const old = create(installed)
+  const next = create('1.2.3')
+  const seen = new Set()
+  let packages = 0
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(options.cache, 'no-store')
+    assert.equal(options.redirect, 'error')
+    assert.equal(url.origin, 'https://raw.githubusercontent.com')
+    if (url.pathname.endsWith('/latest.json')) {
+      assert(url.searchParams.get('check'))
+      seen.add(url.href)
+      return new Response(seen.size === 2 ? next.meta : old.meta)
+    }
+    assert.equal(url.pathname, '/robotsox/Resolvia/updates/Resolvia-1.2.3.resolvia')
+    assert.equal(url.search, '')
+    packages++
+    return new Response(next.bytes)
+  })
+  const api = githubUpdates(updater({ dir, key, docker: false, hosted: true }), undefined, key)
+  const first = await api.action({ action: 'check' })
+  assert.equal(first.latest, installed)
+  assert.equal(first.newer, false)
+  const second = await api.action({ action: 'check' })
+  assert.equal(second.available.version, '1.2.3')
+  const stale = await api.action({ action: 'check' })
+  assert.match(stale.error, /älteren Stand/)
+  assert.equal(stale.latest, '1.2.3')
+  assert.equal(stale.available.hash, second.available.hash)
+  assert.equal(seen.size, 3)
+  assert.equal(packages, 1)
+})
