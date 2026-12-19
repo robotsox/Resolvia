@@ -1,0 +1,116 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { settings } from '../src/settings.mjs'
+import { statistics, report } from '../src/statistics.mjs'
+import { resolver } from '../src/resolver.mjs'
+import { makeQuery, localReply } from '../src/wire.mjs'
+
+const hour = 3600000
+function clock(t) {
+  let time = Date.UTC(2026, 6, 7, 0)
+  t.mock.method(Date, 'now', () => time)
+  return (hours) => {
+    time += hours * hour
+  }
+}
+const exchange = async (_, p, q) => ({
+  data: localReply(p, q, 0),
+  code: 0,
+  aliases: [],
+  addresses: [],
+  ttl: 0,
+})
+
+test('Die Zeitwahl trennt Ranglisten, Beziehungen, Antwortzeiten und Minuten im Cluster', async (t) => {
+  const advance = clock(t)
+  const cfg = settings(null)
+  await cfg.update({ action: 'rules', allow: '', deny: 'ads.example' })
+  const dns = resolver(cfg, exchange)
+  t.after(() => dns.closePool())
+  const main = statistics(
+    { state: () => ({ name: 'one', role: 'primary', peers: [{ name: 'two' }] }) },
+    dns,
+    cfg,
+  )
+  const secondary = statistics(
+    {
+      state: () => ({ name: 'two', role: 'replica' }),
+      stats: async (json, view, detailed) => main.receive('two', structuredClone(json), view, detailed),
+    },
+    dns,
+    cfg,
+  )
+  await dns.answer(makeQuery('old.example'), 'UDP', 'laptop')
+  advance(6)
+  await dns.answer(makeQuery('middle.example'), 'UDP', 'laptop')
+  advance(2)
+  await dns.answer(makeQuery('ads.example'), 'UDP', 'laptop')
+  await secondary.publish()
+  for (const [period, expected] of [
+    [4, 1],
+    [24, 2],
+    [96, 3],
+  ]) {
+    const snap = dns.snapshot(500, 6, true, period)
+    assert.equal(snap.log.length, expected)
+    assert.equal(snap.upstreamTimings[0].samples, expected - 1)
+    assert.equal((await dns.relations({ field: 'client', name: 'laptop', period })).rows.length, expected)
+    for (const node of [main, secondary]) {
+      const { data, rows, missing } = await node.view('*', true, period)
+      assert.deepEqual(missing, [])
+      assert.deepEqual(
+        rows.map((r) => r.total),
+        [expected, expected],
+      )
+      assert.deepEqual(data.leaders[0], [['laptop', expected * 2]])
+      assert.equal(data.details[0][0][0], expected * 2)
+      assert.equal(data.domainRanks[0].length, expected - 1)
+      assert.equal(data.domainRanks[1][0][1], 2)
+      assert.equal(
+        data.minuteTotals.slice(-period * 15).reduce((a, b) => a + b, 0),
+        expected * 2,
+      )
+      assert.equal((await node.view('two', false, period)).data.leaders[0][0][1], expected)
+    }
+  }
+  await assert.rejects(dns.relations({ field: 'client', name: 'laptop', period: 10 }))
+  const legacy = { ...dns.snapshot(), cacheLimit: 10 }
+  delete legacy.minuteTotals
+  main.receive('two', legacy)
+  assert.deepEqual((await main.view('*', false, 4)).missing, ['two'])
+  assert.deepEqual((await main.view('*')).missing, [])
+  assert.throws(() => report({ ...legacy, minuteTotals: [-1] }))
+})
+
+test('Minutenwerte bleiben nach dem Neustart verfügbar und respektieren die Aufbewahrung', async (t) => {
+  const advance = clock(t)
+  const dir = mkdtempSync(join(tmpdir(), 'resolvia-period-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const cfg = settings(dir)
+  function start() {
+    const dns = resolver(cfg, exchange, undefined, dir)
+    t.after(() => {
+      dns.closePool()
+      dns.closeQueries()
+    })
+    return dns
+  }
+  const first = start()
+  await first.answer(makeQuery('old.example'), 'UDP', 'client')
+  first.checkpoint()
+  first.closeQueries()
+  advance(7)
+  const next = start()
+  const counts = next.snapshot().minuteTotals
+  assert.equal(counts.length, 1440)
+  assert.equal(counts.at(-422), null)
+  assert.equal(counts.at(-421), 1)
+  assert.equal(counts.at(-420), 0)
+  await cfg.update({ action: 'retention', retentionHours: 1, domainHours: 1, clientHours: 1 })
+  next.checkpoint()
+  assert.equal(next.snapshot().minuteTotals.at(-421), null)
+  assert.equal(next.snapshot().minuteTotals.at(-61), null)
+})

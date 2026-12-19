@@ -79,6 +79,26 @@ function buckets(values, length, step, keys) {
 }
 // Whitelist fields in both directions. Never transfer logs, access keys or upstream paths.
 export function report(data, aggregate = false, detailed = false) {
+  if (data.minuteTotals !== undefined) check(data.minuteTotals.length === 1440)
+  const minuteTotals = data.minuteTotals
+    ? list(data.minuteTotals, 1440, (n) => (n === null ? null : number(n)))
+    : undefined
+  return {
+    series: buckets(data.series, 96, 900000, fields),
+    perMinute: buckets(data.perMinute, 60, 60000, ['total']),
+    daily: list(data.daily ?? [], 91, (day) => {
+      check(day.time % 86400000 === 0)
+      return Object.fromEntries(
+        ['time', ...fields].map((k) => [k, number(k === 'rewritten' ? (day[k] ?? 0) : day[k])]),
+      )
+    }),
+    ...windowReport(data, aggregate, detailed),
+    minuteTotals,
+    cacheSize: number(data.cacheSize),
+    cacheLimit: number(data.cacheLimit),
+  }
+}
+function windowReport(data, aggregate = false, detailed = false) {
   check(data.leaders.length === 3)
   if (data.domainRanks !== undefined) check(data.domainRanks.length === 2)
   const limit = aggregate && !detailed ? 5 : maxRanks
@@ -97,17 +117,7 @@ export function report(data, aggregate = false, detailed = false) {
       })
     })
   return {
-    series: buckets(data.series, 96, 900000, fields),
-    perMinute: buckets(data.perMinute, 60, 60000, ['total']),
-    daily: list(data.daily ?? [], 91, (day) => {
-      check(day.time % 86400000 === 0)
-      return Object.fromEntries(
-        ['time', ...fields].map((k) => [k, number(k === 'rewritten' ? (day[k] ?? 0) : day[k])]),
-      )
-    }),
     shared: number(data.shared),
-    cacheSize: number(data.cacheSize),
-    cacheLimit: number(data.cacheLimit),
     truncated: !!data.truncated,
     ...(details && { details }),
     domainRanks: list(data.domainRanks ?? [[], []], 2, (rows) =>
@@ -173,7 +183,16 @@ function combine(rows, template, detailed) {
         if (target) for (const k of keys) target[k] += slot[k]
       }
   }
+  // Minute arrays end at the last timestamp in the legacy one-hour report.
+  result.minuteTotals = Array(1440).fill(null)
+  const end = template.perMinute.at(-1).time
   for (const { node, data } of rows) {
+    const totals = data.minuteTotals ?? data.perMinute.map((p) => p.total)
+    const offset = 1440 - totals.length + (data.perMinute.at(-1).time - end) / 60000
+    totals.forEach((value, i) => {
+      const j = i + offset
+      if (value !== null && j >= 0 && j < 1440) result.minuteTotals[j] = (result.minuteTotals[j] ?? 0) + value
+    })
     for (const k of ['shared', 'cacheSize', 'cacheLimit']) result[k] += data[k]
     result.upstreamTimings.push(...data.upstreamTimings.map((m) => ({ ...m, node })))
     result.truncated ||= data.truncated
@@ -214,9 +233,7 @@ export function statistics(cluster, dns, config, now = Date.now) {
   const peers = new Map()
   let remote = [],
     busy = false
-  function local(detailed = true) {
-    const data = dns.snapshot(maxRanks + 1, 0, detailed)
-    data.cacheLimit = config.value.cache === false ? 0 : config.value.cacheLimit
+  function limitRanks(data) {
     data.truncated = [...data.leaders, ...data.domainRanks].some(
       (rows) => rows.length > maxRanks || rows.some(([key]) => key.length > 256),
     )
@@ -228,7 +245,18 @@ export function statistics(cluster, dns, config, now = Date.now) {
         data.details[i] = data.details[i].filter((_, j) => rows[j][0].length <= 256).slice(0, maxRanks)
       return rows.filter(([key]) => key.length <= 256).slice(0, maxRanks)
     })
-    return report(data)
+    return data
+  }
+  function local(detailed = true, period = 96, publish = false) {
+    const data = dns.snapshot(maxRanks + 1, 0, detailed, period, publish)
+    data.cacheLimit = config.value.cache === false ? 0 : config.value.cacheLimit
+    const result = report(limitRanks(data))
+    if (publish)
+      result.windows = {
+        4: windowReport(limitRanks(data.windows[4])),
+        24: windowReport(limitRanks(data.windows[24])),
+      }
+    return result
   }
   function hosts() {
     const c = cluster.state()
@@ -236,36 +264,41 @@ export function statistics(cluster, dns, config, now = Date.now) {
       ? [...new Set([c.name, ...remote])]
       : [c.name, ...(c.peers ?? []).map((p) => p.name)]
   }
-  const broker = relationBroker(cluster, dns, hosts, (node) => {
+  const broker = relationBroker(cluster, dns, hosts, (node, period = 96) => {
     const item = peers.get(node)
-    return item?.relations && now() - item.seen <= 90000
+    return item?.relations && (period === 96 || item.windows?.[period]) && now() - item.seen <= 90000
   })
   function forget(node) {
     broker.forget(node)
     peers.delete(node)
   }
-  function primary(view, detailed) {
+  function primary(view, detailed, period = 96) {
+    check([4, 24, 96].includes(period))
     const all = hosts(),
       time = now()
     for (const [key, item] of peers) if (!all.includes(key) || time - item.seen > 90000) forget(key)
     if (!view) return { hosts: all }
-    const data = local(detailed === true),
+    const data = local(detailed === true, period),
       rows = [],
       missing = []
     if (view !== '*') check(all.includes(view))
     for (const node of all) {
       if (view !== '*' && node !== view) continue
       const item = node === all[0] ? { seen: time, data } : peers.get(node)
-      if (item) rows.push({ node, ...item })
-      else missing.push(node)
+      if (item && (node === all[0] || period === 96 || item.windows?.[period])) {
+        const selected =
+          node === all[0] || period === 96 ? item.data : { ...item.data, ...item.windows[period] }
+        rows.push({ node, seen: item.seen, data: selected })
+      } else missing.push(node)
     }
     return {
       hosts: all,
+      period,
       missing,
       rows: rows.map(({ node, seen, data }) => ({
         node,
         seen,
-        total: data.series.reduce((a, b) => a + b.total, 0),
+        total: data.series.slice(-period).reduce((a, b) => a + b.total, 0),
         cacheSize: data.cacheSize,
       })),
       data: rows.length ? combine(rows, data, detailed) : null,
@@ -275,14 +308,20 @@ export function statistics(cluster, dns, config, now = Date.now) {
     const all = hosts()
     check(node !== all[0] && all.includes(node))
     const relations = input.relations === 1
-    peers.set(node, { seen: now(), data: report(input), relations })
-    const response = primary(view, detailed)
+    const windows = {}
+    if (input.windows) for (const period of [4, 24]) windows[period] = windowReport(input.windows[period])
+    check([4, 24, 96].includes(input.period ?? 96))
+    peers.set(node, { seen: now(), data: report(input), relations, windows })
+    const response = primary(view, detailed, input.period)
     if (relations) response.jobs = broker.tasks(node)
     return response
   }
-  async function exchange(view, detailed) {
+  async function exchange(view, detailed, period = 96) {
     const exchangeStats = cluster.stats
-    const result = await exchangeStats({ ...local(), relations: 1 }, view, detailed)
+    // Keep the 24-hour report readable by older masters. Short windows have
+    // independent top-N rankings, never inferred from the last activity.
+    const result = await exchangeStats({ ...local(true, 96, true), relations: 1, period }, view, detailed)
+    if (view) check((result.period ?? 96) === period)
     check(cluster.stats === exchangeStats)
     remote = list(result.hosts, 101, name)
     if (result.jobs?.length) void broker.runJobs(exchangeStats, result.jobs).catch(() => {})
@@ -309,11 +348,12 @@ export function statistics(cluster, dns, config, now = Date.now) {
       busy = false
     }
   }
-  async function view(scope, detailed = false) {
+  async function view(scope, detailed = false, period = 96) {
     if (!scope) return
     try {
       if (scope !== '*') name(scope)
-      return cluster.stats ? await exchange(scope, detailed) : primary(scope, detailed)
+      check([4, 24, 96].includes(period))
+      return cluster.stats ? await exchange(scope, detailed, period) : primary(scope, detailed, period)
     } catch {
       return { error: true }
     }

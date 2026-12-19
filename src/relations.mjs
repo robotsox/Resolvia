@@ -7,7 +7,8 @@ export function outcomeOf(event) {
   if (event.kind === 'blocked') return 'blocked'
   if (event.status === 'NOERROR' && ['forward', 'cached', 'rewritten'].includes(event.kind)) return 'allowed'
 }
-export function relationFilter({ field, name, alias = false, range = 'dashboard', outcome }) {
+export function relationFilter({ field, name, alias = false, range = 'dashboard', outcome, period = 96 }) {
+  check([4, 24, 96].includes(period))
   check(outcome === undefined || ['allowed', 'blocked'].includes(outcome))
   check(
     ['client', 'domain'].includes(field) &&
@@ -21,7 +22,7 @@ export function relationFilter({ field, name, alias = false, range = 'dashboard'
     ['dashboard', 'log'].includes(range) ||
       (Number.isSafeInteger(range) && range > 0 && range % 86400000 === 0),
   )
-  return { field, name, alias, range, ...(outcome && { outcome }) }
+  return { field, name, alias, range, ...(period !== 96 && { period }), ...(outcome && { outcome }) }
 }
 const limit = 500
 const fields = ['total', 'blocked', 'cached', 'errors', 'elapsed', 'last']
@@ -157,8 +158,8 @@ export function relationBroker(cluster, dns, hosts, available) {
     }
     check(pending.size < 4)
     const selected = hosts().filter((n) => view === '*' || n === view)
-    const missing = selected.filter((n) => n !== local && !available(n))
-    const nodes = new Set(selected.filter((n) => n !== local && available(n)))
+    const missing = selected.filter((n) => n !== local && !available(n, filter.period))
+    const nodes = new Set(selected.filter((n) => n !== local && available(n, filter.period)))
     const id = randomUUID()
     const waiting = new Promise((resolve) => {
       if (!nodes.size) return resolve()

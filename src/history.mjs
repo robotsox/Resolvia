@@ -32,6 +32,7 @@ export function historyStore(settings, dir, clock = Date.now) {
   const bucket = (key, kind) => storage(folder, undefined, kind + '-' + key, 'statistics')
   const dirty = new Set(),
     saved = new Map()
+  let firstMinute = Math.floor(clock() / 60000)
   let changed = false,
     failed = false,
     generation = 0,
@@ -55,9 +56,11 @@ export function historyStore(settings, dir, clock = Date.now) {
   function prune() {
     const limit = limits()
     const minute = Math.floor(clock() / 60000)
+    const earliest = minute - Math.min(24, settings.value.retentionHours ?? 24) * 60 + 1
+    firstMinute = Math.min(minute, Math.max(firstMinute, earliest))
     for (const [map, from, to] of [
       [history, limit.history, limit.now],
-      [minutes, minute - 59, minute],
+      [minutes, earliest, minute],
     ]) {
       for (const key of map.keys()) {
         if (key >= from && key <= to) continue
@@ -107,6 +110,7 @@ export function historyStore(settings, dir, clock = Date.now) {
         version: 1,
         history: Array.from(history, ([key, v]) => [key, ...fields.map((f) => v[f])]),
         minutes: [...minutes],
+        firstMinute,
       })
       dirty.clear()
       changed = failed = false
@@ -133,6 +137,8 @@ export function historyStore(settings, dir, clock = Date.now) {
         for (const [key, ...values] of data.history)
           history.set(key, Object.fromEntries(fields.map((field, i) => [field, values[i] ?? 0])))
         for (const [key, value] of data.minutes) minutes.set(key, value)
+        // Older versions retained a single hour. Don't invent older zero counts.
+        firstMinute = data.firstMinute ?? Math.min(firstMinute, ...minutes.keys())
       }
       for (const name of readdirSync(folder)) {
         if (/^(statistics|(?:clients|domains|upstreams)-\d+)\.enc\.tmp$/.test(name)) {
@@ -235,5 +241,18 @@ export function historyStore(settings, dir, clock = Date.now) {
     changed = true
     checkpoint(true)
   }
-  return { history, minutes, rankings, record, slot, summary, clearNames, checkpoint, dayRanks }
+  return {
+    history,
+    minutes,
+    get firstMinute() {
+      return firstMinute
+    },
+    rankings,
+    record,
+    slot,
+    summary,
+    clearNames,
+    checkpoint,
+    dayRanks,
+  }
 }

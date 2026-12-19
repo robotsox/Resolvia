@@ -140,9 +140,9 @@ export function resolver(settings, exchange = forward, now = () => performance.n
   const { timings, benchmark, request, closePool } = upstreamPool(settings, exchange)
   const pending = new Map()
   let latestHit
-  function snapshot(max = 5, logLimit = 1000, detailed = false) {
+  function snapshot(max = 5, logLimit = 1000, detailed = false, period = 96, includeWindows = false) {
     prune()
-    const { totals, daily, storageError } = stats.summary()
+    const { daily, storageError } = stats.summary()
     const now = Math.floor(Date.now() / interval)
     const series = Array.from({ length: 96 }, (_, i) => {
       const key = now - 95 + i
@@ -163,22 +163,36 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       time: (minute - 59 + i) * 60000,
       total: minutes.get(minute - 59 + i) ?? 0,
     }))
-    const details = detailed ? [] : undefined
-    const split = domainRanks()
-    const leaders = ['clients', 'upstreams', 'domains'].map((category) =>
-      top(category, now - 95, max, details, split),
-    )
+    const minuteTotals = Array.from({ length: 1440 }, (_, i) => {
+      const key = minute - 1439 + i
+      return key < stats.firstMinute ? null : (minutes.get(key) ?? 0)
+    })
+    // Build additional rank windows from the same clock, without re-reading the
+    // cache, retention history or minute array for every cluster report.
+    function windowStats(length) {
+      const cutoff = now - length + 1
+      const details = detailed ? [] : undefined
+      const split = domainRanks()
+      const leaders = ['clients', 'upstreams', 'domains'].map((category) =>
+        top(category, cutoff, max, details, split),
+      )
+      return {
+        leaders,
+        domainRanks: split.top(max),
+        ...(details && { details }),
+        shared: series.slice(-length).reduce((sum, p) => sum + (p.shared ?? 0), 0),
+        upstreamTimings: timings(cutoff * interval),
+      }
+    }
     return {
       series,
       perMinute,
-      leaders,
-      domainRanks: split.top(max),
-      ...(details && { details }),
-      shared: totals.shared,
+      minuteTotals,
+      ...windowStats(period),
+      ...(includeWindows && { windows: { 4: windowStats(4), 24: windowStats(24) } }),
       daily,
       storageError: storageError || queries.failed || !!transfer?.failed,
-      upstreamTimings: timings(),
-      log: queries.latest(logLimit),
+      log: queries.latest(logLimit).filter((row) => row.time >= (now - period + 1) * interval),
       cacheSize: cache.size,
     }
   }

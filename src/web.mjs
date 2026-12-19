@@ -169,7 +169,7 @@ export function web({
           return send(200, { jobs: stats.tasks(node) })
         }
         if (!canReport()) return error(429, 'Zu viele Anfragen')
-        const data = await read(req, 1024 * 1024)
+        const data = await read(req, 4 * 1024 * 1024)
         if (!authorized()) return error(403, 'Kein Zugriff')
         const operation = url.searchParams.get('operation')
         if (operation === 'result') return send(200, stats.deliver(node, JSON.parse(data)))
@@ -367,12 +367,15 @@ export function web({
         if (!authenticated() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
         return send(200, url.searchParams.has('names') ? decorate({ leaders: rows }) : rows)
       }
+      const period = Number(url.searchParams.get('period') ?? 96)
+      if ((path === '/api/rankings' || path === '/api/state') && ![4, 24, 96].includes(period))
+        return error(400, 'Ungültiger Zeitraum.')
       if (path === '/api/rankings' && req.method === 'GET') {
         const membership = cluster.identity
         const scope = url.searchParams.get('view')
-        const view = scope ? await stats?.view(scope, true) : null
+        const view = scope ? await stats?.view(scope, true, period) : null
         if (!authenticated() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
-        const data = scope ? view?.data : dns.snapshot(501, 0, true)
+        const data = scope ? view?.data : dns.snapshot(501, 0, true, period)
         if (!data) return error(503, 'Kein aktueller Bericht verfügbar.')
         return send(
           200,
@@ -391,7 +394,9 @@ export function web({
           200,
           decorate({
             dashboard:
-              cluster.state().role === 'single' ? undefined : await stats?.view(url.searchParams.get('view')),
+              cluster.state().role === 'single'
+                ? undefined
+                : await stats?.view(url.searchParams.get('view'), false, period),
             hosts: stats?.hosts(),
             cluster: cluster.state(),
             passkeys: passkeys?.state(),
@@ -407,7 +412,7 @@ export function web({
             listLimits: settings.listLimits,
             services,
             uptime: Math.floor(process.uptime()),
-            ...dns.snapshot(5, 6),
+            ...dns.snapshot(5, 6, false, period),
           }),
         )
       if (!post) return error(405, 'POST verwenden')

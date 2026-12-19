@@ -449,6 +449,30 @@ header button {
 .axis {
   justify-content: space-between;
 }
+.page-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+#period {
+  width: auto;
+  min-width: 155px;
+}
+.missing-minutes {
+  margin-top: 12px;
+  font-size: 13px;
+}
+@media (max-width: 570px) {
+  .page-actions:has(#period) {
+    width: 100%;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  #period {
+    min-width: 0;
+  }
+}
 .heading {
   min-height: 45px;
 }
@@ -599,14 +623,121 @@ dialog {
   color: var(--ink);
   font-weight: 500;
 }
-.bars {
-  width: 100%;
-  height: 125px;
-  fill: #465fff;
-  border-bottom: 1px solid var(--line);
+.time-line {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+  margin-top: 24px;
+  font-variant-numeric: tabular-nums;
 }
-.bars rect:hover {
-  fill: #8098f9;
+.time-scale {
+  display: flex;
+  flex-direction: column;
+  align-items: end;
+  justify-content: space-between;
+  margin-block: -8px;
+}
+.time-line small {
+  color: var(--gray);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.time-axis {
+  grid-column: 2;
+  display: flex;
+  justify-content: space-between;
+}
+.time-line svg {
+  display: block;
+  width: 100%;
+  height: 150px;
+  overflow: visible;
+}
+#response-line svg {
+  height: clamp(185px, 34dvh, 350px);
+}
+.time-line path {
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+.time-line .grid-lines {
+  stroke: var(--line);
+  stroke-dasharray: 4 4;
+}
+.time-line :is(.curve, .end-point, .focus-point) {
+  fill: none;
+  stroke: var(--blue);
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  stroke-width: 2.5;
+}
+.time-line .end-point {
+  stroke-width: 7;
+}
+.time-line .focus-point {
+  stroke-width: 10;
+}
+.time-line .guide {
+  stroke: var(--accent);
+  stroke-dasharray: 4 3;
+}
+.time-line g:not(.tip-active) path {
+  visibility: hidden;
+}
+.response-metrics {
+  display: flex;
+  gap: 16px 38px;
+  flex-wrap: wrap;
+  padding: 16px 0;
+  border-top: 1px solid var(--line);
+}
+.response-metrics strong {
+  display: block;
+  margin-top: 4px;
+  font-size: 22px;
+  color: var(--text);
+  font-weight: 600;
+}
+.response-metrics > div:first-child strong {
+  color: var(--accent);
+}
+.response-key {
+  margin-top: 22px;
+  color: var(--gray);
+}
+.response-key::before {
+  content: '';
+  display: inline-block;
+  vertical-align: middle;
+  width: 18px;
+  height: 3px;
+  border-radius: 2px;
+  margin-right: 8px;
+  background: var(--blue);
+}
+@media (max-width: 580px) {
+  .response-metrics {
+    gap: 12px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .response-metrics > div:first-child {
+    grid-column: 1/-1;
+  }
+  .response-metrics strong {
+    font-size: 17px;
+  }
+  .response-metrics small {
+    font-size: 12px;
+  }
+  .time-line {
+    gap: 10px;
+  }
+  .time-axis small:nth-child(2):nth-last-child(4),
+  .time-axis small:nth-child(4):not(:last-child) {
+    display: none;
+  }
 }
 .axis {
   display: flex;
@@ -2096,9 +2227,7 @@ body:has(#insight[open]) {
   cursor: crosshair;
 }
 .chart rect.tip-active,
-.trend rect.tip-active,
-.bars rect.tip-active,
-.bars g rect:last-child:hover {
+.trend rect.tip-active {
   fill: #465fff1a;
 }
 .latency-row.tip-active {

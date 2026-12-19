@@ -129,7 +129,11 @@ Unter **DNS-Umschreibungen → Neue Regel** den Namen, Typ, Ziel und die TTL in 
 
 Für eine Clusterabfrage sendet der Hauptserver den ausgewählten Namen an die beteiligten Knoten. Diese liefern gruppierte Zähler, aufsummierte Antwortzeit und letzten Zeitpunkt zurück. Damit können angemeldete Administratoren auf vertrauenswürdigen Clusterknoten erkennen, welche Namen und Domains zusammengehören. Die erste Auswertung wartet bis zu 25 Sekunden auf Berichte. Für Folgeabfragen prüfen die beteiligten Replikate 30 Sekunden lang alle zwei Sekunden, ob weitere Abfragen vorliegen. Fehlende Berichte werden angezeigt.
 
-Im **Abfrageverlauf** sind Cache-Treffer grün dargestellt und in der blauen Gesamtzahl enthalten. Die Detailansicht zeigt die ausgewählten 15-Minuten-Intervalle. Die Cache-Trefferquote bezieht sich auf cachefähige Anfragen. **Upstream-Antwortzeiten** vergleicht pro Host und Protokoll die letzte Antwort mit dem Bereich vom Median bis zum 95. Perzentil. Einbezogen werden bis zu 50 erfolgreiche Messungen einschließlich der Serverprüfungen seit dem Start. Pausierte Server werden gekennzeichnet.
+Ab 0.5.4 gilt die Zeitauswahl oben rechts für das gesamte Dashboard. Die letzten 1, 6 oder 24 Stunden umfassen das laufende und die vorangegangenen 15-Minuten-Intervalle. Bei den Minutenzahlen zählt die laufende Minute mit. Kurze Aufbewahrungsfristen können die verfügbare Historie verkürzen. Ältere Clusterknoten ohne passende Kurzberichte werden als fehlend angezeigt. Die aktuelle Cache-Belegung und der Failover-Status bleiben Live-Werte.
+
+Die Kachel **Ø Antwortzeit** öffnet ein Liniendiagramm für den gewählten Knoten oder Cluster und Zeitraum. Jeder Punkt zeigt den Mittelwert eines 15-Minuten-Intervalls einschließlich der Cache-Treffer. Intervalle ohne Anfragen bleiben leer. Der Gesamtmittelwert gewichtet jede Anfrage gleich. **Abfragen pro Minute** zeigt die letzten 60, 360 oder 1.440 Minuten als Linie. Der letzte Punkt enthält die bisher gezählten Abfragen der laufenden Minute.
+
+Im **Abfrageverlauf** sind Cache-Treffer grün dargestellt und in der blauen Gesamtzahl enthalten. Die Detailansicht zeigt die ausgewählten 15-Minuten-Intervalle. Die Cache-Trefferquote bezieht sich auf cachefähige Anfragen. **Upstream-Antwortzeiten** vergleicht pro Host und Protokoll die letzte Antwort mit dem Bereich vom Median bis zum 95. Perzentil. Einbezogen werden bis zu 50 erfolgreiche Messungen einschließlich der Serverprüfungen im gewählten Zeitraum seit dem Start. Pausierte Server werden gekennzeichnet.
 
 ## Statistiken speichern und löschen
 
@@ -143,7 +147,7 @@ Bei aktivierter Protokollierung speichert Resolvia ab 0.4.4 vollständige Abfrag
 
 Auf dem Hauptserver speichern. Die Replikate wenden die Fristen beim Abgleich an. Ältere Daten entfallen beim Verkürzen sofort, beim regulären Ablauf für Statistiken in Viertelstundenblöcken und für Einzelabfragen bei der nächsten Bereinigung (alle 30 Sekunden). Eine spätere Verlängerung holt gelöschte Werte nicht zurück. Bei deaktivierter Protokollierung bleiben die anonymen Zähler aktiv. **Leeren** entfernt die lokalen Einzelabfragen und alle gespeicherten Ranglisten dieses Knotens.
 
-Das Dashboard zeigt die letzten 60 Minuten, bis zu 24 Stunden Verlauf und die Tagesübersicht in UTC für den gewählten Host oder das Cluster. Unter **Abfrageprotokoll → Ranglisten dieses Servers** einen UTC-Tag für ältere Top-Clients, Upstreams und Domains wählen. Die Dateien werden alle 30 Sekunden und beim regulären Beenden aktualisiert. Nach einem harten Abbruch können die letzten 30 Sekunden fehlen. Der Erreichbarkeitsstatus der Upstreams bleibt im RAM.
+Das Dashboard zeigt den Verlauf und die UTC-Tagesübersicht im ausgewählten Zeitraum für den gewählten Host oder das Cluster. Die vollständige lokale Tageshistorie steht im Abfrageprotokoll. Unter **Abfrageprotokoll → Ranglisten dieses Servers** einen UTC-Tag für ältere Top-Clients, Upstreams und Domains wählen. Die Dateien werden alle 30 Sekunden und beim regulären Beenden aktualisiert. Nach einem harten Abbruch können die letzten 30 Sekunden fehlen. Der Erreichbarkeitsstatus der Upstreams bleibt im RAM.
 
 ## Cache, Upstreams und Messungen
 

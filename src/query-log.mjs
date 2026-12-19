@@ -170,7 +170,7 @@ export function queryLog(settings, dir, clock = Date.now) {
     const first = Math.max(
       trim(),
       filter.range === 'dashboard'
-        ? (Math.floor(clock() / 900000) - 95) * 900000
+        ? (Math.floor(clock() / 900000) - (filter.period ?? 96) + 1) * 900000
         : filter.range === 'log'
           ? 0
           : filter.range,
