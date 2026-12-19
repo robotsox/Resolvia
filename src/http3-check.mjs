@@ -9,7 +9,28 @@ const question = parseQuery(packet)
 const random = () => randomBytes(24).toString('base64url')
 const valid = (s) => typeof s === 'string' && /^[\w-]{32}$/.test(s)
 const success = (s) => s === 'native' || s === 'proxy'
-const failures = ['module', 'address', 'timeout', 'access', 'dns', 'identity', 'network']
+const shared = '@cluster'
+function validCheckId(id) {
+  return (
+    valid(id) ||
+    (typeof id === 'string' &&
+      id.startsWith('c.') &&
+      id.length <= 3334 &&
+      id.slice(2).split('.').every(valid))
+  )
+}
+const failures = [
+  'reset',
+  'tls',
+  'unreachable',
+  'module',
+  'address',
+  'timeout',
+  'access',
+  'dns',
+  'identity',
+  'network',
+]
 const fresh = 90000
 const interval = 300000
 function external(origin) {
@@ -24,7 +45,7 @@ function external(origin) {
 // Never use the adaptive upstream transport here. An HTTP/2 retry would
 // incorrectly report HTTP/3 as available. Resolve and pin a public IP once.
 export async function checkHttp3({ origin, id }, resolve = destination, ca) {
-  if (!external(origin) || !valid(id)) return { status: 'address' }
+  if (!external(origin) || !validCheckId(id)) return { status: 'address' }
   const url = new URL('h3:' + origin.slice(6) + '/dns-query')
   let target
   try {
@@ -46,6 +67,9 @@ export async function checkHttp3({ origin, id }, resolve = destination, ca) {
   } catch (e) {
     if (['ERR_MODULE_NOT_FOUND', 'MODULE_NOT_FOUND', 'ERR_DLOPEN_FAILED'].includes(e.code))
       return { status: 'module' }
+    if (/reset/i.test(e.message) || e.code === 'ECONNRESET') return { status: 'reset' }
+    if (/CERT|TLS|SSL/i.test(e.code + ' ' + e.message)) return { status: 'tls' }
+    if (['ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH'].includes(e.code)) return { status: 'unreachable' }
     if (/HTTP\/3 (401|403|404|405)/.test(e.message)) return { status: 'access' }
     return {
       status: /timeout|timed out|zeitüberschreitung/i.test(e.name + ' ' + e.message) ? 'timeout' : 'network',
@@ -58,37 +82,45 @@ export async function checkHttp3({ origin, id }, resolve = destination, ca) {
 // receives no admin, cluster or device credentials.
 export function http3Checks(cluster, protocols, run = checkHttp3, now = Date.now) {
   const targets = new Map()
-  let grant,
-    previousGrant,
+  const grants = new Map()
+  let manualAfter = 0,
+    firstSeen = now(),
     remote,
     completed,
     busy = false,
     epoch = 0,
     nextJob = 0
+  // The domain can land on any node. Give it its own single-use permits
+  // so simultaneous checks of the individual addresses remain independent.
+  function permit(kind, modes) {
+    let pair = grants.get(kind)
+    if (!pair || pair.modes !== modes || now() - pair.created >= 80000) {
+      pair = {
+        id: random(),
+        proof: random(),
+        modes,
+        created: now(),
+        previous: pair?.modes === modes ? pair : undefined,
+      }
+      if (pair.previous) delete pair.previous.previous
+      grants.set(kind, pair)
+    }
+    return { id: pair.id, proof: pair.proof }
+  }
   function ticket() {
     const modes = ['DoH', 'DoH3'].map((k) => protocols.mode(k)).join('/')
-    // Leave time for an in-flight job to redeem the previous ticket.
-    if (!grant || grant.modes !== modes || now() - grant.created >= 80000) {
-      previousGrant = grant?.modes === modes ? grant : undefined
-      grant = { id: random(), proof: random(), created: now(), modes }
-    }
-    return { id: grant.id, proof: grant.proof, modes }
+    return { ...permit('node', modes), modes, domain: permit(shared, modes) }
   }
   function redeem(id, body, protocol) {
-    const current = grant?.id === id ? grant : previousGrant
-    if (
-      !current ||
-      !valid(id) ||
-      current.id !== id ||
-      now() - current.created > 120000 ||
-      !packet.equals(body) ||
-      protocols.mode(protocol) === 'off'
-    )
-      return
-    const proof = current.proof
-    if (current === grant) grant = null
-    else previousGrant = null
-    return (protocol === 'DoH3' ? 'native' : 'proxy') + '.' + proof
+    if (!validCheckId(id) || !packet.equals(body) || protocols.mode(protocol) === 'off') return
+    const common = id.startsWith('c.')
+    const list = common ? id.slice(2).split('.') : [id]
+    const pair = grants.get(common ? shared : 'node')
+    const current = [pair, pair?.previous].find((p) => p && list.includes(p.id))
+    if (!current || now() - current.created > 120000) return
+    if (current === pair) grants.delete(common ? shared : 'node')
+    else delete pair.previous
+    return (protocol === 'DoH3' ? 'native' : 'proxy') + '.' + current.proof
   }
   function update(node, origin, permit) {
     if (
@@ -103,24 +135,40 @@ export function http3Checks(cluster, protocols, run = checkHttp3, now = Date.now
       prev && prev.origin === origin && prev.modes === permit.modes
         ? prev
         : { node, origin, modes: permit.modes }
-    Object.assign(target, { permit, seen: now() })
+    const domain =
+      valid(permit.domain?.id) && valid(permit.domain?.proof)
+        ? { id: permit.domain.id, proof: permit.domain.proof }
+        : undefined
+    Object.assign(target, { permit: { id: permit.id, proof: permit.proof, domain }, seen: now() })
     targets.set(node, target)
   }
   function members() {
     const c = cluster.state()
-    return [{ name: c.name, origin: c.origin }, ...(c.peers ?? [])]
+    const all = [{ name: c.name, origin: c.origin }, ...(c.peers ?? [])]
+    if (cluster.dohOrigin && (c.role !== 'single' || cluster.dohOrigin !== c.origin)) {
+      try {
+        all.push({ name: shared, origin: new URL(cluster.dohOrigin).origin })
+      } catch {}
+    }
+    return all
   }
   function finish(worker, result) {
     if (!result || !valid(result.id)) return
     const t = targets.get(result.node)
     if (!t?.job || t.job.by !== worker || t.job.request !== result.id || t.job.until < now()) return
+    const responder = t.job.proofs.get(result.proof)
     const status =
-      success(result.status) && result.proof === t.job.proof
+      success(result.status) && responder && targets.has(responder)
         ? result.status
         : failures.includes(result.status)
           ? result.status
           : 'identity'
-    t.result = { by: worker, status, checked: now() }
+    t.result = {
+      by: worker,
+      status,
+      checked: now(),
+      ...(t.node === shared && success(status) && { responder }),
+    }
     t.job = null
   }
   function assign(worker) {
@@ -131,24 +179,45 @@ export function http3Checks(cluster, protocols, run = checkHttp3, now = Date.now
     for (const [name, t] of targets)
       if (!all.some((m) => m.name === name && m.origin === t.origin) || now() - t.seen > fresh)
         targets.delete(name)
+    const domain = all.find((p) => p.name === shared)
+    const nodes = [...targets.values()].filter((t) => t.node !== shared)
+    if (domain) {
+      const old = targets.get(shared)
+      const modes = nodes.every((t) => t.modes === 'off/off') ? 'off/off' : 'enabled'
+      const t = old && old.modes === modes ? old : { node: shared, origin: domain.origin, modes }
+      t.seen = now()
+      targets.set(shared, t)
+    }
     if ([...targets.values()].some((t) => t.job?.by === worker && t.job.until > now())) return
     const candidates = [...targets.values()].filter((t) => {
       if (!external(t.origin) || t.modes === 'off/off' || t.job?.until > now()) return false
+      if (
+        t.node === shared &&
+        (!targets.get(worker)?.permit.domain || (nodes.length < all.length - 1 && now() - firstSeen < 45000))
+      )
+        return false
       const r = t.result
       if (r && now() - r.checked < (success(r.status) ? interval : 60000)) return false
       if (
-        targets.size > 1 &&
+        nodes.length > 1 &&
         worker === t.node &&
-        !(targets.size === 2 && r && !success(r.status) && r.by !== worker)
+        !(nodes.length === 2 && r && !success(r.status) && r.by !== worker)
       )
         return false
-      if (targets.size > 1 && r && !success(r.status) && r.by === worker && now() - r.checked < 120000)
+      if (nodes.length > 1 && r && !success(r.status) && r.by === worker && now() - r.checked < 120000)
         return false
       return true
     })
     const t = candidates.sort((a, b) => (a.result?.checked || 0) - (b.result?.checked || 0))[0]
     if (!t) return
-    t.job = { ...t.permit, request: random(), by: worker, until: now() + 50000 }
+    const common = t.node === shared
+    const entries = common
+      ? nodes.filter((n) => n.permit.domain && n.modes !== 'off/off').map((n) => [n.node, n.permit.domain])
+      : [[t.node, t.permit]]
+    if (!entries.length) return
+    const proofs = new Map(entries.map(([name, p]) => [p.proof, name]))
+    const id = common ? 'c.' + entries.map(([, p]) => p.id).join('.') : t.permit.id
+    t.job = { id, proofs, request: random(), by: worker, until: now() + 50000 }
     return { node: t.node, origin: t.origin, id: t.job.id, request: t.job.request }
   }
   async function perform(job, callback) {
@@ -156,10 +225,10 @@ export function http3Checks(cluster, protocols, run = checkHttp3, now = Date.now
       !job ||
       busy ||
       now() < nextJob ||
-      !valid(job.id) ||
+      !validCheckId(job.id) ||
       !valid(job.request) ||
       !external(job.origin) ||
-      !/^[-\w.]{1,60}$/.test(job.node)
+      (job.node !== shared && !/^[-\w.]{1,60}$/.test(job.node))
     )
       return
     const generation = epoch
@@ -182,6 +251,7 @@ export function http3Checks(cluster, protocols, run = checkHttp3, now = Date.now
       if (!t || t.origin !== origin) return { ...base, status: node === c.name ? 'pending' : 'missing' }
       if (!external(origin)) return { ...base, status: 'address' }
       if (t.modes === 'off/off') return { ...base, status: 'off' }
+      if (t.job?.until > now()) return { ...base, status: 'running', by: t.job.by }
       if (!t.result || now() - t.result.checked > interval + fresh) return { ...base, status: 'pending' }
       return { ...base, ...t.result }
     })
@@ -189,6 +259,28 @@ export function http3Checks(cluster, protocols, run = checkHttp3, now = Date.now
   return {
     redeem,
     rows,
+    async trigger() {
+      if (cluster.state().role === 'replica') {
+        const exchange = cluster.stats
+        if (!exchange) throw Error('Kein Hauptserver erreichbar.')
+        const response = await exchange({}, '', false, 'http3')
+        if (
+          cluster.stats !== exchange ||
+          !Array.isArray(response?.rows) ||
+          !Array.isArray(response.hosts) ||
+          response.hosts.length > 101
+        )
+          throw Error('Kein Prüfbericht vom Hauptserver.')
+        this.accept(response, response.hosts)
+        return { rows: rows(), started: response.started }
+      }
+      if (now() < manualAfter) return { started: false, rows: rows() }
+      manualAfter = now() + 15000
+      for (const t of targets.values()) t.result = null
+      nextJob = 0
+      void this.tick().catch(() => {})
+      return { started: true, rows: rows() }
+    },
     tick() {
       const c = cluster.state()
       if (c.role === 'replica' || busy || now() < nextJob) return
@@ -205,14 +297,18 @@ export function http3Checks(cluster, protocols, run = checkHttp3, now = Date.now
       return { job, rows: rows() }
     },
     accept(data, hosts) {
-      if (!Array.isArray(data?.rows) || data.rows.length > 101) return
-      const allowed = new Set(hosts)
+      if (!Array.isArray(data?.rows) || data.rows.length > 102) return
+      const allowed = new Set([...hosts, shared])
       const rows = data.rows
         .filter((r) => allowed.has(r?.node))
-        .map(({ node, origin, status, by, checked }) => ({
+        .map(({ node, origin, status, by, checked, responder }) => ({
           node,
           origin: external(origin) ? origin : undefined,
-          status: success(status) || [...failures, 'off', 'pending'].includes(status) ? status : 'missing',
+          status:
+            success(status) || [...failures, 'off', 'pending', 'running'].includes(status)
+              ? status
+              : 'missing',
+          ...(node === shared && allowed.has(responder) && { responder }),
           by: allowed.has(by) ? by : undefined,
           checked:
             Number.isSafeInteger(checked) && checked > 0 && checked < 8640000000000000 ? checked : undefined,
@@ -227,7 +323,10 @@ export function http3Checks(cluster, protocols, run = checkHttp3, now = Date.now
     reset() {
       epoch++
       targets.clear()
-      previousGrant = grant = remote = completed = undefined
+      grants.clear()
+      manualAfter = 0
+      firstSeen = now()
+      remote = completed = undefined
       nextJob = 0
     },
   }

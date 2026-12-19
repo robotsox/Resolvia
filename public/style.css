@@ -1549,6 +1549,9 @@ form#protocolForm.manage {
   border-radius: 12px;
   padding: 14px;
 }
+.h3-actions {
+  flex-wrap: wrap;
+}
 #localH3Tag .badge {
   display: inline-block;
   text-align: center;

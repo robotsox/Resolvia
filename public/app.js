@@ -1126,7 +1126,11 @@ const h3Labels = {
   dns: ['DNS-Test fehlgeschlagen', 'errors'],
   identity: ['Knoten nicht bestätigt', 'warning'],
   timeout: ['Zeitüberschreitung', 'errors'],
-  network: ['HTTP/3 nicht bestätigt', 'warning'],
+  network: ['QUIC-Verbindung fehlgeschlagen', 'warning'],
+  reset: ['HTTP/3-Stream abgebrochen', 'errors'],
+  tls: ['TLS-Prüfung fehlgeschlagen', 'errors'],
+  unreachable: ['UDP-Ziel nicht erreichbar', 'errors'],
+  running: ['Prüfung läuft …', 'cached'],
   pending: ['Prüfung ausstehend', ''],
 }
 function localH3Tag() {
@@ -1136,22 +1140,34 @@ function localH3Tag() {
 }
 function externalStatus() {
   const rows = state.http3Checks ?? []
-  const passed = rows.filter((r) => ['native', 'proxy'].includes(r.status)).length
+  const nodes = rows.filter((r) => r.node !== '@cluster')
+  const passed = nodes.filter((r) => ['native', 'proxy'].includes(r.status)).length
   return card(
     'DoH über HTTP/3 · Erreichbarkeit',
     '<p>Die Knoten testen ihre öffentlichen Adressen über QUIC. Bei einem Proxy regelt „DoH · HTTPS“ den Zugriff in Resolvia.</p>' +
-      rows
+      [...rows.filter((r) => r.node === '@cluster'), ...nodes]
         .map((r) => {
+          const common = r.node === '@cluster'
           const [label, color] = h3Labels[r.status] ?? h3Labels.missing
-          const checked = r.checked ? date(r.checked) : 'Noch keine Messung'
+          const checked = r.checked
+            ? new Date(r.checked).toLocaleString('de-AT', { dateStyle: 'short', timeStyle: 'medium' })
+            : r.status === 'running'
+              ? 'Warte auf Antwort'
+              : 'Noch keine Messung'
           const by = r.by ? (r.by === r.node ? 'Selbsttest' : 'Geprüft von ' + r.by) : ''
-          return `<div class="h3-result"><div>${icon('cluster')}<b>${esc(r.node)}</b><small>${esc(r.origin ? new URL(r.origin).host : 'Keine öffentliche HTTPS-Adresse')}</small></div>
-        <span>${badge(label, color)}</span>
+          return `<div class="h3-result"><div>${icon(common ? 'globe' : 'cluster')}<b>${common ? 'Cluster-Domain' : esc(r.node)}</b><small>${esc(r.origin ? new URL(r.origin).host : 'Keine öffentliche HTTPS-Adresse')}</small></div>
+        <span>${badge(label, color)}${common && r.responder ? '<small>Antwort von ' + esc(r.responder) + '</small>' : ''}</span>
         <div><time>${esc(checked)}</time><small>${esc(by)}</small></div></div>`
         })
         .join('') +
       '<p>Automatische Prüfung etwa alle 5 Minuten. Bei Fehlern wird früher erneut geprüft.</p>',
-    badge(passed + ' von ' + rows.length + ' aktiv', passed && passed === rows.length ? 'forward' : ''),
+    '<div class="chart-tools h3-actions">' +
+      badge(
+        passed + ' von ' + nodes.length + ' Knoten aktiv',
+        passed && passed === nodes.length ? 'forward' : '',
+      ) +
+      button('checkHttp3', 'Jetzt prüfen', 'refresh') +
+      '</div>',
   )
 }
 function protocolSettings() {
@@ -2621,7 +2637,7 @@ function render() {
   if (locked)
     $('#content')
       .querySelectorAll(
-        'form input,textarea,form button,form select,button[data-click]:not([data-click="measure"],[data-click="test"],[data-click="clearLog"],[data-click="clearCache"])',
+        'form input,textarea,form button,form select,button[data-click]:not([data-click="measure"],[data-click="checkHttp3"],[data-click="test"],[data-click="clearLog"],[data-click="clearCache"])',
       )
       .forEach((el) => (el.disabled = true))
 }
@@ -3206,6 +3222,19 @@ document.addEventListener('click', async (e) => {
           await load()
         }
         break
+      case 'checkHttp3': {
+        const { started, rows } = await api('http3-check', {})
+        if (!state || page !== 'clients') break
+        state.http3Checks = rows
+        $('#externalStatus').innerHTML = externalStatus()
+        if ($('#localH3Tag')) $('#localH3Tag').innerHTML = localH3Tag()
+        notify(
+          started
+            ? 'HTTP/3-Prüfung gestartet. Die Ergebnisse aktualisieren sich automatisch.'
+            : 'Bitte 15 Sekunden zwischen Prüfungen warten.',
+        )
+        break
+      }
       case 'measure': {
         const prev = btn.innerHTML
         btn.textContent = 'Messung läuft …'

@@ -142,10 +142,11 @@ export async function quicRequest(url, target, body, options) {
     const stream = h3
       ? session.request({
           ':method': 'POST',
-          ...(options.checkId && { authorization: 'Bearer h3check.' + options.checkId }),
           ':authority': url.host,
           ':scheme': 'https',
           ':path': (url.pathname || '/') + url.search,
+          // HTTP/3 requires all pseudo-headers before regular fields.
+          ...(options.checkId && { authorization: 'Bearer h3check.' + options.checkId }),
           'content-type': options.media,
           'content-length': String(body.length),
           accept: options.media,

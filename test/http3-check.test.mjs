@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
 import { createServer, request } from 'node:http'
-import { http3 } from '../src/quic.mjs'
+import { http3, quicRequest } from '../src/quic.mjs'
 import { web } from '../src/web.mjs'
 
 const packet = makeQuery('example.org')
@@ -211,6 +211,123 @@ test(
       assert.equal(result.proof, proof)
       assert.equal((await checkHttp3({ origin, id }, resolve, ca)).status, 'access')
     }
-    assert.equal(calls, 2)
+    const permit = checks.send().permit
+    const id = 'c.' + ['z'.repeat(32), permit.domain.id, 'y'.repeat(32)].join('.')
+    const result = await checkHttp3({ origin, id }, resolve, ca)
+    assert.equal(result.status, 'proxy')
+    assert.equal(result.proof, permit.domain.proof)
+    assert.equal(calls, 3)
   },
 )
+
+test('HTTP/3 sendet alle Pseudo-Header vor der Prüfberechtigung', async () => {
+  const stop = Error('headers captured')
+  let keys
+  const pool = {
+    acquire: async () => ({
+      session: {
+        on() {},
+        request(fields) {
+          keys = Object.keys(fields)
+          throw stop
+        },
+      },
+      release() {},
+    }),
+  }
+  await assert.rejects(
+    quicRequest(new URL('h3://dns.example/dns-query'), { family: 4, address: '127.0.0.1' }, packet, {
+      media: 'application/dns-message',
+      timeout: 1000,
+      checkId: 'z'.repeat(32),
+      pool,
+    }),
+    (e) => e === stop,
+  )
+  assert.deepEqual(keys.slice(0, 4), [':method', ':authority', ':scheme', ':path'])
+  assert(keys.indexOf('authorization') >= 4)
+  assert(keys.slice(4).every((k) => !k.startsWith(':')))
+})
+
+test('Gemeinsame Domain wird getrennt geprüft, manueller Start vom Replikat erreicht alle Knoten', async () => {
+  let t = 1000000,
+    answered = 2
+  const domain = 'https://group.example'
+  const members = ['one', 'two', 'three'].map((name) => ({ name, origin: 'https://' + name + '.example' }))
+  const checks = [],
+    calls = []
+  const run = async (job) => {
+    calls.push(job.origin)
+    const target = job.origin === domain ? answered : members.findIndex((m) => m.origin === job.origin)
+    if (target === -1) return { status: 'reset' }
+    const marker = checks[target].redeem(job.id, packet, 'DoH')
+    if (!marker) return { status: 'access' }
+    const [status, proof] = marker.split('.')
+    return { status, proof }
+  }
+  for (const [i, p] of members.entries()) {
+    const c = {
+      dohOrigin: domain,
+      state: () => ({ ...p, role: i ? 'replica' : 'primary', peers: members.slice(1) }),
+    }
+    if (i)
+      c.stats = async (input, view, detailed, operation) => {
+        assert.equal(operation, 'http3')
+        return { ...(await checks[0].trigger()), hosts: members.map((p) => p.name) }
+      }
+    checks.push(http3Checks(c, access, run, () => t))
+  }
+  async function cycle() {
+    for (const i of [1, 2]) {
+      const response = checks[0].receive(members[i].name, checks[i].send())
+      checks[i].accept(
+        response,
+        members.map((p) => p.name),
+      )
+    }
+    await checks[0].tick()
+    await new Promise((resolve) => setImmediate(resolve))
+    t += 20000
+  }
+  for (let i = 0; i < 5; i++) await cycle()
+  for (const c of checks) {
+    assert.deepEqual(
+      c.rows().map((r) => r.status),
+      Array(4).fill('proxy'),
+    )
+    assert.equal(c.rows()[3].responder, 'three')
+    assert.equal(c.rows()[3].origin, domain)
+    assert(!JSON.stringify(c.rows()).includes('proof'))
+  }
+  assert.equal(calls.length, 4)
+  answered = 0
+  const manual = await checks[1].trigger()
+  assert.equal(manual.started, true)
+  assert(manual.rows.every((r) => ['running', 'pending'].includes(r.status)))
+  assert.equal((await checks[0].trigger()).started, false)
+  for (let i = 0; i < 5; i++) await cycle()
+  assert.equal(calls.length, 8)
+  for (const c of checks) assert.equal(c.rows()[3].responder, 'one')
+  answered = -1
+  await checks[0].trigger()
+  for (let i = 0; i < 3; i++) await cycle()
+  assert.equal(checks[0].rows()[3].status, 'reset')
+  assert(!checks[0].rows()[3].responder)
+  assert(
+    checks[0]
+      .rows()
+      .slice(0, 3)
+      .every((r) => r.status === 'proxy'),
+  )
+})
+test('Cluster-Test ist auf ein Paket beschränkt und ersetzt keine Knotenprüfung', () => {
+  const service = http3Checks(local, access)
+  const { id, proof, domain } = service.send().permit
+  assert(!service.redeem('c.' + id, packet, 'DoH'))
+  const check = 'c.' + domain.id
+  assert(!service.redeem(check, makeQuery('example.com'), 'DoH'))
+  assert(!service.redeem(check, packet, 'DoH3'))
+  assert.equal(service.redeem(check, packet, 'DoH'), 'proxy.' + domain.proof)
+  assert(!service.redeem(check, packet, 'DoH'))
+  assert.equal(service.redeem(id, packet, 'DoH'), 'proxy.' + proof)
+})

@@ -175,6 +175,12 @@ export function web({
         const data = await read(req, 4 * 1024 * 1024)
         if (!authorized()) return error(403, 'Kein Zugriff')
         const operation = url.searchParams.get('operation')
+        if (operation === 'http3' && stats.http3) {
+          if (!canProbe()) return error(429, 'Bitte kurz warten und erneut prüfen.')
+          const result = await stats.http3.trigger()
+          if (!authorized()) return error(403, 'Kein Zugriff')
+          return send(200, { ...result, hosts: stats.hosts() })
+        }
         if (operation === 'dnssec') {
           if (!canProbe()) return error(429, 'Bitte kurz warten und erneut prüfen.')
           const result = await stats.probes.requested(JSON.parse(data).fingerprints)
@@ -380,6 +386,19 @@ export function web({
         } catch {
           return error(400, 'Passkey konnte nicht gespeichert werden. Adresse und Speicher prüfen.')
         }
+      }
+      if (path === '/api/http3-check' && post && stats?.http3) {
+        if (!canProbe()) return error(429, 'Bitte kurz warten und erneut prüfen.')
+        const membership = cluster.identity
+        await json()
+        let result
+        try {
+          result = await stats.http3.trigger()
+        } catch {
+          return error(503, 'Prüfung konnte nicht gestartet werden. Hauptserver und Version prüfen.')
+        }
+        if (!authenticated() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
+        return send(200, result)
       }
       if (path === '/api/relations' && post) {
         const membership = cluster.identity

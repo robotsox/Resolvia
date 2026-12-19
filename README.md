@@ -204,7 +204,9 @@ Gleichzeitige, cachefähige Fragen mit identischen DNS-Daten bis auf die Transak
 
 ### Öffentliche HTTP/3-Erreichbarkeit
 
-Ab 0.5.9 zeigt **Geräte verbinden → DoH über HTTP/3 · Erreichbarkeit** den letzten Test pro Knoten. Jeder Knoten braucht eine eigene über HTTPS erreichbare `PUBLIC_ORIGIN`. Die gemeinsame `DOH_ORIGIN` bleibt die Adresse für Geräte. Aktualisiere alle Knoten. Die Messung läuft im Hintergrund, üblicherweise alle fünf Minuten. Bei Fehlern folgen frühere Wiederholungen. Ein frischer Clusterbericht kann bis zum nächsten Statistikabgleich dauern.
+Ab 0.5.9 zeigt **Geräte verbinden → DoH über HTTP/3 · Erreichbarkeit** den letzten Test pro Knoten. Jeder Knoten braucht eine eigene über HTTPS erreichbare `PUBLIC_ORIGIN`. Die gemeinsame `DOH_ORIGIN` bleibt die Adresse für Geräte. Seit 0.5.10 prüft Resolvia diese Domain separat. Die Zeile **Cluster-Domain** nennt bei Erfolg den antwortenden Knoten. Pro Durchlauf wird eine öffentliche Zieladresse der Domain geprüft. Der Zähler für aktive Knoten wertet nur die Einzeltests aus.
+
+**Jetzt prüfen** startet den Test der Knoten und der gemeinsamen Domain am Hauptserver oder von einem Replikat aus. Laufende Prüfungen werden übernommen. Die Ergebnisse erscheinen automatisch nach dem nächsten Austausch der Clusterberichte. Zwischen manuellen Starts liegen mindestens 15 Sekunden. Aktualisiere alle Knoten auf mindestens 0.5.10. Die Messung läuft im Hintergrund, üblicherweise alle fünf Minuten. Bei Fehlern folgen frühere Wiederholungen. Ein frischer Clusterbericht kann bis zum nächsten Statistikabgleich dauern.
 
 - **HTTP/3 aktiv · Proxy** bedeutet, dass der externe Anschluss QUIC annimmt und die Anfrage intern über HTTP/1.1 oder HTTP/2 weitergibt. Hinter Pangolin oder konsoleH genügt hierfür die passende Freigabe von **DoH · HTTPS**. Der Proxy muss `Authorization` und den Antwortheader `X-Resolvia-HTTP3` durchreichen.
 - **HTTP/3 aktiv · Nativ** bedeutet, dass die Anfrage direkt über den HTTP/3-Listener von Resolvia verarbeitet wurde.
