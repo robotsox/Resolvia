@@ -2,6 +2,10 @@
 
 DNS-Forwarder und Filter mit deutscher Adminoberfläche auf Basis von [Tabler](https://tabler.io/). Resolvia fragt konfigurierbare Resolver ab. Die lokale DNSSEC-Validierung ist optional. Resolvia betreibt keine autoritativen Zonen und führt keine eigene Rekursion ab den Root-Servern durch.
 
+## Änderungen in 0.6.1
+
+Der Abfrageverlauf nutzt die volle Breite der Karte. Auf schmalen Bildschirmen zeigt die Zeitachse weniger Beschriftungen.
+
 ## Änderungen in 0.6.0
 
 Aktualisiere zuerst alle Knoten. Ältere Versionen kennen weder Gruppen noch Ersatzserver. Sie können einen Ersatzserver wie einen regulären Upstream verwenden. Behalte das Datenverzeichnis und die Schlüssel bei. Beim Update bleiben bestehende Einstellungen erhalten. Die Gruppenliste ist anfangs leer.

@@ -456,14 +456,46 @@ form > label:first-child,
   flex-direction: column;
 }
 .chart {
-  width: 100%;
-  margin: auto 0 0;
-  max-height: 300px;
-  min-height: 205px;
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 12px;
+  margin: 16px 21px 0 0;
+  color: var(--gray);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
-.chart text {
-  font-size: 14px;
-  fill: var(--gray);
+.chart-totals {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  line-height: 0;
+  text-align: right;
+}
+.chart-plot {
+  width: 100%;
+  height: clamp(160px, 30cqi, 248px);
+  overflow: visible;
+}
+.chart-plot path {
+  vector-effect: non-scaling-stroke;
+}
+.chart-times {
+  grid-column: 2;
+  width: 100%;
+  height: 22px;
+  overflow: visible;
+  fill: currentColor;
+}
+@container (max-width: 470px) {
+  .chart-times text:nth-child(even):not(:last-child) {
+    display: none;
+  }
+}
+@container (max-width: 270px) {
+  .chart-times text:not(:first-child, :last-child) {
+    display: none;
+  }
 }
 .chart rect {
   fill: transparent;
@@ -939,15 +971,6 @@ dialog .rv-line button {
   }
   .metric p {
     font-size: 13px;
-  }
-  .chart {
-    min-height: 120px;
-  }
-  .chart text {
-    font-size: 21px;
-  }
-  .chart text:nth-of-type(even) {
-    visibility: hidden;
   }
   .charts .rv-line select {
     font-size: 12px;

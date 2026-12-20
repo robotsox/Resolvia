@@ -298,18 +298,17 @@ const unavailable = (p) => p.until && p.available === p.until
 function chart(points) {
   const top = Math.max(4, Math.ceil(Math.max(...points.map((p) => p.total)) / 4) * 4)
   const span = Math.max(1, points.length - 1)
-  const x = (i) => 44 + (630 * (points.length === 1 ? 0.5 : i)) / span
-  const y = (n) => 194 - (n * 172) / top
-  const lines = [0, 1, 2, 3, 4]
-    .map(
-      (i) =>
-        `<text x="0" y="${y((top * i) / 4) + 5}">${num((top * i) / 4)}</text><path d="M44 ${y((top * i) / 4)}H675" stroke="var(--line)" stroke-dasharray="4 4"/>`,
-    )
+  const x = (i) => (points.length === 1 ? 50 : (100 * i) / span)
+  const y = (n) => 100 - (n * 100) / top
+  const ticks = [100, 75, 50, 25, 0]
+  const totals = ticks.map((n) => `<span>${num((top * n) / 100)}</span>`).join('')
+  const lines = ticks
+    .map((n) => `<path d="M0 ${100 - n}H100" stroke="var(--line)" stroke-dasharray="4 4"/>`)
     .join('')
   const labels = Array.from({ length: Math.min(7, points.length) }, (_, i) =>
     Math.round((i * (points.length - 1)) / Math.min(6, span)),
   )
-    .map((i) => `<text text-anchor="middle" x="${x(i)}" y="221">${axisLabel(points[i].time)}</text>`)
+    .map((i) => `<text text-anchor="middle" x="${x(i)}%" y="17">${axisLabel(points[i].time)}</text>`)
     .join('')
   const paths = ['total', 'blocked', 'cached']
     .map((key, i) => {
@@ -319,15 +318,17 @@ function chart(points) {
         points
           .slice(first)
           .map((p, j) => (j ? 'L' : 'M') + x(first + j) + ' ' + y(p[key]))
-          .join(' ') + (first === points.length - 1 ? 'h0.1' : '')
+          .join(' ') + (first === points.length - 1 ? 'h0.01' : '')
       const color = ['#066fd1', '#d63939', '#2fb344'][i]
-      return `<linearGradient id="area${i}" x2="0" y2="1"><stop stop-color="${color}" stop-opacity=".22"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient><path d="${line}V194H${x(first)}Z" fill="url(#area${i})"/><path d="${line}" stroke="${color}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`
+      return `<linearGradient id="area${i}" x2="0" y2="1"><stop stop-color="${color}" stop-opacity=".22"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient><path d="${line}V100H${x(first)}Z" fill="url(#area${i})"/><path d="${line}" stroke="${color}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`
     })
     .join('')
-  return `<svg class="chart" ${plotAttr} role="img" aria-label="Alle Anfragen, blockierte Anfragen und Cache-Treffer ${intervalText()}" viewBox="0 0 700 234">${lines}${labels}${paths}${points
+  // Keep the first and last points easy to hit without covering the axis on short series.
+  const edge = (i) => (i === 0 ? -1 : i === points.length ? 101 : x(i - 0.5))
+  const targets = points
     .map(
       (p, i) =>
-        `<rect x="${x(i) - 315 / span}" width="${630 / span}" y="12" height="185" ${tipAttr(
+        `<rect x="${edge(i)}" width="${edge(i + 1) - edge(i)}" height="100" ${tipAttr(
           intervalTitle(p),
           unavailable(p)
             ? [['blue', 'Keine Daten', '–']]
@@ -338,7 +339,13 @@ function chart(points) {
               ],
         )}></rect>`,
     )
-    .join('')}</svg>`
+    .join('')
+  // Scale only the data. Axis text keeps its natural size at every card width.
+  return `<div class="chart" ${plotAttr} role="img" aria-label="Alle Anfragen, blockierte Anfragen und Cache-Treffer ${intervalText()}">
+    <div class="chart-totals">${totals}</div>
+    <svg class="chart-plot" viewBox="0 0 100 100" preserveAspectRatio="none">${lines}${paths}${targets}</svg>
+    <svg class="chart-times">${labels}</svg>
+  </div>`
 }
 const publicMarker =
   '<span class="badge cached public-name" title="Frei gewählter Name aus der öffentlichen DoH-Adresse">Öffentlich</span>'
