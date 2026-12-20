@@ -1072,6 +1072,45 @@ function groupInput(form, data) {
 function performancePage() {
   return '<div id="performanceView" class="d-grid gap-3"><p role="status">Messwerte werden geladen …</p></div>'
 }
+function clusterCache(nodes) {
+  const labels = ['Knoten', 'Cache-Limit', 'Belegt', 'Auslastung', 'Vorgeladene Domains', 'Vorladeanfragen']
+  const count = (value) => (Number.isSafeInteger(value) ? num(value) : '–')
+  function row(n) {
+    const here = n.node === state.cluster.name
+    const stamp = n.seen ? new Date(n.seen).toLocaleTimeString('de-AT') : 'Kein aktueller Bericht'
+    const used = n.capacity > 0 && n.cache != null ? (n.cache / n.capacity) * 100 : null
+    const bar =
+      used == null
+        ? '–'
+        : `<div class="d-flex align-items-center gap-2"><div class="progress progress-sm flex-fill" aria-hidden="true"><svg width="${used}%" height="100%" class="progress-bar"></svg></div><span>${used > 0 && used < 0.1 ? '&lt; 0,1' : num(used)} %</span></div>`
+    const cells = [
+      `<strong>${esc(n.node)}</strong> ${here ? badge('Hier', 'cached') : ''}<small class="text-secondary"> ${stamp}</small>`,
+      n.capacity === 0 ? 'Aus' : count(n.capacity),
+      count(n.cache),
+      bar,
+      n.preloaded == null ? '–' : badge(count(n.preloaded), 'cached'),
+      count(n.warmed),
+    ]
+    return (
+      '<tr>' +
+      cells
+        .map(
+          (value, i) =>
+            `<td class="${i ? 'text-xl-end' : 'text-break'}" data-label="${labels[i]}">${value}</td>`,
+        )
+        .join('') +
+      '</tr>'
+    )
+  }
+  return card(
+    'Cache im Cluster',
+    `<div class="table-responsive mt-0"><table aria-label="Cache je Knoten" class="table table-vcenter table-mobile-xl cluster-cache mb-0">
+    <thead><tr>${labels.map((label, i) => `<th scope="col" class="${i ? 'text-end' : ''}">${label}</th>`).join('')}</tr></thead>
+    <tbody>${nodes.map(row).join('')}</tbody></table></div>
+    <p class="form-hint mt-3">Limit und Belegung in Einträgen. Jede vorgeladene Domain mit gültiger Antwort zählt einmal. Vorladeanfragen zählen seit dem Start des jeweiligen Knotens.</p>`,
+    badge(nodes.filter((n) => n.capacity != null).length + ' von ' + nodes.length + ' mit Cache-Daten'),
+  )
+}
 async function showPerformance() {
   const box = $('#performanceView')
   if (!box) return
@@ -1132,6 +1171,7 @@ async function showPerformance() {
                 : num(log.pending) + ' Einträge im offenen Stapel',
         ],
       ]) +
+      (nodes.length > 1 ? clusterCache(nodes) : '') +
       pair(
         card(
           'Anfragen pro Sekunde',
@@ -1155,7 +1195,7 @@ async function showPerformance() {
             `<p class="form-hint mt-3">Bis zu ${m.limit} DNS-Worker bei Bedarf · ${num(m.failures)} Ausfälle · ${num(log.stalls ?? 0)} Wartephasen beim Speichern</p>`,
         ),
         card(
-          'Cache und Vorladen',
+          nodes.length > 1 ? 'Lokaler Cache' : 'Cache und Vorladen',
           table(
             ['Kennzahl', 'Wert'],
             [
@@ -1166,6 +1206,7 @@ async function showPerformance() {
                 'Vor Ablauf erneuert',
                 num(m.refreshed) + ' / ' + num(m.prefetches) + ' · ' + pct(m.refreshed, m.prefetches),
               ],
+              ['Vorgeladene Domains', count(m.preloaded)],
               ['Aus dem Cluster angefragt', num(m.warmed)],
             ],
           ) +

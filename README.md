@@ -2,9 +2,17 @@
 
 DNS-Forwarder und Filter mit deutscher Adminoberfläche auf Basis von [Tabler](https://tabler.io/). Resolvia fragt konfigurierbare Resolver ab. Die lokale DNSSEC-Validierung ist optional. Resolvia betreibt keine autoritativen Zonen und führt keine eigene Rekursion ab den Root-Servern durch.
 
+## Änderungen in 0.7.1
+
+Unter **Performance → Cache im Cluster** siehst du für jeden Knoten das tatsächliche Cache-Limit, die belegten Einträge, die prozentuale Auslastung und den Zeitpunkt des letzten Berichts. Das gilt auch für automatisch berechnete Limits.
+
+**Vorgeladene Domains** zählt die aktuell gültigen Domainnamen, die der Knoten auf Hinweis aus dem Cluster erfolgreich aufgelöst und gespeichert hat. A und AAAA zum selben Namen zählen zusammen einmal. Wenn der letzte gültige Eintrag abläuft oder aus dem Cache verschwindet, sinkt der Wert. **Vorladeanfragen** zählt alle gestarteten Versuche seit dem Start des Knotens, einschließlich erfolgloser Anfragen.
+
+Aktualisiere alle Knoten auf 0.7.1, damit jeder die neuen Zähler meldet. Bei der ersten Aktualisierung von 0.7.0 fehlt den bisherigen Cache-Einträgen die Kennzeichnung für das Vorladen. Die Übersicht aktualisiert sich alle 10 Sekunden. Replikate melden ihre Werte etwa alle 20 Sekunden. Fehlende Werte und Berichte, die älter als 90 Sekunden sind, erscheinen als Strich.
+
 ## Änderungen in 0.7.0
 
-Unter **Performance** siehst du die Anfragen pro Sekunde, den Spitzenwert seit dem Start und die Antwortzeiten für DNS und DNSSEC. P95 gibt an, nach welcher Zeit 95 % der Messungen abgeschlossen waren. Die Ansicht zeigt auch die Prozessorlast, Wartezeiten im Hauptthread, die Warteschlange des Abfrageprotokolls und die Wiederverwendung von Verbindungen. Die Upstream-Tabelle vergleicht die P95-Werte der Knoten. Die übrigen Messungen gelten für den geöffneten Knoten.
+Unter **Performance** siehst du die Anfragen pro Sekunde, den Spitzenwert seit dem Start und die Antwortzeiten für DNS und DNSSEC. P95 gibt an, nach welcher Zeit 95 % der Messungen abgeschlossen waren. Die Ansicht zeigt auch die Prozessorlast, Wartezeiten im Hauptthread, die Warteschlange des Abfrageprotokolls und die Wiederverwendung von Verbindungen. Die Upstream-Tabelle vergleicht die P95-Werte der Knoten. Die lokalen Kennzahlen gelten für den geöffneten Knoten.
 
 ### Cache und Cluster
 

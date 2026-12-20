@@ -147,12 +147,14 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       stats.slot().evictions++
     }
   }
+  let lastPrune = -Infinity
   function prune() {
     const time = now()
     for (const [key, item] of cache)
       if (item.at + (item.ttl + (mayServe(item) ? settings.value.staleSeconds : 0)) * 1000 <= time)
         cache.delete(key)
     reconcile()
+    lastPrune = time
     return time
   }
   function inspect({ action, name = '', page = 0 }) {
@@ -625,6 +627,11 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         }
         cache.set(key, {
           ...reply,
+          preloaded:
+            (refresh === 'warm' || (refresh === true && cache.get(key)?.preloaded === true)) &&
+            reply.code === 0 &&
+            !reply.negative &&
+            reply.addresses.length > 0,
           protected: !!(checking || q.dnssec || q.flags & 16 || [43, 46, 47, 48, 50].includes(q.type)),
           zone: !!zone,
           profile: profile?.name,
@@ -735,6 +742,10 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     }
   }
   function performanceReport() {
+    // Publishing a snapshot already prunes the cache. Avoid a full scan for
+    // every peer reporting in the same second.
+    const time = now()
+    if (time - lastPrune >= 1000) prune()
     const info = workers.status()
     const counts = {}
     for (const values of [transport?.metrics, ...info.workers.map((w) => w.metrics)]) {
@@ -758,6 +769,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       prefetches,
       refreshed,
       warmed,
+      preloaded: cache.preloadedDomains(time),
       active,
       upstreams: timings().map((t) => ({ name: new URL(t.server).host, p95: t.p95 ?? null })),
     }

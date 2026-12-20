@@ -16,17 +16,31 @@ export function capacity(
 export class AnswerCache extends Map {
   cold = new Set()
   hot = new Set()
+  // Only scan warm entries at report time. A and AAAA share a domain.
+  #preloaded = new Set()
+  preloadedDomains(now, wall = Date.now()) {
+    const names = new Set()
+    for (const key of this.#preloaded) {
+      const item = this.get(key)
+      if (item.at + item.ttl * 1000 > now && (!item.expires || item.expires > wall)) names.add(item.name)
+    }
+    return names.size
+  }
   delete(key) {
+    this.#preloaded.delete(key)
     this.cold.delete(key)
     this.hot.delete(key)
     return super.delete(key)
   }
   clear() {
+    this.#preloaded.clear()
     this.cold.clear()
     this.hot.clear()
     super.clear()
   }
   set(key, value) {
+    if (value.preloaded) this.#preloaded.add(key)
+    else this.#preloaded.delete(key)
     super.set(key, value)
     if (!this.hot.has(key)) this.cold.add(key)
     return this

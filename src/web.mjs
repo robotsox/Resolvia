@@ -398,7 +398,8 @@ export function web({
         }
       }
       if (path === '/api/performance' && req.method === 'GET') {
-        return send(200, { local: dns.performanceReport(), nodes: stats?.performanceRows?.() ?? [] })
+        const local = dns.performanceReport()
+        return send(200, { local, nodes: stats?.performanceRows?.(local) ?? [] })
       }
       if (path === '/api/http3-check' && post && stats?.http3) {
         if (!canProbe()) return error(429, 'Bitte kurz warten und erneut prüfen.')

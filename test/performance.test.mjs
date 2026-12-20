@@ -228,3 +228,121 @@ test('Schreibworker leert die Warteschlange vor Löschen und Neustart', async (t
   )
   reopened.close()
 })
+
+test('Vorgeladene Domains zählen A und AAAA einmal und nur bei erfolgreicher Speicherung', async () => {
+  let time = 0
+  const cfg = settings()
+  await cfg.update(policy)
+  const dns = resolver(
+    cfg,
+    async (s, p, q) => {
+      if (q.name === 'empty.example') return reply(p, q, 'c00c00010001000000000004c0000201')
+      if (q.type === 28) return reply(p, q, 'c00c001c00010000001e001020010db8000000000000000000000001')
+      return reply(p, q)
+    },
+    () => time,
+  )
+  dns.warm([
+    ['one.example', 'A'],
+    ['one.example', 'AAAA'],
+    ['empty.example', 'A'],
+    ['two.example', 'A'],
+  ])
+  assert.equal(dns.performanceReport().preloaded, 0)
+  await tick()
+  const m = dns.performanceReport()
+  assert.deepEqual([m.cache, m.preloaded, m.warmed], [3, 2, 4])
+  dns.clearCache('two.example')
+  assert.equal(dns.performanceReport().preloaded, 1)
+  time = 31000
+  assert.equal(dns.performanceReport().preloaded, 1)
+  time = 61000
+  assert.equal(dns.performanceReport().preloaded, 0)
+  assert.equal(dns.performanceReport().warmed, 4)
+  dns.warm([['two.example', 'A']])
+  await tick()
+  assert.equal(dns.performanceReport().preloaded, 1)
+  dns.clearCache()
+  assert.equal(dns.performanceReport().preloaded, 0)
+})
+
+test('Cache-Übergabe erhält die Herkunft vorgeladener Einträge bis zur Verdrängung', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'resolvia-cache-view-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const cfg = settings(dir)
+  await cfg.update(policy)
+  await cfg.update({ action: 'cacheLimit', cacheLimit: 1 })
+  const first = resolver(cfg, upstream, undefined, dir)
+  first.warm([['warm.example', 'A']])
+  await tick()
+  first.checkpoint()
+  first.closeQueries()
+  const next = resolver(settings(dir), upstream, undefined, dir)
+  t.after(() => next.closeQueries())
+  assert.equal(next.performanceReport().preloaded, 1)
+  assert.equal(next.performanceReport().warmed, 0)
+  await ask(next, 'replacement.example')
+  assert.equal(next.performanceReport().preloaded, 0)
+  assert.equal(next.performanceReport().evictions, 1)
+})
+
+test('Drei Knoten sehen dieselben Cache-Werte, alte und fehlende Berichte bleiben unterscheidbar', async () => {
+  let time = Date.now(),
+    legacy = false
+  const now = () => time
+  const cfg = settings()
+  await cfg.update(policy)
+  const primary = statistics(
+    { state: () => ({ name: 'one', role: 'primary', peers: [{ name: 'two' }, { name: 'three' }] }) },
+    resolver(cfg, upstream),
+    cfg,
+    now,
+  )
+  async function replica(name, limit) {
+    const c = settings()
+    await c.update(policy)
+    await c.update({ action: 'cacheLimit', cacheLimit: limit })
+    const dns = resolver(c, upstream)
+    dns.warm([['warm.example', 'A']])
+    await tick()
+    return statistics(
+      {
+        state: () => ({ name, role: 'replica' }),
+        stats: async (input, view) => {
+          if (legacy && name === 'two')
+            for (const k of ['cache', 'capacity', 'preloaded', 'warmed']) delete input.performance[k]
+          return structuredClone(primary.receive(name, structuredClone(input), view))
+        },
+      },
+      dns,
+      c,
+      now,
+    )
+  }
+  const two = await replica('two', 8192),
+    three = await replica('three', 32768)
+  assert.deepEqual(primary.performanceRows()[1], { node: 'two' })
+  await two.publish()
+  await three.publish()
+  await two.publish()
+  for (const stats of [primary, two, three]) {
+    const rows = stats.performanceRows()
+    assert(!JSON.stringify(rows).includes('warm.example'))
+    assert.deepEqual(rows.map((n) => [n.node, n.capacity, n.cache, n.preloaded, n.warmed]).sort(), [
+      ['one', 2048, 0, 0, 0],
+      ['three', 32768, 1, 1, 1],
+      ['two', 8192, 1, 1, 1],
+    ])
+  }
+  legacy = true
+  await two.publish()
+  await three.publish()
+  const old = three.performanceRows().find((n) => n.node === 'two')
+  assert.deepEqual([old.cache, old.capacity, old.preloaded, old.warmed], [1, 8192, undefined, undefined])
+  time += 90001
+  assert.deepEqual(primary.performanceRows().slice(1), [{ node: 'two' }, { node: 'three' }])
+  assert.deepEqual(
+    three.performanceRows().find((n) => n.node === 'two'),
+    { node: 'two' },
+  )
+})

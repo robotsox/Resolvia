@@ -55,7 +55,7 @@ export function cacheStore(dir, cache, settings, now, limit, clock = Date.now) {
       for (let i = 0; i < meta.parts; i++) {
         const block = part(i).load()
         if (block.index !== i || block.saved !== meta.saved || block.rows.length > 256) throw Error()
-        for (const [key, wire, age, source, hits, dnssec] of block.rows) {
+        for (const [key, wire, age, source, hits, dnssec, preloaded] of block.rows) {
           if (!Number.isFinite(age) || age < 0 || typeof key !== 'string' || typeof wire !== 'string')
             continue
           const data = Buffer.from(wire, 'base64')
@@ -77,6 +77,8 @@ export function cacheStore(dir, cache, settings, now, limit, clock = Date.now) {
             continue
           cache.set(key, {
             ...reply,
+            preloaded:
+              preloaded === true && [1, 28].includes(q.type) && !reply.negative && reply.addresses.length > 0,
             profile: key.includes(':')
               ? settings.value.profiles?.find((p) => key.startsWith(p.id + ':'))?.name
               : undefined,
@@ -123,7 +125,15 @@ export function cacheStore(dir, cache, settings, now, limit, clock = Date.now) {
       for (const [key, item] of cache) {
         const age = Math.ceil(start - item.at)
         if (age < 0 || age >= item.ttl * 1000) continue
-        rows.push([key, item.data.toString('base64'), age, item.source, item.hits, item.dnssec])
+        rows.push([
+          key,
+          item.data.toString('base64'),
+          age,
+          item.source,
+          item.hits,
+          item.dnssec,
+          item.preloaded,
+        ])
         if (rows.length === 256) flush()
       }
       flush()

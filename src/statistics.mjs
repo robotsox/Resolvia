@@ -327,12 +327,33 @@ function warmList(input) {
         row[2] >= 3,
     )
 }
+// Older nodes already report occupancy with the dashboard statistics.
+// Never infer successful preloads from the number of attempted requests.
+function cacheMetrics(input, legacy) {
+  const capacity = input?.capacity ?? legacy?.cacheLimit
+  const cache = input?.cache ?? legacy?.cacheSize
+  if (
+    !Number.isSafeInteger(capacity) ||
+    capacity < 0 ||
+    capacity > 65536 ||
+    !Number.isSafeInteger(cache) ||
+    cache < 0 ||
+    cache > capacity
+  )
+    return {}
+  const result = { cache, capacity }
+  if (Number.isSafeInteger(input?.preloaded) && input.preloaded >= 0 && input.preloaded <= cache)
+    result.preloaded = input.preloaded
+  if (Number.isSafeInteger(input?.warmed) && input.warmed >= 0) result.warmed = input.warmed
+  return result
+}
 function performanceRow(input) {
   if (!input) return
   try {
     return {
       qps: number(input.qps),
       peak: number(input.peak),
+      ...cacheMetrics(input),
       p95: input.p95 == null ? null : number(input.p95),
       upstreams: list(input.upstreams, 4, (u) => {
         check(typeof u.name === 'string' && u.name.length < 270)
@@ -477,17 +498,18 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
       data: rows.length ? combine(rows, data, detailed) : null,
     }
   }
-  function brief() {
-    const m = dns.performanceReport?.()
-    return m && { qps: m.qps, peak: m.peak, p95: m.latency.p95, upstreams: m.upstreams }
+  function brief(m = dns.performanceReport?.()) {
+    return m && { qps: m.qps, peak: m.peak, p95: m.latency.p95, upstreams: m.upstreams, ...cacheMetrics(m) }
   }
-  function performanceRows() {
+  function performanceRows(localReport) {
     const primary = !cluster.stats
+    const time = now(),
+      self = cluster.state().name
     return hosts().map((node) => {
-      if (node === cluster.state().name) return { node, ...brief(), seen: now() }
+      if (node === self) return { node, ...brief(localReport), seen: time }
       const item = primary ? peers.get(node) : others.find((r) => r.node === node)
-      return item && item.performance && now() - item.seen <= 90000
-        ? { node, seen: item.seen, ...item.performance }
+      return item && item.performance && time - item.seen <= 90000
+        ? { node, seen: item.seen, ...item.performance, ...cacheMetrics(item.performance, item.data) }
         : { node }
     })
   }
