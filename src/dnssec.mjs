@@ -184,15 +184,18 @@ export function dnssecValidator(exchange, root = anchors) {
     }
     return validatedReply(packet, q, reply.code, keep, secure, Math.max(0, until - seconds()))
   }
-  return {
+  const api = {
     clear() {
       chain.clear()
     },
-    async request(request, packet, q) {
+    async request(request, packet, q, dispatch) {
       const body = securityQuery(q.name, q.type, q.id, packet, q)
       const result = await request(body, parseQuery(body))
       if (!result || ![0, 3].includes(result.reply.code))
         return { dnssec: 'indeterminate', source: result?.source, transport: result?.reply.transport }
+      return dispatch ? dispatch(result, packet, q) : api.validateResponse(result, packet, q)
+    },
+    async validateResponse(result, packet, q) {
       try {
         const reply = await validate(result.source, result.reply, packet, q)
         return { source: result.source, fallback: result.fallback, reply, transport: result.reply.transport }
@@ -204,6 +207,7 @@ export function dnssecValidator(exchange, root = anchors) {
       }
     },
   }
+  return api
 }
 
 // A fresh chain per diagnostic tests the selected endpoint including DNSKEY

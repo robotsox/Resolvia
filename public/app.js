@@ -64,6 +64,7 @@ const icon = (name) =>
 document.querySelectorAll('[data-icon]').forEach((el) => (el.innerHTML = icon(el.dataset.icon)))
 const pages = {
   dashboard: 'Dashboard',
+  performance: 'Performance',
   log: 'Abfrageprotokoll',
   retention: 'Aufbewahrung',
   filters: 'Blocklisten',
@@ -82,7 +83,7 @@ const sections = { dashboard: 'Übersicht', filters: 'Konfiguration', cluster: '
 $('nav').innerHTML = Object.entries(pages)
   .map(
     ([id, title]) =>
-      `${sections[id] ? `<small class="subheader">${sections[id]}</small>` : ''}<a class="nav-link" href="#${id}">${icon(id)}<span class="nav-link-title">${title}</span></a>`,
+      `${sections[id] ? `<small class="subheader">${sections[id]}</small>` : ''}<a class="nav-link" href="#${id}">${icon(id === 'performance' ? 'pulse' : id)}<span class="nav-link-title">${title}</span></a>`,
   )
   .join('')
 const num = (n) => n.toLocaleString('de-AT', { maximumFractionDigits: n > 0 && n < 0.1 ? 4 : 1 })
@@ -1068,12 +1069,151 @@ function groupInput(form, data) {
       : null,
   }
 }
+function performancePage() {
+  return '<div id="performanceView" class="d-grid gap-3"><p role="status">Messwerte werden geladen …</p></div>'
+}
+async function showPerformance() {
+  const box = $('#performanceView')
+  if (!box) return
+  try {
+    const { local: m, nodes } = await api('performance')
+    if (!box.isConnected || activeTip) return
+    const ms = (n) => (n == null ? '–' : num(Math.round(n * 1000) / 1000) + ' ms')
+    const count = (n) => (n == null ? '–' : num(n))
+    const pct = (n, total) => (total ? num((n * 100) / total) + ' %' : '–')
+    const grid = (items) =>
+      '<div class="row row-cards g-3">' +
+      items
+        .map(
+          ([title, value, detail]) =>
+            `<div class="col-6 col-xl-3"><section class="card h-100"><div class="card-body"><div class="subheader">${title}</div><div class="h1 my-2">${value}</div><div class="text-secondary small">${detail}</div></div></section></div>`,
+        )
+        .join('') +
+      '</div>'
+    const table = (headers, rows) =>
+      `<div class="table-responsive"><table class="table table-vcenter mb-0"><thead><tr>${headers.map((h, i) => '<th class="' + (i ? 'text-end' : '') + '">' + h + '</th>').join('')}</tr></thead><tbody>${rows.map((row) => '<tr>' + row.map((v, i) => `<td class="${i ? 'text-end' : 'text-wrap text-break'}">${v}</td>`).join('') + '</tr>').join('')}</tbody></table></div>`
+    const pair = (a, b) =>
+      `<div class="row row-deck g-3"><div class="col-lg-6">${a}</div><div class="col-lg-6">${b}</div></div>`
+    const max = Math.max(...m.series, 1)
+    const bars = m.series
+      .map((v, i) => {
+        const height = Math.max(0.6, (100 * v) / max)
+        const label =
+          i === m.series.length - 1 ? 'Letzte Sekunde' : 'Vor ' + (m.series.length - i) + ' Sekunden'
+        return `<rect x="${i}" y="${100 - height}" width=".84" height="${height}" fill="var(--tblr-primary)"/><rect x="${i}" width="1" height="100" fill="transparent" ${tipAttr(label, [['blue', 'Anfragen/s', num(v)]])}/>`
+      })
+      .join('')
+    const distribution = (label, v) => [label, ms(v.p50), ms(v.p95), ms(v.p99)]
+    const workers = [
+      ['Hauptthread', num(m.cpu) + ' %', num(m.active)],
+      ...m.workers.map((w, i) => ['DNS ' + (i + 1), num(w.cpu) + ' %', num(w.pending)]),
+    ]
+    const transports = { udp: 'UDP', tcp: 'TCP', tls: 'DoT', h2: 'HTTP/2', quic: 'QUIC' }
+    const upstreams = nodes.flatMap((node) =>
+      (node.upstreams ?? []).map((u) => [esc(u.name), esc(node.node), ms(u.p95)]),
+    )
+    const log = m.log
+    if (log.cpu != null) workers.push(['Protokoll', num(log.cpu) + ' %', num(log.queued)])
+    box.innerHTML =
+      `<div class="d-flex align-items-center gap-2 flex-wrap">${badge(state.cluster.name, 'forward')}<span class="text-secondary">Live · Stand ${clock(Date.now())} · Aktualisierung alle 10 Sekunden</span></div>` +
+      grid([
+        ['Anfragen/s', num(m.qps), 'Spitze seit Start · ' + num(m.peak)],
+        ['Antwortzeit P95', ms(m.latency.p95), 'Letzte ' + num(m.latency.count) + ' Antworten'],
+        ['Event-Loop-Verzögerung', ms(m.lag), 'P95 der letzten Sekunde'],
+        [
+          'Protokollwarteschlange',
+          num(log.queued ?? 0) + ' / 32',
+          !state.config.logging
+            ? 'Protokoll deaktiviert'
+            : log.failed
+              ? 'Schreibfehler'
+              : log.fallback
+                ? 'Speichert im Hauptthread'
+                : num(log.pending) + ' Einträge im offenen Stapel',
+        ],
+      ]) +
+      pair(
+        card(
+          'Anfragen pro Sekunde',
+          bars
+            ? `<div class="text-secondary small">${num(max)} Anfragen/s</div><svg class="w-100" height="116" viewBox="0 0 ${m.series.length} 100" preserveAspectRatio="none" ${plotAttr} aria-label="DNS-Anfragen pro Sekunde">${bars}</svg><div class="d-flex justify-content-between small text-secondary"><span>Vor ${num(m.series.length)} s</span><span>Jetzt</span></div>`
+            : empty('Noch keine Messung.'),
+        ),
+        card(
+          'Antwortzeiten',
+          table(
+            ['Messung', 'P50', 'P95', 'P99'],
+            [distribution('Resolver', m.latency), distribution('DNSSEC', m.validation)],
+          ) +
+            '<p class="form-hint mt-3">P95 ist die Zeit, in der 95 % der Messungen abgeschlossen waren. Jeweils bis zu 4096 Messungen seit dem Start. DNSSEC umfasst auch das Laden der Nachweise.</p>',
+        ),
+      ) +
+      pair(
+        card(
+          'Prozessorlast',
+          table(['Thread', 'CPU', 'Offen'], workers) +
+            `<p class="form-hint mt-3">Bis zu ${m.limit} DNS-Worker bei Bedarf · ${num(m.failures)} Ausfälle · ${num(log.stalls ?? 0)} Wartephasen beim Speichern</p>`,
+        ),
+        card(
+          'Cache und Vorladen',
+          table(
+            ['Kennzahl', 'Wert'],
+            [
+              ['Belegt', num(m.cache) + ' / ' + num(m.capacity)],
+              ['Häufig genutzt', num(m.protected)],
+              ['Verdrängt', num(m.evictions)],
+              [
+                'Vor Ablauf erneuert',
+                num(m.refreshed) + ' / ' + num(m.prefetches) + ' · ' + pct(m.refreshed, m.prefetches),
+              ],
+              ['Aus dem Cluster angefragt', num(m.warmed)],
+            ],
+          ) +
+            '<p class="form-hint mt-3">Verdrängung und Erneuerung gelten für die Aufbewahrungszeit. Cluster-Anfragen zählen seit dem Start.</p>',
+        ),
+      ) +
+      pair(
+        card(
+          'Verbindungen seit dem Start',
+          table(
+            ['Transport', 'Neu', 'Wiederverwendet'],
+            Object.entries(m.counts).map(([k, v]) => [transports[k], num(v.opened), num(v.reused)]),
+          ) +
+            `<p class="form-hint mt-3">${num(m.hedges)} vorgezogene Ersatzanfragen an weitere Upstreams.</p>`,
+        ),
+        card(
+          'Upstream-Zeiten je Knoten',
+          upstreams.length ? table(['Upstream', 'Knoten', 'P95'], upstreams) : empty('Noch keine Berichte.'),
+        ),
+      ) +
+      (nodes.length > 1
+        ? card(
+            'Cluster',
+            table(
+              ['Knoten', 'Anfragen/s', 'Spitze', 'P95', 'Stand'],
+              nodes.map((n) => [
+                esc(n.node),
+                count(n.qps),
+                count(n.peak),
+                ms(n.p95),
+                n.seen ? clock(n.seen) : 'Kein Bericht',
+              ]),
+            ),
+          )
+        : '')
+  } catch (e) {
+    if (box.isConnected) box.textContent = e.message
+  }
+}
+
 function cacheOptions() {
   const c = state.config
   return card(
     'Cache-Verhalten',
     `<form id="cachePolicy"><fieldset ${readonly() ? 'disabled' : ''}>
     ${checkField('prefetch', 'Häufige Antworten vor Ablauf erneuern', c.prefetch)}
+    ${checkField('warmup', 'Häufige Domains im Cluster vorladen', c.warmup)}
+    <p class="form-hint">Die Knoten teilen häufige A- und AAAA-Anfragen ohne Gerätenamen und lösen sie selbst auf. Gruppen und interne Zonen bleiben ausgenommen.</p>
     ${checkField('negative', 'NXDOMAIN mit gültigem SOA-Eintrag bis zu 5 Minuten speichern', c.negative)}
     <label class="form-label">Bei einem Ausfall abgelaufene Antworten verwenden
     <select name="staleSeconds" class="form-select">${[...new Set([0, 60, 300, 900, 3600, 86400, c.staleSeconds])].map((n) => `<option value="${n}" ${n === c.staleSeconds ? 'selected' : ''}>${n ? num(n / 60) + ' Minuten' : 'Aus'}</option>`).join('')}</select></label>
@@ -1098,11 +1238,12 @@ function cache() {
     ) +
     card(
       'Cache-Größe',
-      `<p>Beim regulären Neustart und Update übernimmt dieser Server noch gültige Antworten mit ihrer Restlaufzeit. Ein Eintrag entspricht einer DNS-Antwort. Beim Verkleinern entfallen die am längsten ungenutzten Antworten zuerst. Mit 0 deaktivierst du den Cache.</p>
+      `<p>Beim regulären Neustart und Update übernimmt dieser Server noch gültige Antworten mit ihrer Restlaufzeit. Ein Eintrag entspricht einer DNS-Antwort. Beim Verkleinern bleiben häufig genutzte Antworten bevorzugt erhalten. Im manuellen Modus deaktiviert 0 den Cache.</p>
+    <p>Aktives Limit auf ${esc(state.cluster.name)} · ${num(state.effectiveLimit ?? state.config.cacheLimit)} Einträge ${state.config.autoCache ? '(automatisch)' : ''}</p>
     ${
       readonly()
         ? '<p class="notice">Das Größenlimit legt der Hauptserver fest.</p>'
-        : `<form id="cacheLimit"><label class="form-label">Maximale Einträge pro Server<input class="form-control" type="number" min="0" max="65536" step="1" name="cacheLimit" required value="${state.config.cacheLimit ?? 2048}"></label>
+        : `<form id="cacheLimit">${checkField('autoCache', 'Limit nach verfügbarem Arbeitsspeicher bestimmen', state.config.autoCache)}<label class="form-label">Manuelles Limit pro Server<input class="form-control" type="number" min="0" max="65536" step="1" name="cacheLimit" required value="${state.config.cacheLimit ?? 2048}"></label>
     <button class="btn btn-primary primary">Größe speichern</button></form>`
     }
     <p>Trefferquote und Zähler gelten für die eingestellte Aufbewahrungsdauer. Vermiedene Anfragen sind frische Treffer plus zusammengefasste Anfragen abzüglich der Versuche zur vorzeitigen Erneuerung. Die tatsächliche Zahl hängt von den Upstreams ab.</p>`,
@@ -1286,7 +1427,7 @@ function performanceCharts(series, state) {
         '<a class="button btn" href="#failover">Details</a>',
       )
     : ''
-  return `<div class="manage-grid">${card('Cache-Trefferquote', trend(series, 'ratio', '%', '#2fb344') + `<p>${num(state.cacheSize)} von ${num(state.config.cacheLimit)} Einträgen · ${num(state.shared)} Anfragen im Zeitraum gebündelt</p>`, '<div class="chart-tools">' + badge(eligible ? num((100 * hits) / eligible) + ' %' : 'Keine Daten', 'forward') + inspectButton('series') + '</div>')}
+  return `<div class="manage-grid">${card('Cache-Trefferquote', trend(series, 'ratio', '%', '#2fb344') + `<p>${num(state.cacheSize)} von ${num(state.effectiveLimit ?? state.config.cacheLimit)} Einträgen · ${num(state.shared)} Anfragen im Zeitraum gebündelt</p>`, '<div class="chart-tools">' + badge(eligible ? num((100 * hits) / eligible) + ' %' : 'Keine Daten', 'forward') + inspectButton('series') + '</div>')}
   ${card('Antwortzeit im Verlauf', trend(series, 'latency', 'ms', '#066fd1') + '<p>Durchschnitt ' + intervalText() + ', einschließlich Cache-Treffern.</p>', '<div class="chart-tools">' + badge(count ? num(sum / count) + ' ms' : 'Keine Daten', 'cached') + inspectButton('latency') + '</div>')}</div>
   ${card('Upstream-Antwortzeiten', upstreamBars(state), '<div class="chart-tools">' + inspectButton('timings') + (scope ? '' : '<a class="button btn" href="#upstreams">Server prüfen</a>') + '</div>')}${health}`
 }
@@ -2855,7 +2996,7 @@ function render() {
   <div id="updateNotice" class="toolbar notice" role="status" hidden></div>
   ${state.storageError ? '<p class="notice">Statistiken konnten nicht geladen oder gespeichert werden. Bitte das Datenvolume prüfen.</p>' : ''}
   ${locked ? '<p class="notice">Dieses Replikat übernimmt seine Einstellungen vom Hauptserver.</p>' : ''}
-  ${{ dashboard, profiles, log: logs, retention, filters, rewrites, zones, upstreams, clients, cache, cluster, failover, updates, passkeys }[page]()}`
+  ${{ dashboard, performance: performancePage, profiles, log: logs, retention, filters, rewrites, zones, upstreams, clients, cache, cluster, failover, updates, passkeys }[page]()}`
   updateNotice()
   if (latencyScroll && $('.latency-range')) $('.latency-range').scrollTop = latencyScroll
   if (page === 'log') void records(true)
@@ -2870,6 +3011,7 @@ function render() {
   )
     $('#checkRelease')?.requestSubmit()
   if (page === 'cache') void showCache()
+  if (page === 'performance') void showPerformance()
   if (locked)
     $('#content')
       .querySelectorAll(
@@ -2943,7 +3085,8 @@ async function load(auto = false) {
   stopLoginKey()
   $('#login').hidden = true
   $('#shell').hidden = false
-  if (auto && page === 'upstreams') {
+  if (auto && page === 'performance') await showPerformance()
+  else if (auto && page === 'upstreams') {
     displayTimes()
     // A replica may have answered the probe before its next configuration sync.
     const pendingSync = data.config.upstreams.some((url) => {
@@ -3057,6 +3200,7 @@ document.addEventListener('submit', async (e) => {
       await save({
         action: 'cachePolicy',
         prefetch: !!data.prefetch,
+        warmup: !!data.warmup,
         negative: !!data.negative,
         staleSeconds: Number(data.staleSeconds),
       })
@@ -3179,11 +3323,12 @@ document.addEventListener('submit', async (e) => {
     } else if (form.id === 'cacheLimit') {
       const limit = Number(data.cacheLimit)
       if (
+        !data.autoCache &&
         limit < state.cacheSize &&
         !confirm('Das neue Limit kann gespeicherte Antworten entfernen. Fortfahren?')
       )
         return
-      await save({ action: 'cacheLimit', cacheLimit: limit })
+      await save({ action: 'cacheLimit', cacheLimit: limit, autoCache: !!data.autoCache })
     } else if (form.classList.contains('manage')) {
       form.querySelector('[role=alert]').textContent = ''
       await submitManagement(form, data)

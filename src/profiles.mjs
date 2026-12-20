@@ -69,6 +69,7 @@ export function normalizeRouting(c) {
   c.fallbacks = array(c.fallbacks ?? [], 3, (v) => c.upstreams.includes(v))
   if (!c.upstreams.some((u) => !c.fallbacks.includes(u)))
     throw Error('Mindestens ein regulärer Upstream muss bleiben.')
+  for (const key of ['autoCache', 'warmup']) if (c[key] !== undefined) check(typeof c[key] === 'boolean')
   c.prefetch ??= true
   c.negative ??= true
   c.staleSeconds ??= 0

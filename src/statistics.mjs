@@ -312,9 +312,41 @@ function combine(rows, template, detailed, archive = false) {
   }
   return result
 }
+function warmList(input) {
+  if (!Array.isArray(input)) return []
+  return input
+    .slice(0, 16)
+    .filter(
+      (row) =>
+        Array.isArray(row) &&
+        row.length === 3 &&
+        typeof row[0] === 'string' &&
+        row[0].length <= 253 &&
+        ['A', 'AAAA'].includes(row[1]) &&
+        Number.isSafeInteger(row[2]) &&
+        row[2] >= 3,
+    )
+}
+function performanceRow(input) {
+  if (!input) return
+  try {
+    return {
+      qps: number(input.qps),
+      peak: number(input.peak),
+      p95: input.p95 == null ? null : number(input.p95),
+      upstreams: list(input.upstreams, 4, (u) => {
+        check(typeof u.name === 'string' && u.name.length < 270)
+        return { name: u.name, p95: u.p95 == null ? null : number(u.p95) }
+      }),
+    }
+  } catch {
+    return
+  }
+}
 export function statistics(cluster, dns, config, now = Date.now, http3) {
   const peers = new Map()
-  let remote = [],
+  let others = [],
+    remote = [],
     busy = false
   function limitRanks(data) {
     data.truncated ||= [...data.leaders, ...data.domainRanks].some(
@@ -332,7 +364,7 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
   }
   function local(detailed = true, period = 96, publish = false) {
     const data = dns.snapshot(maxRanks + 1, 0, detailed, period, publish)
-    data.cacheLimit = config.value.cache === false ? 0 : config.value.cacheLimit
+    data.cacheLimit = dns.limit?.() ?? (config.value.cache === false ? 0 : config.value.cacheLimit)
     const result = report(limitRanks(data))
     if (publish)
       result.windows = {
@@ -349,7 +381,7 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
   }
   async function archived(period) {
     const data = await dns.archive(period)
-    data.cacheLimit = config.value.cache === false ? 0 : config.value.cacheLimit
+    data.cacheLimit = dns.limit?.() ?? (config.value.cache === false ? 0 : config.value.cacheLimit)
     return archiveReport(limitRanks(data), period)
   }
   function available(node, period = 96) {
@@ -445,6 +477,36 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
       data: rows.length ? combine(rows, data, detailed) : null,
     }
   }
+  function brief() {
+    const m = dns.performanceReport?.()
+    return m && { qps: m.qps, peak: m.peak, p95: m.latency.p95, upstreams: m.upstreams }
+  }
+  function performanceRows() {
+    const primary = !cluster.stats
+    return hosts().map((node) => {
+      if (node === cluster.state().name) return { node, ...brief(), seen: now() }
+      const item = primary ? peers.get(node) : others.find((r) => r.node === node)
+      return item && item.performance && now() - item.seen <= 90000
+        ? { node, seen: item.seen, ...item.performance }
+        : { node }
+    })
+  }
+  function warming() {
+    const totals = new Map()
+    const add = (entries) => {
+      for (const [name, type, count] of entries) {
+        const id = type + ':' + name
+        if (!totals.has(id)) totals.set(id, [name, type, 0])
+        totals.get(id)[2] += Math.min(100000, count)
+      }
+    }
+    add(dns.hints?.() ?? [])
+    for (const node of hosts().slice(1)) {
+      const peer = peers.get(node)
+      if (peer && now() - peer.seen < 90000) add(peer.hints)
+    }
+    return [...totals.values()].sort((a, b) => b[2] - a[2]).slice(0, 32)
+  }
   function receive(node, input, view, detailed = false) {
     const all = hosts()
     check(node !== all[0] && all.includes(node))
@@ -455,12 +517,16 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
     peers.set(node, {
       seen: now(),
       data: report(input),
+      performance: performanceRow(input.performance),
+      hints: config.value.warmup ? warmList(input.hints) : [],
       archive: input.archive === 1,
       probe: input.probe === 1,
       relations,
       windows,
     })
     const response = primary(view, detailed, input.period)
+    if (input.performance) response.performance = performanceRows()
+    if (config.value.warmup && input.hints) response.hints = warming()
     if (relations) response.jobs = tasks(node)
     if (http3 && input.http3) response.http3 = http3.receive(node, input.http3)
     return response
@@ -472,6 +538,8 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
     const result = await exchangeStats(
       {
         ...local(true, 96, true),
+        performance: brief(),
+        ...(config.value.warmup && { hints: dns.hints() }),
         relations: 1,
         archive: 1,
         probe: 1,
@@ -484,6 +552,12 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
     if (view) check((result.period ?? 96) === period)
     check(cluster.stats === exchangeStats)
     remote = list(result.hosts, 101, name)
+    if (Array.isArray(result.performance))
+      others = result.performance
+        .slice(0, 101)
+        .filter((r) => r && remote.includes(r.node) && Number.isSafeInteger(r.seen))
+        .map((r) => ({ node: r.node, seen: r.seen, performance: performanceRow(r) }))
+    if (config.value.warmup) dns.warm(result.hints)
     http3?.accept(result.http3, remote)
     if (result.jobs?.length) void broker.runJobs(exchangeStats, result.jobs).catch(() => {})
     if (!view) return
@@ -506,6 +580,7 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
     }
   }
   async function publish() {
+    if (!cluster.stats && config.value.warmup && hosts().length > 1) dns.warm(warming())
     if (!cluster.stats || busy) return
     busy = true
     try {
@@ -540,6 +615,7 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
   }
   return {
     publish,
+    performanceRows,
     hosts,
     receive,
     historical,
@@ -553,6 +629,7 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
     reset() {
       http3?.reset()
       broker.stop()
+      others = []
       peers.clear()
       remote = []
     },

@@ -1,3 +1,4 @@
+import { workerCount } from './dns-workers.mjs'
 import { hostedApp } from './hosted.mjs'
 import { githubUpdates } from './github-updates.mjs'
 import { startWeb, webOptions } from './http.mjs'
@@ -29,7 +30,11 @@ export async function createApplication(env, updates, restart) {
   const stored = membership(env)
   const dir = env.DATA_DIR || 'data'
   const config = restoredSettings(env, stored)
-  const dns = resolver(config, undefined, undefined, dir)
+  const dns = resolver(config, undefined, undefined, dir, {
+    workers: workerCount(env, hosted),
+    forceWorkers: !!Number(env.DNS_WORKERS),
+  })
+  dns.startMetrics()
   let failover,
     protocols,
     cancelGithub,
@@ -145,6 +150,7 @@ export async function createApplication(env, updates, restart) {
     process.once('exit', flush)
     periodic(() => dns.checkpoint(false), 30000)
     periodic(dns.flushQueries, 1000)
+    periodic(dns.maintain, 1000)
     periodic(cluster.tick, 1500, true)
     periodic(poll, 30000, true)
     periodic(stats.publish, 20000, true)

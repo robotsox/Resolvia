@@ -397,6 +397,9 @@ export function web({
           return error(400, 'Passkey konnte nicht gespeichert werden. Adresse und Speicher prüfen.')
         }
       }
+      if (path === '/api/performance' && req.method === 'GET') {
+        return send(200, { local: dns.performanceReport(), nodes: stats?.performanceRows?.() ?? [] })
+      }
       if (path === '/api/http3-check' && post && stats?.http3) {
         if (!canProbe()) return error(429, 'Bitte kurz warten und erneut prüfen.')
         const membership = cluster.identity
@@ -487,6 +490,7 @@ export function web({
             failover:
               !cluster.ha && cluster.sync ? (settings.shared?.failover ?? null) : (failover?.state() ?? null),
             updates: updates?.state() ?? null,
+            effectiveLimit: dns.limit?.(),
             privateUpstreams: settings.allowPrivate,
             config: settings.value,
             serviceCatalog: Object.keys(serviceCatalog),

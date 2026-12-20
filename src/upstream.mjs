@@ -1,3 +1,4 @@
+import { udpPool } from './udp-pool.mjs'
 import { dohClient } from './doh-client.mjs'
 import { lookup } from 'node:dns/promises'
 import { BlockList, isIP, connect } from 'node:net'
@@ -164,8 +165,12 @@ function datagram(target, port, body, signal) {
 // Never pipeline on the same socket. Each exchange owns its complete DNS frame.
 export function dnsTransport(allowPrivate, ca) {
   const agent = new Agent({ keepAlive: true, maxFreeSockets: 8, maxTotalSockets: 160, timeout: 15000 })
-  const quic = quicPool()
-  const doh = dohClient({ destination, httpsData, allowPrivate, ca, agent, quic, media })
+  const metrics = Object.fromEntries(
+    ['udp', 'tcp', 'tls', 'h2', 'quic'].map((k) => [k, { opened: 0, reused: 0 }]),
+  )
+  const udp = udpPool(metrics)
+  const quic = quicPool(metrics.quic)
+  const doh = dohClient({ destination, httpsData, allowPrivate, ca, agent, quic, media, counts: metrics.h2 })
   const idle = new Map(),
     urls = new Map()
   let closed = false
@@ -194,6 +199,7 @@ export function dnsTransport(allowPrivate, ca) {
     },
   }
   return {
+    metrics,
     async exchange(value, packet, q, { timeout, token } = {}) {
       let url = urls.get(value)
       if (!url) {
@@ -201,10 +207,11 @@ export function dnsTransport(allowPrivate, ca) {
         if (urls.size >= 80) urls.delete(urls.keys().next().value)
         urls.set(value, url)
       }
-      return send(url, packet, q, { allowPrivate, timeout, token, agent, ca, pool, quic, doh })
+      return send(url, packet, q, { allowPrivate, timeout, token, agent, ca, pool, quic, doh, udp, metrics })
     },
     close() {
       closed = true
+      udp.close()
       doh.close()
       agent.destroy()
       quic.close()
@@ -215,7 +222,7 @@ export function dnsTransport(allowPrivate, ca) {
   }
 }
 
-async function stream(url, target, port, body, signal, tls, { ca, pool }) {
+async function stream(url, target, port, body, signal, tls, { ca, pool, metrics }) {
   const key = url.href + '|' + target.address
   const existing = pool?.take(key)
   function requestFrame(socket) {
@@ -253,13 +260,16 @@ async function stream(url, target, port, body, signal, tls, { ca, pool }) {
       socket.write(frame(body))
     })
   }
+  const counts = metrics?.[tls ? 'tls' : 'tcp']
   if (existing) {
+    if (counts) counts.reused++
     try {
       return await requestFrame(existing)
     } catch {
       signal.throwIfAborted()
     } // A peer may close an idle connection just before reuse.
   }
+  if (counts) counts.opened++
   const options = { host: target.address, port }
   const host = hostOf(url)
   const socket = tls
@@ -305,7 +315,7 @@ async function send(url, packet, q, opts) {
     signal.throwIfAborted()
     const tls = url.protocol === 'tls:'
     const port = Number(url.port) || (tls ? 853 : 53)
-    if (url.protocol === 'udp:') data = await datagram(target, port, body, signal)
+    if (url.protocol === 'udp:') data = await (opts.udp?.query ?? datagram)(target, port, body, signal, q)
     if (!data || data[2] & 2) data = await stream(url, target, port, body, signal, tls, opts)
   }
   const info = inspectReply(data, { ...q, id })

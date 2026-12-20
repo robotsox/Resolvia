@@ -1,10 +1,11 @@
 import { clientNames } from './client-names.mjs'
 import { relationFilter, relationRows } from './relations.mjs'
 import { DatabaseSync } from 'node:sqlite'
-import { randomBytes, createCipheriv, createDecipheriv } from 'node:crypto'
+import { logWriter, pack } from './log-writer.mjs'
+import { randomBytes, createDecipheriv } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { deflateRawSync, inflateRawSync } from 'node:zlib'
+import { inflateRawSync } from 'node:zlib'
 import { setImmediate } from 'node:timers/promises'
 
 // The database index contains only sequence numbers and times. Compress and
@@ -15,7 +16,7 @@ export function queryLog(settings, dir, clock = Date.now) {
     pending = []
   let db,
     key,
-    insert,
+    writer,
     select,
     head = 0,
     serial = 0,
@@ -35,12 +36,7 @@ export function queryLog(settings, dir, clock = Date.now) {
     if (!failed) console.warn('Abfrageprotokoll nicht verfügbar. Freien Speicher und Zugriffsrechte prüfen.')
     failed = true
   }
-  function encode(rows) {
-    const iv = randomBytes(12)
-    const cipher = createCipheriv('aes-256-gcm', key, iv)
-    const data = cipher.update(deflateRawSync(JSON.stringify(rows), { level: 1 }))
-    return Buffer.concat([iv, data, cipher.final(), cipher.getAuthTag()])
-  }
+  const encode = (rows) => pack(rows, key)
   function decode(data) {
     const cipher = createDecipheriv('aes-256-gcm', key, data.subarray(0, 12))
     cipher.setAuthTag(data.subarray(-16))
@@ -56,24 +52,22 @@ export function queryLog(settings, dir, clock = Date.now) {
     head = 0
     return first
   }
-  function flush() {
-    if (!db || !pending.length) return
+  function flush(sync = true) {
+    if (!db) return
     try {
-      const first = trim()
-      const rows = pending.filter((row) => row.time >= first)
-      if (rows.length)
-        insert.run(
-          rows.at(-1).seq,
-          Math.min(...rows.map((r) => r.time)),
-          Math.max(...rows.map((r) => r.time)),
-          encode(rows),
-        )
-      pending.length = 0
+      if (pending.length) {
+        const first = trim()
+        const rows = pending.filter((row) => row.time >= first)
+        if (rows.length) writer.send(rows)
+        pending.length = 0
+      }
+      if (sync) writer.drain()
     } catch {
       warn()
     }
   }
   function clear() {
+    writer?.drain()
     epoch++
     head = recent.length = pending.length = 0
     if (db)
@@ -122,7 +116,7 @@ export function queryLog(settings, dir, clock = Date.now) {
       CREATE TABLE IF NOT EXISTS batches(id INTEGER PRIMARY KEY,first INTEGER NOT NULL,last INTEGER NOT NULL,data BLOB NOT NULL);
       CREATE INDEX IF NOT EXISTS expiry ON batches(last);
       CREATE INDEX IF NOT EXISTS prefix ON batches(first)`)
-      insert = db.prepare('INSERT INTO batches VALUES(?,?,?,?)')
+      writer = logWriter(path, key, db.prepare('INSERT OR IGNORE INTO batches VALUES(?,?,?,?)'), warn)
       select = db.prepare('SELECT id,data FROM batches WHERE id<=? AND last>=? ORDER BY id DESC LIMIT 16')
       serial = db.prepare('SELECT coalesce(max(id),0) AS id FROM batches').get().id
       checkpoint()
@@ -156,7 +150,7 @@ export function queryLog(settings, dir, clock = Date.now) {
       head = 0
     }
     if (!db) return
-    if (pending.length >= 128 && !failed) flush()
+    if (pending.length >= 128 && !failed) flush(false)
     if (pending.length < 128) pending.push(row)
   }
   async function relations(input, max = 20000) {
@@ -304,8 +298,10 @@ export function queryLog(settings, dir, clock = Date.now) {
     get failed() {
       return failed
     },
+    status: () => ({ ...writer?.status(), pending: pending.length, failed }),
     close() {
       flush()
+      writer?.close()
       db?.close()
       db = null
     },

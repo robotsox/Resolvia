@@ -79,7 +79,7 @@ export async function doq(credentials, port, host, allow, answer) {
 
 // Share the handshake and multiplex independent streams. Scope by full endpoint
 // and validated IP. A draining connection must finish its existing streams.
-export function quicPool() {
+export function quicPool(counts) {
   const entries = new Set()
   let closed = false
   function discard(entry) {
@@ -97,6 +97,7 @@ export function quicPool() {
           break
         }
       }
+      if (counts) counts[entry ? 'reused' : 'opened']++
       if (!entry) {
         if (entries.size >= 12) {
           const idle = [...entries].find((e) => !e.active)

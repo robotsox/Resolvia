@@ -1,3 +1,6 @@
+import { AnswerCache, aliasEntry, capacity, cacheKey, echoQuestion } from './cache-policy.mjs'
+import { telemetry } from './telemetry.mjs'
+import { dnsWorkers, workerCount } from './dns-workers.mjs'
 import { dnssecValidator, probeDnssec } from './dnssec.mjs'
 import { privateClients } from './client-networks.mjs'
 import { zoneFor, zoneServer } from './zones.mjs'
@@ -11,16 +14,41 @@ import { rewriteReply, ptrReply } from './rewrites.mjs'
 import { dnsTransport, forward } from './upstream.mjs'
 import { parseQuery, makeQuery, localReply, errorReply, status, domain } from './wire.mjs'
 
-export function resolver(settings, exchange = forward, now = () => performance.now(), dir) {
+export function resolver(settings, exchange = forward, now = () => performance.now(), dir, options = {}) {
   const transport = exchange === forward ? dnsTransport(settings.allowPrivate) : undefined
-  if (transport) exchange = transport.exchange
+  const metric = telemetry()
+  const cores = transport ? (options.workers ?? workerCount(process.env)) : 0
+  const workers = dnsWorkers(cores, settings.allowPrivate)
+  if (transport)
+    exchange = (source, packet, q, opts) => {
+      if (cores && (options.forceWorkers || active >= 24) && /^(udp|tcp|tls):/.test(source)) {
+        const job = workers.run({ source, packet, options: opts })
+        if (job) return job
+      }
+      return transport.exchange(source, packet, q, opts)
+    }
   const validator = dnssecValidator((source, body, q, options) =>
     exchange(source, body, q, { ...options, allowPrivate: settings.allowPrivate }),
   )
   const stats = historyStore(settings, dir)
   const { history, minutes, rankings } = stats
   const queries = queryLog(settings, dir)
-  const cache = new Map()
+  const cache = new AnswerCache()
+  const hot = new Map()
+  let budget = settings.value.autoCache ? capacity() : 0,
+    warmed = 0,
+    stopped = false
+  async function validate(result, packet, q) {
+    const start = performance.now()
+    try {
+      return await ((cores && workers.run({ packet, result })) ||
+        validator.validateResponse(result, packet, q))
+    } catch {
+      return { dnssec: 'indeterminate', source: result.source }
+    } finally {
+      metric.validated(performance.now() - start)
+    }
+  }
   function top(category, cutoff, max, details, split) {
     const totals = new Map()
     for (const [time, groups] of rankings) {
@@ -51,7 +79,12 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     return rows
   }
   const currentRevision = () => settings.cacheRevision ?? settings.revision
-  const limit = () => (settings.value.cache === false ? 0 : (settings.value.cacheLimit ?? 2048))
+  const limit = () =>
+    settings.value.cache === false
+      ? 0
+      : settings.value.autoCache
+        ? (budget ||= capacity())
+        : (settings.value.cacheLimit ?? 2048)
   const transfer = cacheStore(dir, cache, settings, now, limit)
   let generation = 0
   const scope = () =>
@@ -74,11 +107,13 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     !item.zone &&
     item.code === 0
   function revalidateCache() {
+    hot.clear()
     generation++
     const next = scope()
     if (next !== upstreams) {
       cache.clear()
       validator.clear()
+      workers.clear()
     } else
       for (const [key, item] of cache)
         if (settings.rewrite(item.name) || settings.blocked(item.name) || item.aliases.some(settings.blocked))
@@ -89,6 +124,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
   }
   function clearCache(name) {
     // Responses already in flight must not repopulate entries after a purge.
+    hot.clear()
     generation++
     latestHit = undefined
     transfer?.discard()
@@ -96,6 +132,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     if (name === undefined) {
       cache.clear()
       validator.clear()
+      workers.clear()
     } else for (const [key, item] of cache) if (item.name === name) cache.delete(key)
     upstreams = scope()
     return before - cache.size
@@ -106,7 +143,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       revision = currentRevision()
     }
     while (cache.size > limit()) {
-      cache.delete(cache.keys().next().value)
+      cache.evict(limit())
       stats.slot().evictions++
     }
   }
@@ -168,7 +205,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
   }
   let revision = currentRevision(),
     active = 0
-  const { timings, benchmark, request, closePool } = upstreamPool(settings, exchange)
+  const { timings, benchmark, request, closePool, hedges } = upstreamPool(settings, exchange)
   const pending = new Map()
   let latestHit
   function withoutGroups(row) {
@@ -299,8 +336,8 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     deviceId,
     refresh = false,
   ) {
-    const q = parseQuery(packet)
     const start = performance.now()
+    const q = parseQuery(packet)
     reconcile()
     const version = currentRevision(),
       epoch = generation
@@ -336,6 +373,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       if (!internal && !refresh)
         record(event, q.cacheable && limit() > 0 && kind !== 'blocked' && kind !== 'rewritten')
       if (protocol === 'UDP' && data.length > q.limit) data = localReply(packet, q, code & 15, true)
+      if (!internal && !refresh) metric.add(performance.now() - start)
       return { data, event, addresses }
     }
     const block = (reason) =>
@@ -417,13 +455,25 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       if (!settings.allowPrivate) return fail(22)
     }
     const prefix = profile ? profile.id + (profile.filters ? ':on:' : ':off:') : ''
-    const key = q.cacheable ? prefix + packet.toString('base64', 2) : null
+    const key = cacheKey(packet, q, prefix)
     const hit = !refresh && cache.get(key)
     if (hit) {
       const age = Math.floor((now() - hit.at) / 1000)
       if (age < hit.ttl && (!hit.expires || hit.expires > Date.now())) {
         dnssec = hit.dnssec
         hit.hits++
+        if (
+          hit.hits >= 3 &&
+          !profile &&
+          !zone &&
+          !hit.negative &&
+          !internal &&
+          (settings.value.prefetch || settings.value.warmup)
+        ) {
+          if (hot.size >= 512 && !hot.has(key)) hot.delete(hot.keys().next().value)
+          if (hot.get(key) !== hit) hot.set(key, hit)
+          hit.lastUsed = now()
+        }
         if (hit.negative) stats.slot().negativeHits++
         // Refresh hot entries on demand. Share the flight with later misses.
         if (
@@ -450,13 +500,12 @@ export function resolver(settings, exchange = forward, now = () => performance.n
             true,
           ).catch(() => {})
         }
-        if (latestHit !== hit) {
-          cache.delete(key)
-          cache.set(key, hit)
+        if (latestHit !== hit || hit.hits === 2) {
+          cache.touch(key, hit, limit())
           latestHit = hit
         }
         const data = Buffer.from(hit.data)
-        data.writeUInt16BE(q.id)
+        echoQuestion(data, packet, q)
         for (const pos of hit.offsets)
           data.writeUInt32BE(
             (hit.negative ? Math.min(hit.ttl, data.readUInt32BE(pos)) : data.readUInt32BE(pos)) - age,
@@ -468,7 +517,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     }
     const miss = !refresh && q.cacheable && limit() ? stats.slot() : null
     if (miss) miss.misses++
-    // Exact wire question (including flags and EDNS), independent transaction IDs.
+    // Only compatible questions share a flight. Preserve each caller's wire spelling.
     const existing = key && pending.get(key)
     const reuse = existing && existing.epoch === epoch
     if (reuse && existing.waiters >= 256) return fail()
@@ -478,7 +527,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         const send = profile?.upstreams.length
           ? (body, query) => request(body, query, profile.upstreams)
           : request
-        return checking && !(q.flags & 16) ? validator.request(send, packet, q) : send(packet, q)
+        return checking && !(q.flags & 16) ? validator.request(send, packet, q, validate) : send(packet, q)
       }
       const source = zoneServer(zone)
       return exchange(source, packet, q, { allowPrivate: true, timeout: 1800 }).then(
@@ -509,7 +558,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         now() < hit.at + (hit.ttl + settings.value.staleSeconds) * 1000
       ) {
         const data = Buffer.from(hit.data)
-        data.writeUInt16BE(q.id)
+        echoQuestion(data, packet, q)
         data[3] &= ~32
         for (const pos of hit.offsets) data.writeUInt32BE(1, pos)
         if (miss) miss.misses--
@@ -558,7 +607,22 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         reply.data.length <= 4096
       ) {
         latestHit = undefined
-        if (refresh) stats.slot().refreshed++
+        if (refresh === true) stats.slot().refreshed++
+        if (!checking && !zone && reply.aliases.length && limit() > 1) {
+          try {
+            const pair = aliasEntry(packet, q, reply, prefix)
+            if (pair && !cache.has(pair[0]))
+              cache.set(pair[0], {
+                ...pair[1],
+                name: q.name,
+                type: 'CNAME',
+                source: hostname,
+                at: now(),
+                hits: 0,
+                profile: profile?.name,
+              })
+          } catch {} // An unsupported alias must never affect the original answer.
+        }
         cache.set(key, {
           ...reply,
           protected: !!(checking || q.dnssec || q.flags & 16 || [43, 46, 47, 48, 50].includes(q.type)),
@@ -574,7 +638,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         reconcile()
       }
       const data = reuse ? Buffer.from(reply.data) : reply.data
-      if (reuse) data.writeUInt16BE(q.id)
+      if (reuse) echoQuestion(data, packet, q)
       return finish(
         data,
         [0, 3].includes(reply.code) ? 'forward' : 'errors',
@@ -589,7 +653,122 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       }
     }
   }
+  let lastBudget = -Infinity,
+    lastWarm = -Infinity
+  function background(packet, key, hit) {
+    if (stopped || pending.has(key) || active >= 16) return false
+    if (hit) {
+      if ((hit.nextRefresh ?? 0) > now()) return false
+      hit.nextRefresh = now() + 5000
+      stats.slot().prefetches++
+    }
+    void answer(packet, 'Prefetch', 'Prefetch', false, undefined, true, undefined, hit ? true : 'warm').catch(
+      () => {},
+    )
+    return true
+  }
+  function maintain() {
+    const t = now()
+    if (settings.value.autoCache && t - lastBudget >= 30000) {
+      lastBudget = t
+      budget = capacity()
+    }
+    reconcile()
+    let sent = 0
+    for (const [key, item] of hot) {
+      const expires = item.at + item.ttl * 1000
+      if (cache.get(key) !== item || expires <= t || t - item.lastUsed > 300000) {
+        hot.delete(key)
+        continue
+      }
+      if (
+        !settings.value.prefetch ||
+        sent >= 4 ||
+        item.ttl < 5 ||
+        expires - t > Math.min(60000, item.ttl * 200)
+      )
+        continue
+      const packet = Buffer.concat([Buffer.alloc(2), Buffer.from(key, 'base64')])
+      if (background(packet, key, item)) sent++
+    }
+  }
+  const eligible = (name) =>
+    typeof name === 'string' &&
+    name.includes('.') &&
+    name.length <= 253 &&
+    !/(^|\.)(arpa|local|localhost|home|lan|internal|onion|invalid|test)$/i.test(name) &&
+    domain(name) === name &&
+    !settings.blocked(name) &&
+    !settings.rewrite(name, undefined, true) &&
+    !zoneFor(settings.value.zones, name)
+  function hints() {
+    if (!settings.value.warmup || !limit()) return []
+    const result = []
+    for (const [key, item] of hot) {
+      if (
+        item !== cache.get(key) ||
+        !['A', 'AAAA'].includes(item.type) ||
+        !eligible(item.name) ||
+        item.lastUsed + 300000 < now()
+      )
+        continue
+      const packet = Buffer.from(key, 'base64')
+      if (packet.readUInt16BE() !== 256) continue
+      result.push([item.name, item.type, item.hits])
+    }
+    return result.sort((a, b) => b[2] - a[2]).slice(0, 16)
+  }
+  function warm(entries) {
+    if (!settings.value.warmup || !limit() || !Array.isArray(entries) || now() - lastWarm < 20000) return
+    reconcile()
+    lastWarm = now()
+    let n = 0
+    for (const row of entries.slice(0, 32)) {
+      if (!Array.isArray(row)) continue
+      const [name, type] = row
+      if (!['A', 'AAAA'].includes(type) || !eligible(name)) continue
+      const packet = makeQuery(name, type === 'A' ? 1 : 28),
+        key = cacheKey(packet, parseQuery(packet))
+      if (cache.has(key) || !background(packet, key)) continue
+      warmed++
+      if (++n === 4) break
+    }
+  }
+  function performanceReport() {
+    const info = workers.status()
+    const counts = {}
+    for (const values of [transport?.metrics, ...info.workers.map((w) => w.metrics)]) {
+      for (const [key, val] of Object.entries(values ?? {})) {
+        const row = (counts[key] ??= { opened: 0, reused: 0 })
+        row.opened += val.opened
+        row.reused += val.reused
+      }
+    }
+    const { evictions, prefetches, refreshed } = stats.summary().totals
+    return {
+      ...metric.read(),
+      ...info,
+      counts,
+      log: queries.status(),
+      hedges: hedges(),
+      cache: cache.size,
+      protected: cache.hot.size,
+      capacity: limit(),
+      evictions,
+      prefetches,
+      refreshed,
+      warmed,
+      active,
+      upstreams: timings().map((t) => ({ name: new URL(t.server).host, p95: t.p95 ?? null })),
+    }
+  }
   return {
+    maintain,
+    warm,
+    hints,
+    performanceReport,
+    limit,
+    startMetrics: metric.start,
     answer,
     benchmark,
     probeDnssec: (source) =>
@@ -599,14 +778,18 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     snapshot,
     archive,
     clearLog() {
+      hot.clear()
       queries.clear()
       stats.clearNames()
     },
     queryPage: queries.page,
     relations: queries.relations,
     revalidateCache,
-    flushQueries: queries.flush,
+    flushQueries: () => queries.flush(false),
     closePool() {
+      stopped = true
+      metric.stop()
+      workers.close()
       closePool()
       transport?.close()
     },

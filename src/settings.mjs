@@ -335,6 +335,8 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
       allow,
       enabled,
       cacheLimit,
+      autoCache = false,
+      warmup = config.warmup ?? false,
       retentionHours,
       clientHours,
       domainHours,
@@ -352,7 +354,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
         save({ profiles: changeProfile(config, action, id, profile, minutes) })
         break
       case 'cachePolicy':
-        save({ prefetch, negative, staleSeconds })
+        save({ prefetch, negative, staleSeconds, warmup })
         break
       case 'zone':
       case 'removeZone':
@@ -377,7 +379,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
       case 'cacheLimit':
         if (!validLimit(cacheLimit))
           throw Error('Cache-Limit muss eine ganze Zahl zwischen 0 und 65.536 sein.')
-        save({ cacheLimit })
+        save({ cacheLimit, autoCache })
         break
       case 'device':
         if (
@@ -509,7 +511,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     blockReason,
     profile: (ip, id) => (config.profiles.length ? selectProfile(ip, id) : undefined),
     reverse: (name, clientIP, zone) => policy.reverse(name, clientIP, zone),
-    rewrite: (name, clientIP) => policy.lookup(name, clientIP),
+    rewrite: (name, clientIP, allScopes) => policy.lookup(name, clientIP, allScopes),
     update,
     install,
     restoreLocal,

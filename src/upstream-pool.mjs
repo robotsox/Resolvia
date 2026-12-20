@@ -1,11 +1,18 @@
 import { makeQuery, parseQuery, status } from './wire.mjs'
 
 export const strategies = ['priority', 'latency', 'roundRobin', 'parallel']
-export function upstreamPool(settings, exchange, { retryMs = 5000, hedgeMs = 100 } = {}) {
+export function hedgeDelay(samples) {
+  if (samples.length < 8) return 100
+  const sorted = samples.map((s) => s.ms).sort((a, b) => a - b)
+  return Math.max(12, Math.min(100, Math.ceil(sorted[Math.ceil(sorted.length * 0.95) - 1] * 1.25)))
+}
+export function upstreamPool(settings, exchange, { retryMs = 5000, hedgeMs } = {}) {
   const health = new Map()
   let cursor = 0,
     testing = false,
     sequence = 0
+  let duplicates = 0,
+    allowance = 4
   function state(source) {
     if (!health.has(source)) health.set(source, { active: 0, failures: 0, seq: 0, samples: [] })
     return health.get(source)
@@ -124,6 +131,7 @@ export function upstreamPool(settings, exchange, { retryMs = 5000, hedgeMs = 100
     return s.average === undefined ? -1 : s.average + (s.jitter ?? 0) + (s.failureRate ?? 0) * 500
   }
   async function request(packet, q, selected) {
+    allowance = Math.min(8, allowance + 0.05)
     const reserve = settings.value.fallbacks ?? []
     const primary = selected?.length
       ? selected
@@ -157,6 +165,7 @@ export function upstreamPool(settings, exchange, { retryMs = 5000, hedgeMs = 100
       let running = 0,
         done = false,
         timer,
+        speculative = false,
         failed = null
       function complete(result) {
         if (done) return
@@ -185,7 +194,19 @@ export function upstreamPool(settings, exchange, { retryMs = 5000, hedgeMs = 100
               if (!done) next()
             })
           if (mode !== 'parallel') {
-            if (targets.length) timer = setTimeout(next, hedgeMs)
+            if (targets.length && mode === 'latency') {
+              if (!speculative)
+                timer = setTimeout(
+                  () => {
+                    if (done || allowance < 1 || speculative) return
+                    allowance--
+                    duplicates++
+                    speculative = true
+                    next()
+                  },
+                  hedgeMs ?? hedgeDelay(s.samples),
+                )
+            } else if (targets.length) timer = setTimeout(next, hedgeMs ?? 100)
             break
           }
         }
@@ -198,5 +219,5 @@ export function upstreamPool(settings, exchange, { retryMs = 5000, hedgeMs = 100
     for (const entry of health.values()) clearTimeout(entry.timer)
     health.clear()
   }
-  return { timings, benchmark, request, closePool }
+  return { timings, benchmark, request, closePool, hedges: () => duplicates }
 }

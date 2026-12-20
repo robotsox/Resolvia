@@ -6,7 +6,7 @@ import { quicRequest } from './quic.mjs'
 
 // One pool per resolver/trust policy. Only DNS POSTs use HTTP/2 and HTTP/3.
 // Never use an Alt-Svc host or port as an alternative network destination.
-export function dohClient({ destination, httpsData, allowPrivate, ca, agent, quic, media }) {
+export function dohClient({ destination, httpsData, allowPrivate, ca, agent, quic, media, counts }) {
   const entries = new Map()
   let closed = false
   function discard(entry) {
@@ -47,6 +47,7 @@ export function dohClient({ destination, httpsData, allowPrivate, ca, agent, qui
           session.close()
         })
       session.setTimeout(15000, () => session.close())
+      if (counts) counts.opened++
       entry.h2 = session
       return session
     } catch (error) {
@@ -70,6 +71,8 @@ export function dohClient({ destination, httpsData, allowPrivate, ca, agent, qui
       const result = await httpsData(url, { allowPrivate, ca, agent, token, body, timeout, limit: 65535 })
       return { ...result, transport: 'HTTP/1.1' }
     }
+    if (counts && entry.last === session) counts.reused++
+    entry.last = session
     const stream = session.request(
       {
         ':method': 'POST',

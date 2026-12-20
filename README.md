@@ -2,6 +2,23 @@
 
 DNS-Forwarder und Filter mit deutscher Adminoberfläche auf Basis von [Tabler](https://tabler.io/). Resolvia fragt konfigurierbare Resolver ab. Die lokale DNSSEC-Validierung ist optional. Resolvia betreibt keine autoritativen Zonen und führt keine eigene Rekursion ab den Root-Servern durch.
 
+## Änderungen in 0.7.0
+
+Unter **Performance** siehst du die Anfragen pro Sekunde, den Spitzenwert seit dem Start und die Antwortzeiten für DNS und DNSSEC. P95 gibt an, nach welcher Zeit 95 % der Messungen abgeschlossen waren. Die Ansicht zeigt auch die Prozessorlast, Wartezeiten im Hauptthread, die Warteschlange des Abfrageprotokolls und die Wiederverwendung von Verbindungen. Die Upstream-Tabelle vergleicht die P95-Werte der Knoten. Die übrigen Messungen gelten für den geöffneten Knoten.
+
+### Cache und Cluster
+
+- Unter **DNS-Cache** kannst du das Limit automatisch bestimmen lassen. Alle 30 Sekunden berechnet jeder Knoten aus dem verfügbaren Arbeitsspeicher und den Grenzen des Prozesses ein Limit zwischen 256 und 65 536 Einträgen. Der bisherige manuelle Wert bleibt gespeichert. Die Automatik ist anfangs ausgeschaltet.
+- Häufig genutzte Antworten belegen einen geschützten Teil des Caches. Bei aktivierter Erneuerung prüft Resolvia beliebte Antworten auch zwischen zwei Clientanfragen und erneuert bis zu vier pro Sekunde im Hintergrund. Anfragen mit eigenem Clientprofil bleiben von diesem regelmäßigen Vorladen ausgenommen.
+- Das optionale Vorladen im Cluster übermittelt bis zu 16 häufig abgefragte Domainnamen samt Typ und Trefferzahl pro Knoten. Das gilt auch bei ausgeschaltetem Abfrageprotokoll. Aktiviere diese Option nur in einem vertrauenswürdigen Cluster, nachdem alle Knoten aktualisiert wurden. Jeder Knoten fragt bis zu vier fehlende Namen pro 20 Sekunden über seine eigenen Upstreams ab. Clientdaten und DNS-Antworten bleiben beim jeweiligen Knoten. Eigene Zonen, Umschreibungen und gruppenspezifische Anfragen sind ausgenommen.
+- Unterschiedliche Groß- und Kleinschreibung derselben Domain kann denselben Eintrag nutzen. Die Schreibweise der Anfrage bleibt in der Antwort erhalten. Gruppen und DNSSEC-Varianten bleiben getrennt. Für einfache A- und AAAA-Antworten kann Resolvia den ersten CNAME für eine spätere CNAME-Anfrage am selben Namen speichern.
+
+### Verarbeitung und Verbindungen
+
+- Mit `DNS_WORKERS=auto` nutzt Resolvia bei Bedarf bis zu drei zusätzliche DNS-Worker. Kerne, Arbeitsspeicher und das CPU-Limit von Docker begrenzen die Anzahl. DNSSEC-Prüfungen laufen bei verfügbaren Workern dort. Ab 24 gleichzeitigen Anfragen an Upstreams verteilt Resolvia auch UDP, TCP und DoT. Cache, Regeln und die Zusammenfassung gleicher Anfragen bleiben zentral. Auf konsoleH bleiben DNS-Worker aus. Mit `DNS_WORKERS=0` schaltest du sie aus. Bei Werten von 1 bis 8 nutzt Resolvia die verfügbaren Worker bereits bei geringer Last.
+- Ein separater Worker komprimiert und verschlüsselt das Abfrageprotokoll und speichert es in SQLite. Bei 32 ausstehenden Stapeln wartet Resolvia auf das Speichern. Vor dem Lesen aus der Datenbank, dem Löschen oder dem regulären Beenden schließt es offene Schreibvorgänge ab.
+- Für UDP nutzt Resolvia verbundene Sockets mehrfach, verteilt die Anfragen auf verschiedene Quellports und wechselt die Sockets regelmäßig. Pro Socket ist nur eine Anfrage gleichzeitig offen. Die Strategie **Niedrigste Latenz** passt die Wartezeit für eine zusätzliche Anfrage an die Messwerte an.
+
 ## Änderungen in 0.6.1
 
 Der Abfrageverlauf nutzt die volle Breite der Karte. Auf schmalen Bildschirmen zeigt die Zeitachse weniger Beschriftungen.
@@ -189,7 +206,7 @@ Das Dashboard zeigt den Verlauf und die UTC-Tagesübersicht im ausgewählten Zei
 
 **Cache bei Updates** wird ab 0.4.9 beim regulären Beenden eines Knotens verschlüsselt in `DATA_DIR/cache/` übergeben. Dasselbe Datenverzeichnis bzw. Docker-Volume weiterverwenden. Der nächste Start prüft DNS-Antworten, Regeln, Upstreams und Restlaufzeit und entfernt die Übergabedateien. Die Ausfallzeit wird von der TTL abgezogen. Die lokale Uhr muss stimmen. Die Übergabe enthält Domains und Antworten auch bei ausgeschaltetem Abfrageprotokoll, jedoch keine Clientnamen. Das Datenverzeichnis samt Schlüssel schützen. Bei einem harten Abbruch und beim erstmaligen Wechsel von 0.4.8 fehlt die Übergabe.
 
-Die Größe wird in Einträgen festgelegt. Standard sind 2.048, möglich sind 0 bis 65.536. Null deaktiviert den Cache. Die am längsten ungenutzten Antworten entfallen zuerst. Der Hauptserver synchronisiert die Obergrenze und die Upstream-Konfiguration. Replikate prüfen bei der Synchronisierung die gespeicherten Namen und Aliase gegen die aktuellen Regeln. Ein Wechsel der Upstream-Liste verwirft die bisherigen Antworten. DNS-Antworten und manuelle Löschungen bleiben lokal.
+Die Größe wird in Einträgen festgelegt. Standard sind 2.048, möglich sind 0 bis 65.536. Null deaktiviert den Cache. Bis zu 75 % der Plätze sind für mehrfach genutzte positive Antworten geschützt. Seltener genutzte Einträge entfallen zuerst. Der Hauptserver synchronisiert die Obergrenze und die Upstream-Konfiguration. Replikate prüfen bei der Synchronisierung die gespeicherten Namen und Aliase gegen die aktuellen Regeln. Ein Wechsel der Upstream-Liste verwirft die bisherigen Antworten. DNS-Antworten und manuelle Löschungen bleiben lokal.
 
 **Upstream-Server** bietet bis zu vier Einträge. Pro Zeile Protokoll und Anbieter auswählen oder eine eigene Adresse eintragen. Die letzte Dauer umfasst auch den nötigen Verbindungsaufbau. **Zeiten messen** sendet an alle gespeicherten Server parallel eine A-Abfrage für example.org. Der lokale Cache und die Abfragestatistiken bleiben unberührt. Der Test beeinflusst die Erreichbarkeitsbewertung.
 
@@ -224,7 +241,7 @@ Unterstützt werden moderne RSA-, ECDSA- und EdDSA-Signaturen (Algorithmen 8, 10
 | Round Robin | Verteilt Anfragen reihum. |
 | Schnellste Antwort | Alle verfügbaren Server erhalten die Domain gleichzeitig. Die erste gültige Antwort einschließlich NXDOMAIN zählt. Dies steigert Datenverkehr und die Anzahl der Empfänger. |
 
-Bei Verzögerungen startet in den ersten drei Modi nach jeweils 100 ms ein weiterer Server. Verbindungsfehler führen sofort zum nächsten Versuch. Bei einer fehlenden Antwort pausiert der betreffende Server. Resolvia prüft ihn nach 5, 10, 20 und danach jeweils 30 Sekunden erneut mit example.org. Erst nach Erfolg wird er wieder verwendet. Ein einzelnes SERVFAIL oder REFUSED kann domainspezifisch sein und löst einen Ersatzversuch aus. Für Ausfallsicherheit mindestens zwei unabhängige Upstreams einrichten. Fallen alle regulären Server aus, versucht Resolvia die konfigurierten Ersatzserver. Es gibt keine Garantie für unterbrechungsfreien Betrieb.
+Bei **Niedrigste Latenz** wartet Resolvia anfangs 100 ms. Ab acht Messungen beträgt die Wartezeit das 1,25-Fache des P95, mindestens 12 und höchstens 100 ms. Ein gemeinsames Budget begrenzt zusätzliche Anfragen bei Verzögerungen. Bei **Priorität** und **Round Robin** startet nach jeweils 100 ms ein weiterer Server. Verbindungsfehler führen sofort zum nächsten Versuch. Bei einer fehlenden Antwort pausiert der betreffende Server. Resolvia prüft ihn nach 5, 10, 20 und danach jeweils 30 Sekunden erneut mit example.org. Erst nach Erfolg wird er wieder verwendet. Ein einzelnes SERVFAIL oder REFUSED kann domainspezifisch sein und löst einen Ersatzversuch aus. Für Ausfallsicherheit mindestens zwei unabhängige Upstreams einrichten. Fallen alle regulären Server aus, versucht Resolvia die konfigurierten Ersatzserver. Es gibt keine Garantie für unterbrechungsfreien Betrieb.
 
 Gleichzeitige, cachefähige Fragen mit identischen DNS-Daten bis auf die Transaktions-ID teilen einen laufenden Abruf. Das Dashboard zeigt die Cache-Trefferquote, mittlere Bearbeitungszeit pro Viertelstunde, letzte Upstream-Messungen und bei eingerichtetem Failover den Status der Knoten. Die Messwerte stammen vom jeweiligen Server.
 

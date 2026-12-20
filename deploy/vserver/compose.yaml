@@ -1,7 +1,7 @@
 name: resolvia
 services:
   resolvia:
-    image: robotsox/resolvia:0.6.1
+    image: robotsox/resolvia:0.7.0
     platform: linux/amd64
     init: true
     restart: unless-stopped
@@ -20,6 +20,7 @@ services:
       DOH_TOKEN: "${DOH_TOKEN:?DOH_TOKEN fehlt}"
       FAILOVER_SECRET: "${FAILOVER_SECRET:?FAILOVER_SECRET fehlt}"
       ALLOW_PRIVATE_UPSTREAMS: "${ALLOW_PRIVATE_UPSTREAMS:-0}"
+      DNS_WORKERS: "${DNS_WORKERS:-auto}"
       NODE_NAME: "${NODE_NAME:-dns-1}"
       DOH_CLIENT_IP: "${DOH_CLIENT_IP:-}"
       DOH_ORIGIN: "${DOH_ORIGIN:-}"
