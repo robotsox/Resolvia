@@ -1,3 +1,4 @@
+import { services as serviceCatalog } from './profiles.mjs'
 import { parsePeriod } from './period.mjs'
 import { readFileSync } from 'node:fs'
 import { randomBytes, createHash, createHmac, timingSafeEqual } from 'node:crypto'
@@ -11,11 +12,13 @@ import { makeQuery } from './wire.mjs'
 const assets = new Map()
 for (const [file, type] of Object.entries({
   'index.html': 'text/html',
+  'tabler.css': 'text/css',
+  'tabler.js': 'text/javascript',
+  'icons-LICENSE.txt': 'text/plain',
+  'tabler-LICENSE.txt': 'text/plain',
   'app.js': 'text/javascript',
   'style.css': 'text/css',
-  'outfit.woff2': 'font/woff2',
   'logo.svg': 'image/svg+xml',
-  'outfit-LICENSE.txt': 'text/plain',
 })) {
   assets.set(file === 'index.html' ? '/' : '/' + file, [
     readFileSync(new URL('../public/' + file, import.meta.url)),
@@ -87,7 +90,7 @@ export function web({
       const [bytes, type] = assets.get(path)
       const content = bytes
         .toString()
-        .replace(/\/(?:app\.js|style\.css|logo\.svg|outfit\.woff2)(?=["')])/g, '$&?v=' + version)
+        .replace(/\/(?:tabler\.(?:js|css)|app\.js|style\.css|logo\.svg)(?=["')])/g, '$&?v=' + version)
       files.set(path, [Buffer.from(content), type])
     }
   }
@@ -119,7 +122,7 @@ export function web({
         ...(version && req.url.startsWith('/api/') ? { 'X-Resolvia-Version': version } : {}),
         'X-Content-Type-Options': 'nosniff',
         'Content-Security-Policy':
-          "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+          "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
         'Referrer-Policy': 'no-referrer',
         ...(secure ? { 'Strict-Transport-Security': 'max-age=31536000' } : {}),
       })
@@ -313,7 +316,8 @@ export function web({
         const latest = protocols?.mode(protocol) ?? 'private'
         if (latest === 'off' || (anonymous && latest !== 'public') || membership !== cluster.identity)
           return error(403, 'Kein Zugriff')
-        const { data } = await dns.answer(packet, protocol, client, publicName, clientIP)
+        const deviceId = !anonymous && !signedProbe && key?.includes('.') ? key.split('.')[0] : undefined
+        const { data } = await dns.answer(packet, protocol, client, publicName, clientIP, false, deviceId)
         return send(200, data, media)
       }
       if (!path.startsWith('/api/')) return error(404, 'Unbekannte Adresse')
@@ -485,6 +489,7 @@ export function web({
             updates: updates?.state() ?? null,
             privateUpstreams: settings.allowPrivate,
             config: settings.value,
+            serviceCatalog: Object.keys(serviceCatalog),
             count: settings.count,
             listLimits: settings.listLimits,
             services,

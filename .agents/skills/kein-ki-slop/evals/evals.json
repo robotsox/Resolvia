@@ -1,0 +1,26 @@
+{
+  "skill_name": "kein-ki-slop",
+  "evals": [
+    {
+      "id": 0,
+      "name": "linkedin-entschwurbeln",
+      "prompt": "kannst du diesen linkedin post entschwurbeln? hab ihn mit chatgpt vorgeschrieben und er klingt genau so... die zahl mit der angebotserstellung soll auf jeden fall drin bleiben. hier der text:\n\nKI verändert gerade alles. Und zwar schneller, als die meisten denken.\n\nDie Wahrheit ist: Es geht nicht darum, ob du KI nutzt. Es geht darum, wie.\n\nWas die meisten übersehen: Die eigentliche Revolution passiert nicht in den Tools—sie passiert in den Workflows.\n\nBei uns im Team hat der Umstieg auf KI-gestützte Angebotserstellung die Durchlaufzeit von 3 Tagen auf 4 Stunden verkürzt. Ganz ehrlich, ich hätte das selbst nicht geglaubt.\n\nDrei Learnings, die ich mitgenommen habe:\n\n🚀 KI ist kein Tool. KI ist ein Mindset.\n💡 Es geht nicht um Effizienz—es geht um Transformation.\n🎯 Der Schlüssel zum Erfolg? Anfangen. Heute.\n\nDie Unternehmen, die das verstanden haben, spielen in einer anderen Liga. Sie optimieren nicht ihre Prozesse. Sie erfinden sie neu.\n\nDas ist keine Evolution. Das ist eine Revolution.\n\nUnd sie hat gerade erst begonnen.",
+      "expected_output": "Überarbeiteter Post ohne Emojis/Binärkontraste/Anglizismen-Slop/em dashes, konkrete Zahl (3 Tage auf 4 Stunden) und der Satz 'Ganz ehrlich, ich hätte das selbst nicht geglaubt' bleiben erhalten, plus Abschnitt 'Was geändert wurde'.",
+      "files": []
+    },
+    {
+      "id": 1,
+      "name": "blog-fazit-sie-form",
+      "prompt": "Bitte mach diesen Blogartikel-Ausschnitt menschlicher und weniger nach KI klingend. Er ist für unseren Firmenblog (Zielgruppe Handwerksbetriebe), Sie-Form bitte beibehalten. Ein Fazit-Abschnitt ist bei uns redaktionelle Vorgabe.\n\n## Warum ist die Ladezeit Ihrer Website so wichtig?\n\nIn der heutigen digitalen Welt spielt die Ladezeit einer Website eine entscheidende Rolle für den Erfolg Ihres Online-Auftritts. Studien zeigen, dass Nutzer eine Seite bereits nach wenigen Sekunden verlassen, wenn diese nicht schnell genug lädt.\n\nZudem ist die Ladezeit ein wichtiger Rankingfaktor. Darüber hinaus wirkt sich eine langsame Website negativ auf die Conversion-Rate aus. Des Weiteren sollte beachtet werden, dass mobile Nutzer besonders empfindlich auf lange Ladezeiten reagieren.\n\n## Was können Sie konkret tun?\n\nDie Optimierung der Ladezeit erfolgt in mehreren Schritten. Zunächst empfiehlt sich die Durchführung einer Analyse mit Tools wie PageSpeed Insights. Anschließend kann die Komprimierung von Bildern vorgenommen werden. Ferner ist die Aktivierung von Browser-Caching von zentraler Bedeutung.\n\nBei einem unserer Kunden, einem Online-Shop für Gartenbedarf, hat die Bildkomprimierung allein die Ladezeit von 5,2 auf 2,1 Sekunden gesenkt.\n\nEs ist wichtig zu beachten, dass bereits kleine Verbesserungen große Wirkung entfalten können.\n\n## Fazit\n\nZusammenfassend lässt sich sagen, dass die Ladezeit ein entscheidender Faktor für den Erfolg Ihrer Website ist. Nicht nur das Ranking, sondern auch die Nutzererfahrung profitiert von einer schnellen Website. Beginnen Sie noch heute mit der Optimierung — es lohnt sich!",
+      "expected_output": "Überarbeiteter Artikel in Sie-Form, Konnektoren-Ketten und Nominalstil aufgelöst, Kundenbeispiel (5,2 auf 2,1 Sekunden) erhalten, Fazit-Abschnitt bleibt (redaktionelle Vorgabe), aber als Handlungsempfehlung statt Recap, plus 'Was geändert wurde'.",
+      "files": []
+    },
+    {
+      "id": 2,
+      "name": "detect-newsletter",
+      "prompt": "Ein Freelancer hat uns diesen Text für unseren Newsletter geliefert. Klingt der für dich KI-generiert? Bitte nicht umschreiben — ich will nur wissen, woran man es erkennen würde.\n\nWir haben letztes Jahr unseren kompletten Onboarding-Prozess umgebaut. Nicht weil wir Lust drauf hatten, sondern weil uns drei neue Leute in der Probezeit abgesprungen sind. Das tat weh, ehrlich.\n\nDer alte Prozess war ein Dokument mit 40 Seiten, das eh keiner gelesen hat. Der neue besteht aus fünf Terminen in den ersten zwei Wochen, jeweils mit einer anderen Person aus dem Team.\n\nDas Ergebnis spricht für sich: Seit dem Umbau haben alle sechs Neuzugänge die Probezeit abgeschlossen, was den Stellenwert eines strukturierten Onboardings eindrucksvoll unterstreicht.\n\nEs ist wichtig zu betonen, dass ein solcher Prozess kontinuierlich weiterentwickelt werden muss. Onboarding ist kein Projekt—es ist eine Reise.",
+      "expected_output": "Befundbericht: benennt Scheinanalyse ('eindrucksvoll unterstreicht'), leere Phrase ('Es ist wichtig zu betonen'), Kicker mit em dash ('kein Projekt—es ist eine Reise') mit Zitat + Fix; flaggt die menschlichen Absätze NICHT; schreibt nicht um, vergibt keinen Score, behauptet keine KI-Autorschaft; bietet Überarbeitung an.",
+      "files": []
+    }
+  ]
+}

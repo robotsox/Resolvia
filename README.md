@@ -1,6 +1,30 @@
 # Resolvia
 
-DNS-Forwarder und Filter mit deutscher Adminoberfläche im Stil von [TailAdmin](https://demo.tailadmin.com/). Resolvia fragt konfigurierbare Resolver ab. Die lokale DNSSEC-Validierung ist optional. Resolvia betreibt keine autoritativen Zonen und führt keine eigene Rekursion ab den Root-Servern durch.
+DNS-Forwarder und Filter mit deutscher Adminoberfläche auf Basis von [Tabler](https://tabler.io/). Resolvia fragt konfigurierbare Resolver ab. Die lokale DNSSEC-Validierung ist optional. Resolvia betreibt keine autoritativen Zonen und führt keine eigene Rekursion ab den Root-Servern durch.
+
+## Änderungen in 0.6.0
+
+Aktualisiere zuerst alle Knoten. Ältere Versionen kennen weder Gruppen noch Ersatzserver. Sie können einen Ersatzserver wie einen regulären Upstream verwenden. Behalte das Datenverzeichnis und die Schlüssel bei. Beim Update bleiben bestehende Einstellungen erhalten. Die Gruppenliste ist anfangs leer.
+
+### Clients und Gruppen
+
+Öffne **Clients & Gruppen** auf dem Hauptserver und wähle **Neue Gruppe**. Pro Gruppe kannst du Geräte mit DoH-Schlüssel, einzelne IP-Adressen und Netze eintragen. Gib benannte Geräte als `192.0.2.10 Tablet` an. Auch IPv6 und VPN-Netze sind möglich. Hinter einem Proxy muss Resolvia die tatsächliche Client-IP aus einer vertrauenswürdigen Proxykette kennen. Ohne diese Angabe funktionieren bei DoH nur Geräteschlüssel für die Zuordnung.
+
+Ein gültiger Geräteschlüssel hat Vorrang. Danach gilt das längste passende Netz. Bei Gleichstand gewinnt das benannte Gerät, danach die erste Gruppe. Ein frei gewählter Name im öffentlichen DoH-Pfad verleiht keine Rechte. Für eine individuelle Richtlinie legst du eine Gruppe mit einem Gerät an. Bis zu 32 Gruppen sind möglich.
+
+- Wähle aktive Blocklisten und Dienste. Für Werbung, Schadsoftware oder Jugendschutz hinterlegst du passende Quellen unter **Blocklisten**. Die Auswahl „Alle“ umfasst auch künftige Listen. Eigene Freigaben gelten vor Gruppensperren, Dienstregeln und globalen Listen. Die Regeln gelten auch für Subdomains und Aliasziele.
+- SafeSearch leitet unterstützte Google-Suchdomains, Bing und YouTube auf ihre eingeschränkten DNS-Ziele um. Die Dienstsperren nutzen feste Domainlisten. Neue Domains und externe DNS-Dienste können die Wirkung einschränken.
+- Der Zeitplan begrenzt die gesamte Filterung der Gruppe einschließlich globaler Regeln. Außerhalb des Zeitfensters oder während einer 15-minütigen Pause gelten weiter ihre Upstreams und DNS-Umschreibungen. Bei einer Sperre von 20:00 bis 7:00 Uhr wählst du den Starttag. Alle Knoten verwenden die hinterlegte Zeitzone.
+- DNS-Umschreibungen erwarten pro Zeile einen Namen und ein Ziel, etwa `nas.example 192.0.2.20` oder `wiki.example docs.example`. Sie gelten nur für Mitglieder. Für gruppenspezifische Antworten gilt eine TTL von 60 Sekunden.
+- Die Gruppentabelle zeigt Abfragen, Sperren, Cache-Treffer, Fehler und mittlere Antwortzeit je Zeitraum und Knoten oder im gesamten Cluster. Die Zähler beginnen mit der Zuordnung. Bisherige Abfragen erhalten nachträglich keine Gruppe. Einzelne Abfragen bleiben auf dem jeweiligen Server.
+
+### Cache und Ersatzserver
+
+Unter **DNS-Cache** sind zwei Optionen ab Werk aktiv. Beim dritten oder einem späteren Treffer erneuert Resolvia häufig genutzte Antworten ab 5 Sekunden TTL im letzten Fünftel ihrer Laufzeit, frühestens 60 Sekunden vor Ablauf. Der Client bekommt sofort die gültige Antwort. Für NXDOMAIN ohne Antwortdaten gilt die kürzere Zeit aus SOA-TTL und SOA-Minimum, höchstens 5 Minuten. Lokale Sperren und SERVFAIL landen nicht im Cache.
+
+Die Nutzung abgelaufener Antworten (Serve Stale) ist ausgeschaltet. Wählst du eine Frist, darf Resolvia nach einem Ausfall oder SERVFAIL auf den alten Eintrag zurückgreifen. Vorher fragt es die verfügbaren Ersatzserver ab. Resolvia liefert nur positive Antworten mit 1 Sekunde TTL. Interne Zonen, DNSSEC-Prüfungen, Anfragen mit DO oder CD, signierte und negative Antworten bleiben ausgenommen. Cache und laufende Anfragen sind nach Gruppe und Filterstatus getrennt.
+
+Unter **Upstream-Server** kannst du von höchstens vier Servern bis zu drei als Ersatz markieren. Mindestens ein regulärer Server bleibt aktiv. Ersatzserver gelten für alle Gruppen. NXDOMAIN ist eine gültige Antwort. Bei ungültigen DNSSEC-Nachweisen bleibt es bei SERVFAIL. Private Weiterleitungszonen verwenden ausschließlich ihren eigenen Server.
 
 ## Lokal starten
 
@@ -47,7 +71,7 @@ Unter **Cluster** zeigt der Hauptserver die laufende Version pro Knoten an. Die 
 * **Einmalig von 0.4.3 ohne Datei-Upload wechseln**. Bei einer kompatiblen Node.js-Installation in der bisherigen `.env` die Zeile `UPDATE_URL=https://raw.githubusercontent.com/robotsox/Resolvia/updates/Resolvia-0.4.4.resolvia` setzen, den Dienst neu starten und in der bisherigen Oberfläche **Updates → Update prüfen** ohne Dateiauswahl verwenden. Nach erfolgreicher Installation kann diese Zeile entfallen. Alternativ die vollständigen Programmdateien ersetzen und die vorhandenen Daten beibehalten.
 * Beim normalen Start über server.mjs überwacht ein Elternprozess den Neustart. Meldet sich die neue Version innerhalb von 60 Sekunden nicht startbereit, wird die bisherige Version gestartet. Dies schützt vor Startfehlern, spätere Laufzeitfehler und Datenänderungen werden nicht rückgängig gemacht. Daten vorher sichern. Cluster-Knoten einzeln aktualisieren. Docker blockiert Web-Updates serverseitig.
 * **konsoleH** benötigt beim Wechsel von 0.4.4 auf 0.4.5 noch einmal einen Neustart im Hosting-Panel. Ab einer laufenden 0.4.5 startet Resolvia die Anwendung nach einem bestätigten Webupdate im selben Node.js-Prozess neu. Der HTTP-Anschluss bleibt erhalten, während des Wechsels kann kurz HTTP 503 auftreten. Die Anmeldung endet. Bei einem abgefangenen Startfehler lädt Resolvia den letzten Stand. Änderungen der Umgebung oder der Basisinstallation sowie ein Prozessabbruch erfordern weiterhin einen Neustart über konsoleH.
-* Das Adminportal lädt Skript, Stylesheet, Logo und Schrift mit der aktiven Versionsnummer. Offene Sitzungen erkennen einen Wechsel an der nächsten API-Antwort und laden die Oberfläche neu. Nach dem ersten Umstieg einen bereits geöffneten Tab einmal neu laden. Unter **Aufbewahrung** findest du alle vier Fristen und die Seitengröße direkt im Menü.
+* Das Adminportal lädt Skripte, Stylesheets und Logo mit der aktiven Versionsnummer. Offene Sitzungen erkennen einen Wechsel an der nächsten API-Antwort und laden die Oberfläche neu. Nach dem ersten Umstieg einen bereits geöffneten Tab einmal neu laden. Unter **Aufbewahrung** findest du alle vier Fristen und die Seitengröße direkt im Menü.
 * Zum Veröffentlichen als Maintainer nach Versionswechsel und Tests auf dem Signierrechner `npm run release` ausführen. Das Skript verwendet den privaten Ed25519-Schlüssel unter `~/.config/resolvia/release.key` und prüft das Ergebnis gegen den eingebauten öffentlichen Schlüssel. Nur `latest.json` und das zugehörige `Resolvia-X.Y.Z.resolvia` im Zweig `updates` veröffentlichen. Ältere Pakete für bestehende Links beibehalten. Den privaten Schlüssel separat sichern, niemals auf Zielserver oder in Images kopieren. Für eine eigene unabhängige Distribution erzeugt `node scripts/release-key.mjs` einen neuen Schlüssel, falls noch keiner existiert. Vor dem Verteilen der Basisversion den dazugehörigen öffentlichen Schlüssel in src/release.mjs und src/github-updates.mjs einsetzen und die GitHub-Quelle anpassen. Änderungen am Starter, Signaturschlüssel, Updateformat oder an Abhängigkeiten erfordern eine neue Basisinstallation.
 
 ## Geschützte Cluster-Einrichtung
@@ -191,12 +215,12 @@ Unterstützt werden moderne RSA-, ECDSA- und EdDSA-Signaturen (Algorithmen 8, 10
 
 | Strategie | Verhalten |
 | --- | --- |
-| Niedrigste Latenz | Neue Installationen probieren jeden Server aus und bevorzugen anschließend den schnellsten geglätteten Messwert. |
+| Niedrigste Latenz | Resolvia gewichtet geglättete Antwortzeit, Schwankung und Fehlerquote. Neue Server erhalten zuerst eine Messung. |
 | Priorität | Beginnt beim ersten verfügbaren Eintrag. Bestehende Konfigurationen ohne Modus verwenden diese Reihenfolge. |
 | Round Robin | Verteilt Anfragen reihum. |
 | Schnellste Antwort | Alle verfügbaren Server erhalten die Domain gleichzeitig. Die erste gültige Antwort einschließlich NXDOMAIN zählt. Dies steigert Datenverkehr und die Anzahl der Empfänger. |
 
-Bei Verzögerungen startet in den ersten drei Modi nach jeweils 100 ms ein weiterer Server. Verbindungsfehler führen sofort zum nächsten Versuch. Bei einer fehlenden Antwort pausiert der betreffende Server. Resolvia prüft ihn nach 5, 10, 20 und danach jeweils 30 Sekunden erneut mit example.org. Erst nach Erfolg wird er wieder verwendet. Ein einzelnes SERVFAIL oder REFUSED kann domainspezifisch sein und löst einen Ersatzversuch aus. Für Ausfallsicherheit mindestens zwei unabhängige Upstreams einrichten. Sind alle ausgefallen, können nur noch gültige Cache-Treffer und lokale Sperrregeln beantwortet werden. Es gibt keine Garantie für unterbrechungsfreien Betrieb.
+Bei Verzögerungen startet in den ersten drei Modi nach jeweils 100 ms ein weiterer Server. Verbindungsfehler führen sofort zum nächsten Versuch. Bei einer fehlenden Antwort pausiert der betreffende Server. Resolvia prüft ihn nach 5, 10, 20 und danach jeweils 30 Sekunden erneut mit example.org. Erst nach Erfolg wird er wieder verwendet. Ein einzelnes SERVFAIL oder REFUSED kann domainspezifisch sein und löst einen Ersatzversuch aus. Für Ausfallsicherheit mindestens zwei unabhängige Upstreams einrichten. Fallen alle regulären Server aus, versucht Resolvia die konfigurierten Ersatzserver. Es gibt keine Garantie für unterbrechungsfreien Betrieb.
 
 Gleichzeitige, cachefähige Fragen mit identischen DNS-Daten bis auf die Transaktions-ID teilen einen laufenden Abruf. Das Dashboard zeigt die Cache-Trefferquote, mittlere Bearbeitungszeit pro Viertelstunde, letzte Upstream-Messungen und bei eingerichtetem Failover den Status der Knoten. Die Messwerte stammen vom jeweiligen Server.
 
@@ -375,4 +399,4 @@ Unter **Blocklisten** die folgenden HaGeZi-Quellen jeweils einzeln hinzufügen. 
 - Das Dashboard zeigt Abfrageverlauf, DNSSEC-Ergebnisse und Ranglisten im gewählten Zeitraum. DNS übermittelt Domainnamen, keine vollständigen URLs. Die Ranglisten zählen pro Viertelstunde bis zu 1.000 verschiedene Werte je Kategorie. Top Upstreams zählt beantwortete Weiterleitungen nach Host, ohne Cache-Treffer. Tests zählen als Abfragen.
 - Einzelabfragen und Statistiken überstehen einen Neustart mit demselben Datenverzeichnis. Beim Deaktivieren der Protokollierung werden Abfrageliste und Ranglisten gelöscht. Unpersönliche Zähler laufen weiter.
 
-Protokollgrundlagen sind [DoH](https://www.rfc-editor.org/rfc/rfc8484), [DoT](https://www.rfc-editor.org/rfc/rfc7858) und [DoQ](https://www.rfc-editor.org/rfc/rfc9250). Die lokal eingebundene Schrift Outfit steht unter der [SIL Open Font License](public/outfit-LICENSE.txt).
+Protokollgrundlagen sind [DoH](https://www.rfc-editor.org/rfc/rfc8484), [DoT](https://www.rfc-editor.org/rfc/rfc7858) und [DoQ](https://www.rfc-editor.org/rfc/rfc9250). [Tabler 1.8.4](public/tabler-LICENSE.txt) und [Tabler Icons 3.60.0](public/icons-LICENSE.txt) liegen im Projekt und verwenden die MIT-Lizenz.

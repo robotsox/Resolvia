@@ -54,10 +54,28 @@ export function resolver(settings, exchange = forward, now = () => performance.n
   const limit = () => (settings.value.cache === false ? 0 : (settings.value.cacheLimit ?? 2048))
   const transfer = cacheStore(dir, cache, settings, now, limit)
   let generation = 0
-  let upstreams = JSON.stringify([settings.value.upstreams, settings.value.zones, settings.value.dnssec])
+  const scope = () =>
+    JSON.stringify([
+      settings.value.upstreams,
+      settings.value.zones,
+      settings.value.dnssec,
+      settings.value.profiles,
+      settings.value.fallbacks,
+      settings.value.negative,
+      settings.value.staleSeconds,
+    ])
+  let upstreams = scope()
+  const mayServe = (item) =>
+    settings.value.staleSeconds &&
+    !item.signed &&
+    !item.negative &&
+    !item.dnssec &&
+    !item.protected &&
+    !item.zone &&
+    item.code === 0
   function revalidateCache() {
     generation++
-    const next = JSON.stringify([settings.value.upstreams, settings.value.zones, settings.value.dnssec])
+    const next = scope()
     if (next !== upstreams) {
       cache.clear()
       validator.clear()
@@ -79,7 +97,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       cache.clear()
       validator.clear()
     } else for (const [key, item] of cache) if (item.name === name) cache.delete(key)
-    upstreams = JSON.stringify([settings.value.upstreams, settings.value.zones, settings.value.dnssec])
+    upstreams = scope()
     return before - cache.size
   }
   function reconcile() {
@@ -94,7 +112,9 @@ export function resolver(settings, exchange = forward, now = () => performance.n
   }
   function prune() {
     const time = now()
-    for (const [key, item] of cache) if (item.at + item.ttl * 1000 <= time) cache.delete(key)
+    for (const [key, item] of cache)
+      if (item.at + (item.ttl + (mayServe(item) ? settings.value.staleSeconds : 0)) * 1000 <= time)
+        cache.delete(key)
     reconcile()
     return time
   }
@@ -128,7 +148,10 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         source: item.source,
         hits: item.hits,
         bytes: item.data.length,
-        ttl: Math.ceil(item.ttl - (time - item.at) / 1000),
+        negative: !!item.negative,
+        profile: item.profile,
+        stale: time >= item.at + item.ttl * 1000,
+        ttl: Math.max(0, Math.ceil(item.ttl - (time - item.at) / 1000)),
         expires: Date.now() + Math.ceil(item.ttl * 1000 - (time - item.at)),
       }))
     return {
@@ -148,6 +171,11 @@ export function resolver(settings, exchange = forward, now = () => performance.n
   const { timings, benchmark, request, closePool } = upstreamPool(settings, exchange)
   const pending = new Map()
   let latestHit
+  function withoutGroups(row) {
+    if (!row?.profiles) return row
+    const { profiles, ...totals } = row
+    return totals
+  }
   function snapshot(max = 5, logLimit = 1000, detailed = false, period = 96, includeWindows = false) {
     prune()
     const { daily, storageError } = stats.summary()
@@ -167,7 +195,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         eligible: 0,
         errors: 0,
         ms: 0,
-        ...history.get(key),
+        ...withoutGroups(history.get(key)),
       }
     })
     const minute = Math.floor(Date.now() / 60000)
@@ -191,6 +219,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       return {
         leaders,
         domainRanks: split.top(max),
+        profileTotals: stats.profileTotals(cutoff, now + 1),
         ...(details && { details }),
         shared: series.slice(-length).reduce((sum, p) => sum + (p.shared ?? 0), 0),
         upstreamTimings: timings(cutoff * interval),
@@ -267,6 +296,8 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     publicName = false,
     clientIP = ['UDP', 'TCP', 'DoT', 'DoQ'].includes(protocol) ? client : undefined,
     internal = false,
+    deviceId,
+    refresh = false,
   ) {
     const q = parseQuery(packet)
     const start = performance.now()
@@ -274,7 +305,13 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     const version = currentRevision(),
       epoch = generation
     const checking = settings.value.dnssec
-    let dnssec, usedTransport
+    const profile = settings.profile?.(clientIP, deviceId)
+    const reasonFor = profile?.blockReason ?? settings.blockReason
+    const lookup = (name) => profile?.lookup(name) ?? settings.rewrite(name, clientIP)
+    let dnssec,
+      usedTransport,
+      stale = false,
+      fallback = false
     const finish = (data, kind, code, source = '', addresses = [], block, rewrite, ede) => {
       const event = {
         time: Date.now(),
@@ -284,6 +321,9 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         client,
         ...(publicName ? { publicName: true } : {}),
         kind,
+        ...(profile && { profile: profile.name, profileId: profile.id, deviceLabel: profile.label }),
+        ...(stale && { stale }),
+        ...(fallback && { fallback }),
         ...(dnssec && { dnssec }),
         ...(usedTransport && { transport: usedTransport }),
         ...(block && { block }),
@@ -293,7 +333,8 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         status: status(code),
         ms: Math.round((performance.now() - start) * 10) / 10,
       }
-      if (!internal) record(event, q.cacheable && limit() > 0 && kind !== 'blocked' && kind !== 'rewritten')
+      if (!internal && !refresh)
+        record(event, q.cacheable && limit() > 0 && kind !== 'blocked' && kind !== 'rewritten')
       if (protocol === 'UDP' && data.length > q.limit) data = localReply(packet, q, code & 15, true)
       return { data, event, addresses }
     }
@@ -331,13 +372,13 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         undefined,
         info,
       )
-    const direct = settings.blockReason(q.name)
+    const direct = reasonFor(q.name)
     if (direct) return block(direct)
     const zone = zoneFor(settings.value.zones, q.name)
     if (q.type === 12) {
-      const ptr = settings.reverse?.(q.name, clientIP, zone)
+      const ptr = profile?.local.reverse(q.name, clientIP, true) ?? settings.reverse?.(q.name, clientIP, zone)
       if (ptr !== undefined) {
-        const rule = ptr && !settings.blocked(ptr.name) ? ptr : null
+        const rule = ptr && !reasonFor(ptr.name) ? ptr : null
         return finish(
           ptrReply(packet, q, rule),
           'rewritten',
@@ -349,7 +390,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         )
       }
     }
-    const rewrite = settings.rewrite(q.name, clientIP)
+    const rewrite = lookup(q.name)
     if (rewrite) {
       // The local chain is resolved by rewriteReply. Only its final external
       // address lookup uses the normal cache, concurrency limits and upstreams.
@@ -359,8 +400,8 @@ export function resolver(settings, exchange = forward, now = () => performance.n
           packet,
           q,
           rewrite,
-          settings,
-          (name) => answer(makeQuery(name, q.type), 'Alias', client, publicName, clientIP, true),
+          { rewrite: lookup, blockReason: reasonFor },
+          (name) => answer(makeQuery(name, q.type), 'Alias', client, publicName, clientIP, true, deviceId),
           clientIP,
         )
         if (version !== currentRevision()) return fail()
@@ -375,13 +416,40 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         return finish(localReply(packet, q, 5), 'errors', 5)
       if (!settings.allowPrivate) return fail(22)
     }
-    const key = q.cacheable ? packet.toString('base64', 2) : null
-    const hit = cache.get(key)
+    const prefix = profile ? profile.id + (profile.filters ? ':on:' : ':off:') : ''
+    const key = q.cacheable ? prefix + packet.toString('base64', 2) : null
+    const hit = !refresh && cache.get(key)
     if (hit) {
       const age = Math.floor((now() - hit.at) / 1000)
       if (age < hit.ttl && (!hit.expires || hit.expires > Date.now())) {
         dnssec = hit.dnssec
         hit.hits++
+        if (hit.negative) stats.slot().negativeHits++
+        // Refresh hot entries on demand. Share the flight with later misses.
+        if (
+          settings.value.prefetch &&
+          !zone &&
+          !hit.negative &&
+          hit.hits >= 3 &&
+          hit.ttl >= 5 &&
+          hit.ttl - age <= Math.min(60, Math.ceil(hit.ttl / 5)) &&
+          !pending.has(key) &&
+          active < 16 &&
+          (hit.nextRefresh ?? 0) <= now()
+        ) {
+          hit.nextRefresh = now() + 5000
+          stats.slot().prefetches++
+          void answer(
+            Buffer.from(packet),
+            protocol,
+            client,
+            publicName,
+            clientIP,
+            internal,
+            deviceId,
+            true,
+          ).catch(() => {})
+        }
         if (latestHit !== hit) {
           cache.delete(key)
           cache.set(key, hit)
@@ -389,20 +457,29 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         }
         const data = Buffer.from(hit.data)
         data.writeUInt16BE(q.id)
-        for (const pos of hit.offsets) data.writeUInt32BE(data.readUInt32BE(pos) - age, pos)
-        return finish(data, 'cached', 0, hit.source, hit.addresses)
+        for (const pos of hit.offsets)
+          data.writeUInt32BE(
+            (hit.negative ? Math.min(hit.ttl, data.readUInt32BE(pos)) : data.readUInt32BE(pos)) - age,
+            pos,
+          )
+        return finish(data, 'cached', hit.code ?? 0, hit.source, hit.addresses)
       }
-      cache.delete(key)
+      if (!mayServe(hit) || age >= hit.ttl + settings.value.staleSeconds) cache.delete(key)
     }
-    if (q.cacheable && limit()) stats.slot().misses++
+    const miss = !refresh && q.cacheable && limit() ? stats.slot() : null
+    if (miss) miss.misses++
     // Exact wire question (including flags and EDNS), independent transaction IDs.
     const existing = key && pending.get(key)
     const reuse = existing && existing.epoch === epoch
     if (reuse && existing.waiters >= 256) return fail()
     if (!reuse && active >= 128) return fail()
     function routed() {
-      if (!zone)
-        return checking && !(q.flags & 16) ? validator.request(request, packet, q) : request(packet, q)
+      if (!zone) {
+        const send = profile?.upstreams.length
+          ? (body, query) => request(body, query, profile.upstreams)
+          : request
+        return checking && !(q.flags & 16) ? validator.request(send, packet, q) : send(packet, q)
+      }
       const source = zoneServer(zone)
       return exchange(source, packet, q, { allowPrivate: true, timeout: 1800 }).then(
         (reply) => ({ source, reply }),
@@ -420,17 +497,29 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     try {
       const result = await job.work
       if (version !== currentRevision()) {
-        if (
-          checking !== settings.value.dnssec ||
-          zone ||
-          zoneFor(settings.value.zones, q.name) ||
-          settings.rewrite(q.name, clientIP)
-        )
-          return answer(packet, protocol, client, publicName, clientIP, internal)
-        const updated = settings.blockReason(q.name)
-        if (updated) return block(updated)
+        if (refresh) return
+        return answer(packet, protocol, client, publicName, clientIP, internal, deviceId)
+      }
+      if (
+        hit &&
+        cache.get(key) === hit &&
+        mayServe(hit) &&
+        epoch === generation &&
+        (!result || result.reply?.code === 2) &&
+        now() < hit.at + (hit.ttl + settings.value.staleSeconds) * 1000
+      ) {
+        const data = Buffer.from(hit.data)
+        data.writeUInt16BE(q.id)
+        data[3] &= ~32
+        for (const pos of hit.offsets) data.writeUInt32BE(1, pos)
+        if (miss) miss.misses--
+        stale = true
+        stats.slot().staleHits++
+        return finish(data, 'cached', 0, hit.source, hit.addresses)
       }
       if (!result) return fail(22)
+      fallback = !!result.fallback
+      if (fallback && !reuse) stats.slot().fallbacks++
       usedTransport = result.transport ?? result.reply?.transport
       if (result.dnssec) {
         dnssec = result.dnssec
@@ -440,10 +529,23 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       // An upstream AD bit is never evidence of local validation.
       if (reply.dnssec !== 'secure') reply.data[3] &= ~32
       for (const alias of reply.aliases) {
-        const reason = settings.blockReason(alias)
+        const reason = reasonFor(alias)
         if (reason) return block({ ...reason, alias })
       }
       dnssec = reply.dnssec
+      if (reply.negative) {
+        for (const pos of reply.offsets)
+          reply.data.writeUInt32BE(Math.min(reply.ttl, reply.data.readUInt32BE(pos)), pos)
+      }
+      // A newer authoritative negative response or zero TTL supersedes stale data.
+      if (
+        !reuse &&
+        epoch === generation &&
+        key &&
+        [0, 3].includes(reply.code) &&
+        (!reply.ttl || (reply.negative && !settings.value.negative))
+      )
+        cache.delete(key)
       const hostname = zone?.server ?? new URL(source).hostname
       if (
         !reuse &&
@@ -452,11 +554,16 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         epoch === generation &&
         version === currentRevision() &&
         reply.ttl &&
+        (!reply.negative || settings.value.negative) &&
         reply.data.length <= 4096
       ) {
         latestHit = undefined
+        if (refresh) stats.slot().refreshed++
         cache.set(key, {
           ...reply,
+          protected: !!(checking || q.dnssec || q.flags & 16 || [43, 46, 47, 48, 50].includes(q.type)),
+          zone: !!zone,
+          profile: profile?.name,
           ...(dnssec && { expires: Date.now() + reply.ttl * 1000 }),
           name: q.name || '.',
           type: q.label,
@@ -514,6 +621,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       stats.checkpoint()
     },
     clearCache,
+    profileTotals: stats.profileTotals,
     inspect,
     reconcile,
   }

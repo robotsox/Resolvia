@@ -4,42 +4,63 @@ const esc = (value) =>
     /[&<>"']/g,
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
   )
-const paths = {
-  edit: 'M15 5l4 4 M4 20l5-1L21 7a2.8 2.8 0 0 0-4-4L5 15z',
-  globe: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M2 12h20 M12 2c-6 6-6 14 0 20 6-6 6-14 0-20',
-  dashboard: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
-  log: 'M5 3h14v18H5z M9 8h6 M9 12h6 M9 16h4',
-  zones: 'M3 4h7v6H3z M14 14h7v6h-7z M6 10v7h8 M14 7h7 M18 4l3 3-3 3',
-  rewrites: 'M4 6h16M16 2l4 4-4 4M20 18H4M8 14l-4 4 4 4',
-  shield: 'M12 2l9 4v5c0 5-4 9-9 11-5-2-9-6-9-11V6z',
-  filters: 'M12 2l9 4v5c0 5-4 9-9 11-5-2-9-6-9-11V6z M9 12l2 2 4-5',
+const symbols = {
+  edit: '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M7 7h-1a2 2 0 0 0 -2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2 -2v-1" /><path d="M20.385 6.585a2.1 2.1 0 0 0 -2.97 -2.97l-8.415 8.385v3h3l8.385 -8.415" /><path d="M16 5l3 3" />',
+  globe:
+    '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0" /><path d="M3.6 9h16.8" /><path d="M3.6 15h16.8" /><path d="M11.5 3a17 17 0 0 0 0 18" /><path d="M12.5 3a17 17 0 0 1 0 18" />',
+  dashboard:
+    '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M5 4h4a1 1 0 0 1 1 1v6a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1v-6a1 1 0 0 1 1 -1" /><path d="M5 16h4a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1" /><path d="M15 12h4a1 1 0 0 1 1 1v6a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1v-6a1 1 0 0 1 1 -1" /><path d="M15 4h4a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1" />',
+  log: '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M13 5h8" /><path d="M13 9h5" /><path d="M13 15h8" /><path d="M13 19h5" /><path d="M3 5a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1l0 -4" /><path d="M3 15a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1l0 -4" />',
+  zones:
+    '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M3 17a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v2a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2l0 -2" /><path d="M15 17a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v2a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2l0 -2" /><path d="M9 5a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v2a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2l0 -2" /><path d="M6 15v-1a2 2 0 0 1 2 -2h8a2 2 0 0 1 2 2v1" /><path d="M12 9l0 3" />',
+  rewrites:
+    '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M7 10h14l-4 -4" /><path d="M17 14h-14l4 4" />',
+  shield:
+    '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M12 3a12 12 0 0 0 8.5 3a12 12 0 0 1 -8.5 15a12 12 0 0 1 -8.5 -15a12 12 0 0 0 8.5 -3" />',
+  filters:
+    '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M11.46 20.846a12 12 0 0 1 -7.96 -14.846a12 12 0 0 0 8.5 -3a12 12 0 0 0 8.5 3a12 12 0 0 1 -.09 7.06" /><path d="M15 19l2 2l4 -4" />',
   upstreams:
-    'M5 3h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2V5q0-2 2-2z M5 14h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2v-3q0-2 2-2z M7 6.5h1 M7 17.5h1',
-  failover: 'M3 7h15l-4-4 M21 17H6l4 4 M18 7l-4 4 M6 17l4-4',
-  passkeys: 'M15 12a6 6 0 1 0-5-5L2 15v6h6v-3h3v-3l3-3z M17 6h.01',
-  updates: 'M12 3v12 M6 9l6 6 6-6 M4 15v5h16v-5',
-  cluster: 'M9 2h6v6H9z M2 16h6v6H2z M16 16h6v6h-6z M12 8v4 M5 16v-4h14v4',
-  retention: 'M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18M12 7v5l3 2',
-  clients: 'M4 3h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V5q0-2 2-2z M12 17v4 M8 21h8',
-  menu: 'M3 6h18 M3 12h12 M3 18h18',
-  search: 'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0 M16 16l5 5',
-  moon: 'M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10z',
-  sun: 'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0 M12 2v2 M12 20v2 M2 12h2 M20 12h2 M5 5l1 1 M18 18l1 1 M18 6l1-1 M5 19l1-1',
-  refresh: 'M20 5v5h-5 M4 19v-5h5 M4 9a8 8 0 0 1 16 1 M20 15a8 8 0 0 1-16-1',
-  down: 'M6 9l6 6 6-6',
-  logout: 'M10 4H4v16h6 M10 12h11 M17 8l4 4-4 4',
-  close: 'M6 6l12 12M6 18 18 6',
-  pulse: 'M2 12h5l3-9 4 18 3-9h5',
-  time: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 7v5l3 2',
-  cache: 'M4 6a8 3.5 0 1 0 16 0 8 3.5 0 1 0-16 0 M4 6v12a8 3.5 0 0 0 16 0V6 M4 12a8 3.5 0 0 0 16 0',
-  plus: 'M4 12h16 M12 4v16',
-  trash: 'M3 6h18 M9 6V3h6v3 M6 6l1 15h10l1-15 M10 10v7 M14 10v7',
-  arrow: 'M4 12h16 M14 6l6 6-6 6',
-  copy: 'M9 9h12v12H9z M15 5V3H3v12h2',
-  ban: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M6 6l12 12',
+    '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M3 7a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v2a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-2" /><path d="M3 15a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v2a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3l0 -2" /><path d="M7 8l0 .01" /><path d="M7 16l0 .01" />',
+  failover:
+    '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M18 4l3 3l-3 3" /><path d="M18 20l3 -3l-3 -3" /><path d="M3 7h3a5 5 0 0 1 5 5a5 5 0 0 0 5 5h5" /><path d="M21 7h-5a4.978 4.978 0 0 0 -3 1m-4 8a4.984 4.984 0 0 1 -3 1h-3" />',
+  passkeys:
+    '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M16.555 3.843l3.602 3.602a2.877 2.877 0 0 1 0 4.069l-2.643 2.643a2.877 2.877 0 0 1 -4.069 0l-.301 -.301l-6.558 6.558a2 2 0 0 1 -1.239 .578l-.175 .008h-1.172a1 1 0 0 1 -.993 -.883l-.007 -.117v-1.172a2 2 0 0 1 .467 -1.284l.119 -.13l.414 -.414h2v-2h2v-2l2.144 -2.144l-.301 -.301a2.877 2.877 0 0 1 0 -4.069l2.643 -2.643a2.877 2.877 0 0 1 4.069 0" /><path d="M15 9h.01" />',
+  updates:
+    '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2" /><path d="M7 11l5 5l5 -5" /><path d="M12 4l0 12" />',
+  cluster:
+    '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M10 5a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M3 19a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M17 19a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M6.5 17.5l5.5 -4.5l5.5 4.5" /><path d="M12 7l0 6" />',
+  retention:
+    '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0" /><path d="M12 12l3 2" /><path d="M12 7v5" />',
+  clients:
+    '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M13 9a1 1 0 0 1 1 -1h6a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-6a1 1 0 0 1 -1 -1v-10" /><path d="M18 8v-3a1 1 0 0 0 -1 -1h-13a1 1 0 0 0 -1 1v12a1 1 0 0 0 1 1h9" /><path d="M16 9h2" />',
+  profiles:
+    '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M10 13a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" /><path d="M8 21v-1a2 2 0 0 1 2 -2h4a2 2 0 0 1 2 2v1" /><path d="M15 5a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" /><path d="M17 10h2a2 2 0 0 1 2 2v1" /><path d="M5 5a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" /><path d="M3 13v-1a2 2 0 0 1 2 -2h2" />',
+  menu: '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M4 6l16 0" /><path d="M4 12l16 0" /><path d="M4 18l16 0" />',
+  search:
+    '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0" /><path d="M21 21l-6 -6" />',
+  moon: '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M12 3c.132 0 .263 0 .393 0a7.5 7.5 0 0 0 7.92 12.446a9 9 0 1 1 -8.313 -12.454l0 .008" />',
+  sun: '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M8 12a4 4 0 1 0 8 0a4 4 0 1 0 -8 0" /><path d="M3 12h1m8 -9v1m8 8h1m-9 8v1m-6.4 -15.4l.7 .7m12.1 -.7l-.7 .7m0 11.4l.7 .7m-12.1 -.7l-.7 .7" />',
+  refresh:
+    '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4" /><path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4" />',
+  down: '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M6 9l6 6l6 -6" />',
+  logout:
+    '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M14 8v-2a2 2 0 0 0 -2 -2h-7a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h7a2 2 0 0 0 2 -2v-2" /><path d="M9 12h12l-3 -3" /><path d="M18 15l3 -3" />',
+  close:
+    '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M18 6l-12 12" /><path d="M6 6l12 12" />',
+  pulse: '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M3 12h4l3 8l4 -16l3 8h4" />',
+  time: '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0" /><path d="M12 7v5l3 3" />',
+  cache:
+    '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M4 6a8 3 0 1 0 16 0a8 3 0 1 0 -16 0" /><path d="M4 6v6a8 3 0 0 0 16 0v-6" /><path d="M4 12v6a8 3 0 0 0 16 0v-6" />',
+  plus: '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M12 5l0 14" /><path d="M5 12l14 0" />',
+  trash:
+    '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M4 7l16 0" /><path d="M10 11l0 6" /><path d="M14 11l0 6" /><path d="M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12" /><path d="M9 7v-3a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v3" />',
+  arrow:
+    '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M5 12l14 0" /><path d="M13 18l6 -6" /><path d="M13 6l6 6" />',
+  copy: '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M7 9.667a2.667 2.667 0 0 1 2.667 -2.667h8.666a2.667 2.667 0 0 1 2.667 2.667v8.666a2.667 2.667 0 0 1 -2.667 2.667h-8.666a2.667 2.667 0 0 1 -2.667 -2.667l0 -8.666" /><path d="M4.012 16.737a2.005 2.005 0 0 1 -1.012 -1.737v-10c0 -1.1 .9 -2 2 -2h10c.75 0 1.158 .385 1.5 1" />',
+  ban: '<path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0" /><path d="M5.7 5.7l12.6 12.6" />',
 }
 const icon = (name) =>
-  `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`
+  `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">${symbols[name]}</svg>`
 document.querySelectorAll('[data-icon]').forEach((el) => (el.innerHTML = icon(el.dataset.icon)))
 const pages = {
   dashboard: 'Dashboard',
@@ -49,6 +70,7 @@ const pages = {
   rewrites: 'DNS-Umschreibungen',
   zones: 'DNS-Zonen',
   upstreams: 'Upstream-Server',
+  profiles: 'Clients & Gruppen',
   clients: 'Geräte verbinden',
   cache: 'DNS-Cache',
   cluster: 'Cluster',
@@ -60,7 +82,7 @@ const sections = { dashboard: 'Übersicht', filters: 'Konfiguration', cluster: '
 $('nav').innerHTML = Object.entries(pages)
   .map(
     ([id, title]) =>
-      `${sections[id] ? `<small>${sections[id]}</small>` : ''}<a href="#${id}">${icon(id)}<span>${title}</span></a>`,
+      `${sections[id] ? `<small class="subheader">${sections[id]}</small>` : ''}<a class="nav-link" href="#${id}">${icon(id)}<span class="nav-link-title">${title}</span></a>`,
   )
   .join('')
 const num = (n) => n.toLocaleString('de-AT', { maximumFractionDigits: n > 0 && n < 0.1 ? 4 : 1 })
@@ -74,11 +96,12 @@ const kinds = {
   errors: 'Fehler',
   rewritten: 'Umgeschrieben',
 }
-const badge = (text, color = '') => `<span class="badge ${color}">${esc(text)}</span>`
+const badge = (text, color = '') =>
+  `<span class="badge ${color} bg-${{ forward: 'green', blocked: 'red', errors: 'red', warning: 'orange', cached: 'blue', rewritten: 'purple' }[color] ?? 'secondary'}-lt">${esc(text)}</span>`
 const button = (action, label, symbol = '', style = '', id = '') =>
-  `<button data-click="${action}" data-id="${esc(id)}" class="${style}">${symbol ? icon(symbol) : ''}${label}</button>`
+  `<button data-click="${action}" data-id="${esc(id)}" class="btn ${style} ${style === 'primary' ? 'btn-primary' : ''}">${symbol ? icon(symbol) : ''}${label}</button>`
 const card = (title, body, action = '') =>
-  `<section class="card"><div class="row"><h2>${title}</h2>${action}</div>${body}</section>`
+  `<section class="card"><div class="card-header"><h2 class="card-title">${title}</h2>${action}</div><div class="card-body">${body}</div></section>`
 const empty = (text) => `<div class="empty">${text}</div>`
 let state,
   page,
@@ -95,6 +118,7 @@ function notify(message) {
   timer = setTimeout(() => ($('#toast').hidden = true), 4200)
 }
 function theme(value) {
+  document.documentElement.dataset.bsTheme = value
   document.documentElement.classList.toggle('dark', value === 'dark')
   $('[data-click="theme"]').innerHTML = icon(value === 'dark' ? 'sun' : 'moon')
   localStorage.theme = value
@@ -296,7 +320,7 @@ function chart(points) {
           .slice(first)
           .map((p, j) => (j ? 'L' : 'M') + x(first + j) + ' ' + y(p[key]))
           .join(' ') + (first === points.length - 1 ? 'h0.1' : '')
-      const color = ['#465fff', '#fb795b', '#12b76a'][i]
+      const color = ['#066fd1', '#d63939', '#2fb344'][i]
       return `<linearGradient id="area${i}" x2="0" y2="1"><stop stop-color="${color}" stop-opacity=".22"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient><path d="${line}V194H${x(first)}Z" fill="url(#area${i})"/><path d="${line}" stroke="${color}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`
     })
     .join('')
@@ -481,7 +505,7 @@ function selectTrace(target, x, step) {
     target.dataset.tip = JSON.stringify([
       target.getAttribute('aria-label'),
       [
-        ['blue', 'Antwortzeit', num(ms) + ' ms'],
+        ['blue', 'Antwortzeit', num(ms) + ' ms'],
         ['gray', 'Zeitpunkt', traceDate.format(time)],
         ['gray', 'Messung', i + 1 + ' / ' + points.length],
       ],
@@ -541,7 +565,7 @@ async function explore(id, search = '', initialSort, relation) {
       : timings
         ? periodText() + ' · bis zu 50 erfolgreiche Messungen je Knoten und Upstream'
         : periodText() + ' · ' + intervalText()
-  insight.innerHTML = `<div class="row"><div><h2 id="detailTitle">${title}${outcomeLabel}</h2><p>${esc(selected ? scopeName() : state.cluster.name)} · ${subtitle} · Stand ${clock(Date.now())}</p></div><button aria-label="Schließen" autofocus>${icon('close')}</button></div><div id="detailView">Wird geladen …</div>`
+  insight.innerHTML = `<div class="rv-line"><div><h2 id="detailTitle">${title}${outcomeLabel}</h2><p>${esc(selected ? scopeName() : state.cluster.name)} · ${subtitle} · Stand ${clock(Date.now())}</p></div><button class="btn" aria-label="Schließen" autofocus>${icon('close')}</button></div><div id="detailView">Wird geladen …</div>`
   insight.querySelector('button').onclick = () => insight.close()
   const view = $('#detailView')
   if (!insight.open) insight.showModal()
@@ -710,7 +734,7 @@ async function explore(id, search = '', initialSort, relation) {
     dir = timings ? 1 : -1,
     start = 0
   const size = 10
-  view.innerHTML = `<div class="detail-tools">${ranked || timings ? '<input type="search" aria-label="Tabelle durchsuchen" placeholder="Suchen …">' : ''}<select aria-label="Sortieren nach">${keys.map((k) => `<option value="${k}">${columns[k]}</option>`).join('')}</select><button aria-label="Sortierrichtung ändern"></button></div><div class="detail-table"></div><div class="detail-pages"><small aria-live="polite"></small><button>Zurück</button><button>Weiter</button></div>${notes.map((t) => '<p>' + esc(t) + '</p>').join('')}`
+  view.innerHTML = `<div class="detail-tools">${ranked || timings ? '<input class="form-control" type="search" aria-label="Tabelle durchsuchen" placeholder="Suchen …">' : ''}<select class="form-select" aria-label="Sortieren nach">${keys.map((k) => `<option value="${k}">${columns[k]}</option>`).join('')}</select><button class="btn" aria-label="Sortierrichtung ändern"></button></div><div class="detail-table"></div><div class="detail-pages"><small aria-live="polite"></small><button class="btn">Zurück</button><button class="btn">Weiter</button></div>${notes.map((t) => '<p>' + esc(t) + '</p>').join('')}`
   const input = view.querySelector('input'),
     select = view.querySelector('select'),
     [order, prev, next] = view.querySelectorAll('button')
@@ -765,7 +789,7 @@ async function explore(id, search = '', initialSort, relation) {
       })
       .join('')
     table.innerHTML = body
-      ? `<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`
+      ? `<table class="table table-vcenter"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`
       : empty('Keine Einträge gefunden.')
     table.scrollTop = 0
     prev.disabled = !start
@@ -870,7 +894,7 @@ function responseChart(series) {
     ['Schnellstes Intervall', Math.min(...means)],
     ['Langsamstes Intervall', Math.max(...means)],
   ]
-  return `<div class="response-metrics">${metrics.map(([title, value]) => `<div><small>${title}</small><strong>${num(value)} ms</strong></div>`).join('')}</div>
+  return `<div class="response-metrics">${metrics.map(([title, value]) => `<div><small>${title}</small><strong>${num(value)} ms</strong></div>`).join('')}</div>
     ${timeLine(series)}
     <p class="response-key">Durchschnitt ${intervalText()} · ${num(count)} ${count === 1 ? 'Anfrage' : 'Anfragen'} inklusive Cache-Treffern</p>`
 }
@@ -894,9 +918,9 @@ function analytics(data) {
       const pct = total ? (100 * counts[i]) / total : 0
       return `<div class="validation-stat ${key}" ${plotAttr} ${tipAttr(help, [
         [color, label, num(counts[i])],
-        [color, 'Anteil', total ? num(pct) + ' %' : '–'],
+        [color, 'Anteil', total ? num(pct) + ' %' : '–'],
       ])}>
-    <span>${label}</span><b>${num(counts[i])}</b><small>${total ? num(pct) + ' %' : '–'}</small>
+    <span>${label}</span><b>${num(counts[i])}</b><small>${total ? num(pct) + ' %' : '–'}</small>
     <progress max="100" value="${pct}" aria-label="${label}"></progress></div>`
     })
     .join('')
@@ -905,22 +929,163 @@ function analytics(data) {
     card(
       'DNSSEC',
       `<div class="validation-grid">${metrics}</div><p>${hint} Lokale Regeln und Anfragen mit deaktivierter Prüfung sind ausgenommen.</p>`,
-      `<a class="button" href="#upstreams">Prüfung ${state.config.dnssec ? 'aktiv' : 'aus'} ${icon('arrow')}</a>`,
+      `<a class="button btn" href="#upstreams">Prüfung ${state.config.dnssec ? 'aktiv' : 'aus'} ${icon('arrow')}</a>`,
     ) + `<div class="leaders split-leaders">${lists}</div>`
   )
 }
 let cacheName = '',
   cachePage = 0,
   cacheSeq = 0
+
+const checked = (yes) => (yes ? 'checked' : '')
+const lines = (text) =>
+  text
+    .split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean)
+const checkField = (name, title, yes, value = 'on') => `<label class="form-label form-check">
+<input class="form-check-input" type="checkbox" name="${name}" value="${esc(value)}" ${checked(yes)}>
+<span class="form-check-label">${esc(title)}</span></label>`
+const textLines = (name, title, values, hint, rows = 3) => `<label class="form-label">${title}
+<textarea class="form-control" rows="${rows}" name="${name}" placeholder="${hint}" spellcheck="false">${esc((values ?? []).join('\n'))}</textarea></label>`
+function groupEditor(p = {}) {
+  const c = state.config
+  const days = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa']
+  const s = p.schedule
+  const time = (n) => String(Math.floor(n / 60)).padStart(2, '0') + ':' + String(n % 60).padStart(2, '0')
+  const sources = c.upstreams.filter((u) => !c.fallbacks.includes(u))
+  return card(
+    p.id ? 'Gruppe bearbeiten' : 'Neue Gruppe',
+    `
+  <form id="groupEditor" data-id="${esc(p.id ?? '')}">
+    <label class="form-label">Gruppenname<input class="form-control" name="name" maxlength="50" required value="${esc(p.name ?? '')}" placeholder="Familie"></label>
+    <div class="group-grid">
+    ${textLines('clients', 'Geräte mit Namen', p.clients, '192.0.2.10 Tablet')}
+    ${textLines('ranges', 'IP-Adressen und Netze', p.ranges, '192.0.2.0/24\n2001:db8:1::/64')}
+    </div>
+    <div class="form-hint">Ein Eintrag pro Zeile. Bei VPNs trägst du das Clientnetz ein. Resolvia wählt zuerst den Geräteschlüssel, danach das genaueste Netz.</div>
+    <fieldset><legend class="form-label">Geräte mit DoH-Schlüssel</legend><div class="choices">${c.devices.map((d) => checkField('devices', d.name, p.devices?.includes(d.id), d.id)).join('') || '<a href="#clients">Gerät verbinden</a>'}</div></fieldset>
+    <div class="hr-text">Filter</div>
+    ${!c.filtering ? '<div class="alert alert-warning">Die Filterung ist für alle Gruppen ausgeschaltet.</div>' : ''}
+    <div class="choices">${checkField('filtering', 'Filter anwenden', p.filtering !== false)}${checkField('safeSearch', 'SafeSearch für Google, Bing und YouTube', p.safeSearch)}</div>
+    <fieldset><legend class="form-label">Blocklisten</legend>
+      ${checkField('allLists', 'Alle aktiven und künftigen Listen verwenden', p.lists == null)}
+      <div id="listChoices" class="choices" ${p.lists == null ? 'hidden' : ''}>${c.lists.map((l) => checkField('lists', l.name + (l.enabled ? '' : ' (inaktiv)'), p.lists?.includes(l.id), l.id)).join('') || '<a href="#filters">Blockliste hinzufügen</a>'}</div>
+    </fieldset>
+    <fieldset><legend class="form-label">Dienste sperren</legend><div class="choices">${state.serviceCatalog.map((k) => checkField('services', k, p.services?.includes(k), k)).join('')}</div></fieldset>
+    <div class="group-grid">
+    ${textLines('deny', 'Domains sperren', p.deny, 'spiele.example')}
+    ${textLines('allow', 'Domains erlauben', p.allow, 'lernen.example')}
+    </div>
+    <div class="form-hint">Eine Domain pro Zeile. Die Freigabe gilt auch für Subdomains und hat Vorrang vor allen Sperren.</div>
+    ${checkField('scheduled', 'Nur zu bestimmten Zeiten filtern', !!s)}
+    <div id="filterTime" ${s ? '' : 'hidden'}>
+    <div class="choices mb-2">${[1, 2, 3, 4, 5, 6, 0].map((d) => checkField('days', days[d], s?.days.includes(d) ?? true, d)).join('')}</div>
+    <div class="group-grid">
+      <label class="form-label">Von<input class="form-control" name="start" type="time" required value="${time(s?.start ?? 1200)}"></label>
+      <label class="form-label">Bis<input class="form-control" name="end" type="time" required value="${time(s?.end ?? 420)}"></label>
+      <label class="form-label">Zeitzone<input class="form-control" name="zone" required value="${esc(s?.zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone)}"></label>
+    </div><div class="form-hint">Über Mitternacht zählt der Tag, an dem die Sperre beginnt.</div></div>
+    <div class="hr-text">DNS-Auflösung</div>
+    <fieldset><legend class="form-label">Upstreams</legend><div class="choices">${sources.map((u) => checkField('upstreams', u, p.upstreams?.includes(u), u)).join('')}</div>
+      <div class="form-hint">Ohne Auswahl gelten alle regulären Server. Ersatzserver gelten für alle Gruppen.</div></fieldset>
+    ${textLines('rewrites', 'DNS-Umschreibungen', p.rewrites, 'nas.example 192.0.2.15\nwiki.example docs.example')}
+    <div class="form-hint">Pro Zeile ein Name und eine IP-Adresse oder ein Zielname. Umschreibungen und Upstreams gelten auch in Filterpausen.</div>
+    <div class="btn-list"><button class="btn btn-primary" type="submit">Gruppe speichern</button>
+    <button class="btn" type="button" data-click="closeGroup">Abbrechen</button></div>
+  </form>`,
+  )
+}
+function profiles() {
+  const selected = scope ? state.dashboard?.data : state
+  const missing = scope ? (state.dashboard?.missing ?? []) : []
+  const rows = state.config.profiles
+    .map((p) => {
+      const totals = selected?.profileTotals?.[p.id] ?? {}
+      const paused = p.pauseUntil > Date.now()
+      const mode =
+        !p.filtering || !state.config.filtering
+          ? badge('Aus')
+          : paused
+            ? badge('Pause bis ' + clock(p.pauseUntil), 'warning')
+            : p.schedule
+              ? badge('Zeitplan', 'cached')
+              : badge('Aktiv', 'forward')
+      return `<tr><td data-label="Gruppe"><strong>${esc(p.name)}</strong><small>${p.clients.length + p.devices.length} Geräte · ${p.ranges.length} IPs oder Netze</small></td>
+      <td data-label="Filter">${mode}<small>${p.lists === null ? 'Alle aktiven Listen' : p.lists.length + ' Listen'} · ${p.services.length} Dienste</small></td>
+      <td data-label="Abfragen">${num(totals.total ?? 0)}<small>${num(totals.blocked ?? 0)} blockiert · ${num(totals.cached ?? 0)} aus dem Cache</small></td>
+      <td data-label="Ø Antwortzeit">${num(totals.total ? totals.ms / totals.total : 0)} ms<small>${num(totals.errors ?? 0)} Fehler</small></td>
+      ${
+        readonly()
+          ? ''
+          : `<td><div class="btn-list">${button('editGroup', 'Bearbeiten', 'edit', 'btn-sm', p.id)}
+      ${p.filtering ? button(paused ? 'resumeGroup' : 'pauseGroup', paused ? 'Fortsetzen' : '15 min pausieren', '', 'btn-sm', p.id) : ''}
+      ${button('removeGroup', 'Löschen', 'trash', 'btn-sm danger', p.id)}</div></td>`
+      }
+    </tr>`
+    })
+    .join('')
+  return (
+    rangeInfo() +
+    dashboardScope() +
+    card(
+      'Gruppen',
+      `<p>Geräte ohne Gruppe verwenden die allgemeinen Einstellungen.</p>
+    ${!selected?.profileTotals ? '<p class="notice">Für diese Auswahl fehlen Gruppenstatistiken.</p>' : missing.length ? '<p class="notice">Fehlende Berichte · ' + esc(missing.join(', ')) + '</p>' : ''}` +
+        (rows
+          ? `<div class="table-responsive profile-table"><table class="table table-vcenter"><thead><tr><th>Gruppe</th><th>Filter</th><th>Abfragen</th><th>Ø Antwortzeit</th>${readonly() ? '' : '<th>Aktionen</th>'}</tr></thead><tbody>${rows}</tbody></table></div>`
+          : empty('Noch keine Gruppe. Ordne Geräte per IP-Adresse, Netz oder DoH-Schlüssel zu.')),
+      readonly() ? '' : button('editGroup', 'Neue Gruppe', 'plus', 'primary'),
+    ) +
+    '<div id="groupPanel"></div>'
+  )
+}
+function groupInput(form, data) {
+  const all = (k) => new FormData(form).getAll(k)
+  const minutes = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3))
+  return {
+    name: data.name,
+    clients: lines(data.clients),
+    ranges: lines(data.ranges),
+    devices: all('devices'),
+    filtering: !!data.filtering,
+    safeSearch: !!data.safeSearch,
+    lists: data.allLists ? null : all('lists'),
+    services: all('services'),
+    deny: lines(data.deny),
+    allow: lines(data.allow),
+    rewrites: lines(data.rewrites),
+    upstreams: all('upstreams'),
+    schedule: data.scheduled
+      ? { days: all('days').map(Number), zone: data.zone, start: minutes(data.start), end: minutes(data.end) }
+      : null,
+  }
+}
+function cacheOptions() {
+  const c = state.config
+  return card(
+    'Cache-Verhalten',
+    `<form id="cachePolicy"><fieldset ${readonly() ? 'disabled' : ''}>
+    ${checkField('prefetch', 'Häufige Antworten vor Ablauf erneuern', c.prefetch)}
+    ${checkField('negative', 'NXDOMAIN mit gültigem SOA-Eintrag bis zu 5 Minuten speichern', c.negative)}
+    <label class="form-label">Bei einem Ausfall abgelaufene Antworten verwenden
+    <select name="staleSeconds" class="form-select">${[...new Set([0, 60, 300, 900, 3600, 86400, c.staleSeconds])].map((n) => `<option value="${n}" ${n === c.staleSeconds ? 'selected' : ''}>${n ? num(n / 60) + ' Minuten' : 'Aus'}</option>`).join('')}</select></label>
+    <p class="form-hint">Nur für positive Antworten. DNSSEC, interne Zonen und negative Antworten bleiben ausgenommen.</p>
+    ${readonly() ? '' : '<button class="btn btn-primary mt-3" type="submit">Speichern</button>'}
+  </fieldset></form>`,
+  )
+}
+
 function cache() {
   return (
     `<div id="cacheMetrics"></div>` +
+    cacheOptions() +
     card(
       'Gespeicherte Antworten',
       `<p>Durchsuche den Cache von ${esc(state.cluster.name)} ohne eine neue DNS-Abfrage.</p>
-    <form id="cacheLookup"><input name="name" aria-label="Domain im Cache" placeholder="example.org" maxlength="254" value="${esc(cacheName)}" autocomplete="off">
-    <button class="primary" type="submit">${icon('search')}Domain prüfen</button>
-    <button type="button" data-click="cacheAll">Alle anzeigen</button></form>
+    <form id="cacheLookup"><input class="form-control" name="name" aria-label="Domain im Cache" placeholder="example.org" maxlength="254" value="${esc(cacheName)}" autocomplete="off">
+    <button class="btn btn-primary primary" type="submit">${icon('search')}Domain prüfen</button>
+    <button class="btn" type="button" data-click="cacheAll">Alle anzeigen</button></form>
     <div id="cacheResults" aria-live="polite">Cache wird geladen …</div>`,
       button('cachePurge', 'Cache leeren', 'trash', 'danger'),
     ) +
@@ -930,10 +1095,10 @@ function cache() {
     ${
       readonly()
         ? '<p class="notice">Das Größenlimit legt der Hauptserver fest.</p>'
-        : `<form id="cacheLimit"><label>Maximale Einträge pro Server<input type="number" min="0" max="65536" step="1" name="cacheLimit" required value="${state.config.cacheLimit ?? 2048}"></label>
-    <button class="primary">Größe speichern</button></form>`
+        : `<form id="cacheLimit"><label class="form-label">Maximale Einträge pro Server<input class="form-control" type="number" min="0" max="65536" step="1" name="cacheLimit" required value="${state.config.cacheLimit ?? 2048}"></label>
+    <button class="btn btn-primary primary">Größe speichern</button></form>`
     }
-    <p>Trefferquote und Zähler gelten für die eingestellte Aufbewahrungsdauer. Die Datenmenge umfasst die DNS-Antworten ohne Verwaltungsdaten.</p>`,
+    <p>Trefferquote und Zähler gelten für die eingestellte Aufbewahrungsdauer. Vermiedene Anfragen sind frische Treffer plus zusammengefasste Anfragen abzüglich der Versuche zur vorzeitigen Erneuerung. Die tatsächliche Zahl hängt von den Upstreams ab.</p>`,
     )
   )
 }
@@ -945,23 +1110,27 @@ async function showCache(name = cacheName, index = cachePage) {
     if (seq !== cacheSeq || !results?.isConnected) return
     cacheName = c.name
     cachePage = c.page
-    const rate = c.hits + c.misses ? num((100 * c.hits) / (c.hits + c.misses)) + ' %' : '–'
+    const rate = c.hits + c.misses ? num((100 * c.hits) / (c.hits + c.misses)) + ' %' : '–'
     const metrics = [
       ['cache', 'Einträge', num(c.total) + ' / ' + num(c.limit)],
       ['pulse', 'Trefferquote', rate],
       ['arrow', 'Treffer', num(c.hits)],
-      ['time', 'Antwortdaten', num(c.bytes / 1024) + ' KiB'],
+      ['time', 'Antwortdaten', num(c.bytes / 1024) + ' KiB'],
+      ['refresh', 'Erneuert / versucht', num(c.refreshed) + ' / ' + num(c.prefetches)],
+      ['ban', 'NXDOMAIN aus dem Cache', num(c.negativeHits)],
+      ['retention', 'Nach Ablauf genutzt', num(c.staleHits)],
+      ['upstreams', 'Vermiedene Anfragen', num(Math.max(0, c.hits - c.staleHits + c.shared - c.prefetches))],
     ]
     $('#cacheMetrics').innerHTML =
       `<div class="metrics">${metrics.map(([symbol, title, value]) => `<section class="card metric"><i>${icon(symbol)}</i><div><p>${title}</p><strong>${value}</strong></div></section>`).join('')}</div>`
     const label = c.name
-      ? `<div class="row"><b>${esc(c.name)}</b>${c.matched ? badge('Im Cache', 'forward') : badge('Nicht im Cache', 'warning')}</div>`
+      ? `<div class="rv-line"><b>${esc(c.name)}</b>${c.matched ? badge('Im Cache', 'forward') : badge('Nicht im Cache', 'warning')}</div>`
       : ''
     const rows = c.entries
       .map(
         (item) => `<tr>
-      <td data-label="Domain">${esc(item.name)}<small>${esc(item.source)}</small></td>
-      <td data-label="Typ">${badge(item.type, 'cached')}</td>
+      <td data-label="Domain">${esc(item.name)}<small>${esc(item.source)}</small>${item.profile ? badge(item.profile) : ''}</td>
+      <td data-label="Typ">${badge(item.type, 'cached')}${item.negative ? badge('NXDOMAIN') : item.stale ? badge('Abgelaufen', 'warning') : ''}</td>
       <td data-label="IP-Adressen">${item.addresses.map(esc).join('<br>') || '–'}${item.aliases.map((alias) => '<small>Alias · ' + esc(alias) + '</small>').join('')}</td>
       <td data-label="Restlaufzeit">${num(item.ttl)} s<small>bis ${new Date(item.expires).toLocaleTimeString('de-AT')}</small></td>
       <td data-label="Treffer">${num(item.hits)}</td>
@@ -970,7 +1139,7 @@ async function showCache(name = cacheName, index = cachePage) {
       )
       .join('')
     const table = rows
-      ? `<div class="scroll"><table><thead><tr><th>Domain / Upstream</th><th>Typ</th><th>IP-Adressen</th><th>Restlaufzeit</th><th>Treffer</th><th>Aktion</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      ? `<div class="table-responsive scroll"><table class="table table-vcenter"><thead><tr><th>Domain / Upstream</th><th>Typ</th><th>IP-Adressen</th><th>Restlaufzeit</th><th>Treffer</th><th>Aktion</th></tr></thead><tbody>${rows}</tbody></table></div>`
       : empty(
           !c.limit
             ? 'Cache deaktiviert.'
@@ -981,7 +1150,7 @@ async function showCache(name = cacheName, index = cachePage) {
     results.innerHTML =
       label +
       table +
-      `<div class="row"><small>${num(c.matched)} Einträge · ${num(c.misses)} ohne Treffer · ${num(c.evictions)} verdrängt</small>
+      `<div class="rv-line"><small>${num(c.matched)} Einträge · ${num(c.misses)} ohne Treffer · ${num(c.evictions)} verdrängt</small>
       ${c.pages > 1 ? `<div class="toolbar">${c.page ? button('cacheBack', 'Zurück') : ''}${c.page + 1} / ${c.pages}${c.page + 1 < c.pages ? button('cacheNext', 'Weiter') : ''}</div>` : ''}</div>`
   } catch (e) {
     if (seq === cacheSeq && results?.isConnected) results.textContent = e.message
@@ -1001,12 +1170,12 @@ function trend(series, field, unit, color) {
         intervalTitle(series[i]),
         field === 'ratio'
           ? [
-              ['green', 'Trefferquote', v === null ? '–' : num(v) + ' %'],
+              ['green', 'Trefferquote', v === null ? '–' : num(v) + ' %'],
               ['green', 'Cache-Treffer', num(series[i].cached)],
               ['blue', 'Cachefähig', num(series[i].eligible)],
             ]
           : [
-              ['blue', 'Ø Antwortzeit', v === null ? '–' : num(v) + ' ms'],
+              ['blue', 'Ø Antwortzeit', v === null ? '–' : num(v) + ' ms'],
               ['blue', 'Alle Anfragen', num(series[i].total)],
             ],
       )}/></g>`
@@ -1062,15 +1231,15 @@ function upstreamBars(data) {
           : badge(m.result, m.result === 'Ausstehend' ? '' : 'errors')
       return `<div class="latency-row" ${plotAttr} ${tipAttr(m.name + ' · ' + m.protocol + ' · ' + m.node, [
         ...(m.transport ? [['gray', 'Transport', m.transport]] : []),
-        ['blue', 'Letzte Antwort', m.latest == null ? m.result : num(m.latest) + ' ms'],
-        ['range', 'Median', m.median == null ? '–' : num(m.median) + ' ms'],
-        ['range', 'P95', m.p95 == null ? '–' : num(m.p95) + ' ms'],
+        ['blue', 'Letzte Antwort', m.latest == null ? m.result : num(m.latest) + ' ms'],
+        ['range', 'Median', m.median == null ? '–' : num(m.median) + ' ms'],
+        ['range', 'P95', m.p95 == null ? '–' : num(m.p95) + ' ms'],
         ['gray', 'Messungen', m.samples ?? '–'],
         ...(m.last ? [['gray', 'Zeitpunkt', traceDate.format(m.last)]] : []),
       ])}>
         ${label}
         <div class="trace-cell">${trace(m)}</div>
-        <svg class="latency-bar" height="28" width="100%" role="img" aria-label="${m.samples ? 'Median ' + num(m.median) + ' ms, P95 ' + num(m.p95) + ' ms' : 'Keine Verteilung'}">
+        <svg class="latency-bar" height="28" width="100%" role="img" aria-label="${m.samples ? 'Median ' + num(m.median) + ' ms, P95 ' + num(m.p95) + ' ms' : 'Keine Verteilung'}">
           <line x2="100%" y1="14" y2="14" stroke="var(--line)"/>
           ${[0, 25, 50, 75, 100].map((x) => `<line x1="${x}%" x2="${x}%" y1="3" y2="25" stroke="var(--line)"/>`).join('')}
           ${m.samples ? `<line x1="${pct(m.median)}" x2="${pct(m.p95)}" y1="14" y2="14" stroke="#9cb9ff" stroke-width="9" stroke-linecap="round"/>` : ''}
@@ -1104,15 +1273,15 @@ function performanceCharts(series, state) {
         f.nodes
           .map(
             (n) =>
-              `<div class="item"><div><h3>${esc(n.address)}</h3><p>${n.published === null ? 'DNS unbekannt' : n.published ? 'Im DNS' : 'Aus dem DNS entfernt'}</p></div>${badge(!n.checked ? 'Ausstehend' : n.failed ? 'Fehler' : num(n.ms) + ' ms', !n.checked ? '' : n.failed ? 'errors' : 'forward')}</div>`,
+              `<div class="item"><div><h3>${esc(n.address)}</h3><p>${n.published === null ? 'DNS unbekannt' : n.published ? 'Im DNS' : 'Aus dem DNS entfernt'}</p></div>${badge(!n.checked ? 'Ausstehend' : n.failed ? 'Fehler' : num(n.ms) + ' ms', !n.checked ? '' : n.failed ? 'errors' : 'forward')}</div>`,
           )
           .join(''),
-        '<a class="button" href="#failover">Details</a>',
+        '<a class="button btn" href="#failover">Details</a>',
       )
     : ''
-  return `<div class="manage-grid">${card('Cache-Trefferquote', trend(series, 'ratio', '%', '#12b76a') + `<p>${num(state.cacheSize)} von ${num(state.config.cacheLimit)} Einträgen · ${num(state.shared)} Anfragen im Zeitraum gebündelt</p>`, '<div class="chart-tools">' + badge(eligible ? num((100 * hits) / eligible) + ' %' : 'Keine Daten', 'forward') + inspectButton('series') + '</div>')}
-  ${card('Antwortzeit im Verlauf', trend(series, 'latency', 'ms', '#465fff') + '<p>Durchschnitt ' + intervalText() + ', einschließlich Cache-Treffern.</p>', '<div class="chart-tools">' + badge(count ? num(sum / count) + ' ms' : 'Keine Daten', 'cached') + inspectButton('latency') + '</div>')}</div>
-  ${card('Upstream-Antwortzeiten', upstreamBars(state), '<div class="chart-tools">' + inspectButton('timings') + (scope ? '' : '<a class="button" href="#upstreams">Server prüfen</a>') + '</div>')}${health}`
+  return `<div class="manage-grid">${card('Cache-Trefferquote', trend(series, 'ratio', '%', '#2fb344') + `<p>${num(state.cacheSize)} von ${num(state.config.cacheLimit)} Einträgen · ${num(state.shared)} Anfragen im Zeitraum gebündelt</p>`, '<div class="chart-tools">' + badge(eligible ? num((100 * hits) / eligible) + ' %' : 'Keine Daten', 'forward') + inspectButton('series') + '</div>')}
+  ${card('Antwortzeit im Verlauf', trend(series, 'latency', 'ms', '#066fd1') + '<p>Durchschnitt ' + intervalText() + ', einschließlich Cache-Treffern.</p>', '<div class="chart-tools">' + badge(count ? num(sum / count) + ' ms' : 'Keine Daten', 'cached') + inspectButton('latency') + '</div>')}</div>
+  ${card('Upstream-Antwortzeiten', upstreamBars(state), '<div class="chart-tools">' + inspectButton('timings') + (scope ? '' : '<a class="button btn" href="#upstreams">Server prüfen</a>') + '</div>')}${health}`
 }
 
 const h3Labels = {
@@ -1222,7 +1391,7 @@ function protocolSettings() {
         ? '<div class="mode"><span><b>DoH · HTTP/3</b><small>Öffentlicher Endpunkt</small></span><span id="localH3Tag">' +
           localH3Tag() +
           '</span></div>'
-        : `<label class="mode"><span><b>${title}</b><small>${esc(detail)}${inherited && !available[id] && inherited[id] !== 'off' ? ' · Auf diesem Host nicht verfügbar' : ''}</small></span><select name="${id}" aria-label="${title}" ${(available[id] || state.cluster.quorum?.writable) && !inherited ? '' : 'disabled'}>${Object.entries(
+        : `<label class="form-label mode"><span><b>${title}</b><small>${esc(detail)}${inherited && !available[id] && inherited[id] !== 'off' ? ' · Auf diesem Host nicht verfügbar' : ''}</small></span><select class="form-select" name="${id}" aria-label="${title}" ${(available[id] || state.cluster.quorum?.writable) && !inherited ? '' : 'disabled'}>${Object.entries(
             {
               off: 'Aus',
               private: id.startsWith('DoH') ? 'Mit Schlüssel' : 'Clientnetze',
@@ -1240,10 +1409,10 @@ function protocolSettings() {
   return card(
     'Protokolle und Zugriff',
     `<p>${inherited ? 'Der Hauptserver verwaltet die Zugriffsmodi. Angezeigt sind die lokal verfügbaren Einstellungen.' : state.cluster.role === 'primary' ? 'Änderungen gelten auch für alle Replikate mit dem jeweiligen Anschluss.' : 'Änderungen gelten sofort für diesen Host.'} Öffentlicher Zugriff erlaubt DNS-Anfragen ohne Schlüssel aus allen erreichbaren Netzen. Schalte UDP nur zusammen mit TCP öffentlich.</p>
-    ${[modes.DoH, modes.DoH3].includes('public') ? `<div class="toolbar"><input id="publicUrl" aria-label="Öffentliche DoH-Adresse" readonly value="${url}">${button('publicCopy', 'Kopieren', 'copy')}</div><p>Hänge einen Gerätenamen an die Adresse an. Mit /dns-query/iphone erscheint „iphone“ unter „Top Clients“. Öffentliche Namen sind frei wählbar und werden im Cluster zusammengezählt. Verwende keine persönlichen Daten oder Geheimnisse.</p>` : ''}
+    ${[modes.DoH, modes.DoH3].includes('public') ? `<div class="toolbar"><input class="form-control" id="publicUrl" aria-label="Öffentliche DoH-Adresse" readonly value="${url}">${button('publicCopy', 'Kopieren', 'copy')}</div><p>Hänge einen Gerätenamen an die Adresse an. Mit /dns-query/iphone erscheint „iphone“ unter „Top Clients“. Öffentliche Namen sind frei wählbar und werden im Cluster zusammengezählt. Verwende keine persönlichen Daten oder Geheimnisse.</p>` : ''}
     <form class="manage" id="protocolForm"><div class="modes">${rows}</div>
     <p>Clientnetze · ${esc(networks)}<br>Öffentlich gelten 60 Anfragen pro Sekunde je Gegenstelle und 300 je Host. Hinter Pangolin teilen sich Geräte das Proxy-Limit. Der Proxy steuert externes HTTP/3.</p>
-    ${inherited ? '' : '<button type="submit" class="primary">Zugriff speichern</button><p class="danger" role="alert"></p>'}</form>`,
+    ${inherited ? '' : '<button type="submit" class="btn btn-primary primary">Zugriff speichern</button><p class="danger" role="alert"></p>'}</form>`,
     badge(state.cluster.name, 'cached'),
   )
 }
@@ -1284,7 +1453,7 @@ async function usePasskey(input, signal) {
 function passkeys() {
   const { keys, failed, origin } = state.passkeys
   const form = (id, fields, submit) =>
-    `<form class="manage" id="${id}">${fields}<button class="primary" type="submit">${submit}</button><p class="danger" role="alert"></p></form>`
+    `<form class="manage" id="${id}">${fields}<button class="btn btn-primary primary" type="submit">${submit}</button><p class="danger" role="alert"></p></form>`
   if (failed)
     return card(
       'Passkeys',
@@ -1297,7 +1466,7 @@ function passkeys() {
       (canAdd
         ? form(
             'registerKey',
-            '<label>Bezeichnung<input name="name" maxlength="60" placeholder="z. B. iPhone" required></label>',
+            '<label class="form-label">Bezeichnung<input class="form-control" name="name" maxlength="60" placeholder="z. B. iPhone" required></label>',
             'Passkey erstellen',
           )
         : `<p class="notice">${keys.length >= 16 ? 'Maximal 16 Passkeys.' : 'Öffne ' + esc(origin) + ' in einem aktuellen Browser mit Passkey-Unterstützung.'}</p>`),
@@ -1353,7 +1522,7 @@ function periodQuery(fixed = false) {
   return 'period=custom&from=' + from.getTime() + '&to=' + to
 }
 function timeSelector() {
-  return `<select id="period" aria-label="Zeitraum">${Array.from(periods, ([value, label]) => `<option value="${value}" ${period === value ? 'selected' : ''}>${label}</option>`).join('')}</select>`
+  return `<select class="form-select" id="period" aria-label="Zeitraum">${Array.from(periods, ([value, label]) => `<option value="${value}" ${period === value ? 'selected' : ''}>${label}</option>`).join('')}</select>`
 }
 const calendar = document.createElement('dialog')
 calendar.id = 'calendar'
@@ -1366,10 +1535,10 @@ function pickDates() {
     <h2 id="calendarTitle">Zeitraum auswählen</h2>
     <p>Bis zu 90 Tage, einschließlich des Endtags. Es gilt die lokale Zeit deines Geräts.</p>
     <div class="date-fields">
-      <label>Von<input type="date" name="from" min="${min}" max="${max}" value="${dates?.from ?? dayString(-6)}" required></label>
-      <label>Bis<input type="date" name="to" min="${min}" max="${max}" value="${dates?.to ?? max}" required></label>
+      <label class="form-label">Von<input class="form-control" type="date" name="from" min="${min}" max="${max}" value="${dates?.from ?? dayString(-6)}" required></label>
+      <label class="form-label">Bis<input class="form-control" type="date" name="to" min="${min}" max="${max}" value="${dates?.to ?? max}" required></label>
     </div>
-    <div class="date-actions"><button type="button" data-click="closeDates">Abbrechen</button><button type="submit" class="primary">Übernehmen</button></div>
+    <div class="date-actions"><button class="btn" type="button" data-click="closeDates">Abbrechen</button><button type="submit" class="btn btn-primary primary">Übernehmen</button></div>
   </form>`
   calendar.showModal()
 }
@@ -1413,7 +1582,7 @@ function dashboardScope() {
     (n) => n && n !== '*' && n !== state.cluster.name,
   )
   const option = (id, title, sub) =>
-    `<button data-click="chooseScope" data-id="${esc(id)}" aria-pressed="${scope === id}">${icon(id === '*' ? 'cluster' : 'upstreams')}<span>${esc(title)}<small>${sub}</small></span>${scope === id ? '✓' : ''}</button>`
+    `<button class="btn" data-click="chooseScope" data-id="${esc(id)}" aria-pressed="${scope === id}">${icon(id === '*' ? 'cluster' : 'upstreams')}<span>${esc(title)}<small>${sub}</small></span>${scope === id ? '✓' : ''}</button>`
   return `<div class="scope"><details id="scope"><summary><i>${icon(scope === '*' ? 'cluster' : 'upstreams')}</i><span><small>Statistiken für</small>${esc(scopeName())}</span>${icon('down')}</summary>
     <div class="scope-menu">${option('*', 'Gesamter Cluster', names.length + 1 + ' Knoten')}
     <small>Einzelne Knoten</small>
@@ -1465,7 +1634,7 @@ function dashboardBody(state, detail) {
     errors = sum('errors'),
     rewritten = sum('rewritten')
   const values = [total - blocked - cached - errors - rewritten, blocked, cached, errors, rewritten]
-  const colors = ['#465fff', '#fb795b', '#12b76a', '#fdb022', '#875bf7']
+  const colors = ['#066fd1', '#d63939', '#2fb344', '#f59f00', '#ae3ec9']
   let offset = 0
   const ring = values
     .map((n, i) => {
@@ -1479,7 +1648,7 @@ function dashboardBody(state, detail) {
     ['pulse', 'DNS-Anfragen', num(total)],
     ['ban', 'Blockiert', num(blocked)],
     ['cache', 'Cache-Treffer', num(cached)],
-    ['time', 'Ø Antwortzeit', total ? num(sum('ms') / total) + ' ms' : '–'],
+    ['time', 'Ø Antwortzeit', total ? num(sum('ms') / total) + ' ms' : '–'],
   ]
   const missing = series.every(unavailable)
   return `${missing ? '<p class="notice">Für diesen Zeitraum sind keine Zähler mehr gespeichert.</p>' : ''}<div class="metrics">${metrics.map(([symbol, title, value], i) => `<button data-click="inspect" data-id="${symbol === 'time' ? 'latency' : 'series'}" data-sort="${['total', 'blocked', 'cached', 'avg'][i]}" class="card metric"><i>${icon(symbol)}</i><span><span>${title}</span><strong>${missing ? '–' : value}</strong></span>${icon('arrow')}</button>`).join('')}</div>
@@ -1492,9 +1661,9 @@ function dashboardBody(state, detail) {
         Object.values(kinds).map((text, i) => [
           ['blue', 'red', 'green', 'yellow', 'violet'][i],
           text,
-          num(values[i]) + (total ? ' · ' + num((values[i] * 100) / total) + ' %' : ''),
+          num(values[i]) + (total ? ' · ' + num((values[i] * 100) / total) + ' %' : ''),
         ]),
-      )}><svg viewBox="0 0 104 104" stroke-width="12" fill="none"><circle cx="52" cy="52" r="42" stroke="var(--soft)"/>${ring}</svg><div><strong>${total ? num((blocked / total) * 100) + ' %' : '–'}</strong>Blockquote</div></div>
+      )}><svg viewBox="0 0 104 104" stroke-width="12" fill="none"><circle cx="52" cy="52" r="42" stroke="var(--soft)"/>${ring}</svg><div><strong>${total ? num((blocked / total) * 100) + ' %' : '–'}</strong>Blockquote</div></div>
     <div class="distribution">${Object.values(kinds)
       .map((text, i) => `<span>${text} <b>${num(values[i])}</b></span>`)
       .join('')}</div>`,
@@ -1504,7 +1673,7 @@ function dashboardBody(state, detail) {
     ${performanceCharts(series, state)}
     ${analytics(state)}
     ${dailyTable(selectedDays(series))}
-    ${detail || card('Letzte Abfragen', table(state.log.slice(0, 6)), '<a class="button" href="#log">Alle ansehen ' + icon('arrow') + '</a>')}`
+    ${detail || card('Letzte Abfragen', table(state.log.slice(0, 6)), '<a class="button btn" href="#log">Alle ansehen ' + icon('arrow') + '</a>')}`
 }
 function table(rows) {
   if (!state.config.logging) return empty('Die Protokollierung ist deaktiviert.')
@@ -1516,7 +1685,7 @@ function table(rows) {
         ? 'Keine passenden Abfragen.'
         : 'Noch keine Abfragen. Starte einen DNS-Test oder verbinde dein erstes Gerät.',
     )
-  return `<div class="queries"><table aria-label="DNS-Abfragen">
+  return `<div class="queries"><table class="table table-vcenter" aria-label="DNS-Abfragen">
     <thead><tr><th scope="col">Domain</th><th scope="col">Client</th><th scope="col">Typ</th><th scope="col">Status</th><th scope="col">Zeit</th></tr></thead>
     <tbody>${rows.map(queryRow).join('')}</tbody></table></div>`
 }
@@ -1565,9 +1734,9 @@ function queryRow(e) {
   const status = e.status === 'NXDOMAIN' && e.kind === 'forward' ? 'NXDOMAIN' : kinds[e.kind]
   return `<tr>
     <td class="query-domain">${relationLink('domain', e.domain, false, 'log')}${answerMarkup(e)}</td>
-    <td class="query-client">${icon('clients')}${relationLink('client', e.client, e.publicName, 'log')}${e.publicName ? publicMarker : ''}</td>
+    <td class="query-client">${icon('clients')}${relationLink('client', e.client, e.publicName, 'log')}${e.publicName ? publicMarker : ''}${e.deviceLabel ? '<small>' + esc(e.deviceLabel) + '</small>' : ''}${e.profile ? badge(e.profile, 'cached') : ''}</td>
     <td class="query-type">${esc(e.type)}<small>${esc(e.protocol)}</small></td>
-    <td class="query-status">${badge(status, e.kind)}<small>${num(e.ms)} ms</small></td>
+    <td class="query-status">${badge(status, e.kind)}${e.stale ? badge('Abgelaufen', 'warning') : e.fallback ? badge('Ersatzserver') : e.kind === 'cached' && e.status === 'NXDOMAIN' ? badge('NXDOMAIN') : ''}<small>${num(e.ms)} ms</small></td>
     <td class="query-time">${queryTime.format(e.time)}<small>${queryDate.format(e.time)}</small></td>
   </tr>`
 }
@@ -1610,8 +1779,8 @@ function dailyTable(days, title = 'Tagesübersicht im Zeitraum') {
   if (!days?.length) return ''
   return card(
     title,
-    `<div class="scroll days"><table><thead><tr><th>Datum (UTC)</th><th>Anfragen</th><th>Blockiert</th><th>Cache</th><th>Fehler</th><th>Ø Antwortzeit</th></tr></thead><tbody>${days.map((d) => `<tr><td>${new Date(d.time).toLocaleDateString('de-AT', { timeZone: 'UTC' })}</td><td>${num(d.total)}</td><td>${num(d.blocked)}</td><td>${num(d.cached)}</td><td>${num(d.errors)}</td><td>${d.total ? num(d.ms / d.total) + ' ms' : '–'}</td></tr>`).join('')}</tbody></table></div>`,
-    '<a class="button" href="#retention">Aufbewahrung</a>',
+    `<div class="table-responsive scroll days"><table class="table table-vcenter"><thead><tr><th>Datum (UTC)</th><th>Anfragen</th><th>Blockiert</th><th>Cache</th><th>Fehler</th><th>Ø Antwortzeit</th></tr></thead><tbody>${days.map((d) => `<tr><td data-label="Datum (UTC)">${new Date(d.time).toLocaleDateString('de-AT', { timeZone: 'UTC' })}</td><td data-label="Anfragen">${num(d.total)}</td><td data-label="Blockiert">${num(d.blocked)}</td><td data-label="Cache">${num(d.cached)}</td><td data-label="Fehler">${num(d.errors)}</td><td data-label="Ø Antwortzeit">${d.total ? num(d.ms / d.total) + ' ms' : '–'}</td></tr>`).join('')}</tbody></table></div>`,
+    '<a class="button btn" href="#retention">Aufbewahrung</a>',
   )
 }
 const durations = {
@@ -1633,7 +1802,7 @@ function retentionSelect(key, title, values, format) {
   const current = state.config[key] ?? (key === 'queryLimit' ? 250 : 24)
   // Older versions accepted any whole number. Keep those values on unrelated edits.
   const options = [...new Set([...values, current])].sort((a, b) => a - b)
-  return `<label>${title}<select name="${key}" required>${options
+  return `<label class="form-label">${title}<select class="form-select" name="${key}" required>${options
     .map(
       (n) =>
         `<option value="${esc(n)}" ${n === current ? 'selected' : ''}>${esc(format(n))}${values.includes(n) ? '' : ' · bisheriger Wert'}</option>`,
@@ -1656,7 +1825,7 @@ function retention() {
       ${retentionSelect('queryLimit', 'Abfragen pro Seite', [10, 25, 50, 100, 250, 500, 1000], num)}
       <small>Die Anzahl pro Seite beeinflusst die Speicherung nicht.</small>
       <p class="danger" role="alert"></p>
-      ${readonly() ? '' : '<button type="submit" class="primary">Speichern</button>'}
+      ${readonly() ? '' : '<button type="submit" class="btn btn-primary primary">Speichern</button>'}
     </form>`,
   )
 }
@@ -1664,7 +1833,7 @@ function logs() {
   return (
     card(
       'DNS-Abfragen',
-      `<div class="toolbar"><input id="search" placeholder="Domain, Client oder Liste" maxlength="255" value="${esc(query)}"><select id="filter"><option value="">Alle Status</option>${Object.entries(
+      `<div class="toolbar"><input class="form-control" id="search" placeholder="Domain, Client, Gruppe oder Liste" maxlength="255" value="${esc(query)}"><select class="form-select" id="filter"><option value="">Alle Status</option>${Object.entries(
         kinds,
       )
         .map(([key, label]) => `<option value="${key}" ${filter === key ? 'selected' : ''}>${label}</option>`)
@@ -1681,7 +1850,7 @@ function logs() {
     (state.config.logging
       ? card(
           'Ranglisten dieses Servers',
-          `<label>Tag (UTC)<input type="date" id="rankDay" max="${new Date().toISOString().slice(0, 10)}" min="${new Date(Date.now() - Math.max(...Object.keys(durations).map((k) => state.config[k] ?? 24)) * 3600000).toISOString().slice(0, 10)}"></label><div id="archiveRanks"></div>`,
+          `<label class="form-label">Tag (UTC)<input class="form-control" type="date" id="rankDay" max="${new Date().toISOString().slice(0, 10)}" min="${new Date(Date.now() - Math.max(...Object.keys(durations).map((k) => state.config[k] ?? 24)) * 3600000).toISOString().slice(0, 10)}"></label><div id="archiveRanks"></div>`,
         )
       : '')
   )
@@ -1695,7 +1864,7 @@ const toggle = (action) =>
     state.config[action] ? 'switch on' : 'switch',
   )
 function intervalField(hours = 24) {
-  return `<label>Intervall (Stunden)<input type="number" name="refreshHours" min="0" max="720" step="1" value="${esc(hours)}" required></label>`
+  return `<label class="form-label">Intervall (Stunden)<input class="form-control" type="number" name="refreshHours" min="0" max="720" step="1" value="${esc(hours)}" required></label>`
 }
 function listSchedule(l) {
   if (!l.enabled) return 'Automatik pausiert'
@@ -1722,7 +1891,7 @@ function subscription(l) {
     <div class="list-more"><p>${esc(l.url)}</p>
     <p>Stand ${date(l.updated)} · ${listSchedule(l)}</p>
     ${l.error ? `<p class="danger">${esc(l.error)}</p>` : ''}
-    <div class="row"><form class="interval" data-id="${esc(l.id)}">${intervalField(l.refreshHours)}${readonly() ? '' : '<button>Speichern</button>'}</form>
+    <div class="rv-line"><form class="interval" data-id="${esc(l.id)}">${intervalField(l.refreshHours)}${readonly() ? '' : '<button class="btn">Speichern</button>'}</form>
     ${toolbar}</div></div></details>`
 }
 const rewriteTypes = { A: 'IPv4', AAAA: 'IPv6', CNAME: 'Alias' }
@@ -1735,31 +1904,33 @@ function rewriteEditor(rule = {}, removing = false) {
   const fields = removing
     ? `<p>Die Regel für <b>${esc(rule.name)}</b> (${esc(rule.type)} → ${esc(rule.value)}) löschen? Clients können die bisherige Antwort bis zum Ende der TTL behalten.</p>`
     : `<div class="rewrite-fields">
-      <label>Domain<input name="name" required placeholder="nas.home.arpa" value="${esc(rule.name ?? '')}"></label>
-      <label>Typ<select name="type">${Object.entries(rewriteTypes)
+      <label class="form-label">Domain<input class="form-control" name="name" required placeholder="nas.home.arpa" value="${esc(rule.name ?? '')}"></label>
+      <label class="form-label">Typ<select class="form-select" name="type">${Object.entries(rewriteTypes)
         .map(([k, v]) => `<option value="${k}" ${rule.type === k ? 'selected' : ''}>${k} · ${v}</option>`)
         .join('')}</select></label>
-      <label>Ziel<input name="value" required placeholder="${rewriteExamples[rule.type ?? 'A']}" value="${esc(rule.value ?? '')}"></label>
-      <label>TTL (Sekunden)<input type="number" required name="ttl" min="0" max="86400" value="${rule.ttl ?? 300}"></label>
+      <label class="form-label">Ziel<input class="form-control" name="value" required placeholder="${rewriteExamples[rule.type ?? 'A']}" value="${esc(rule.value ?? '')}"></label>
+      <label class="form-label">TTL (Sekunden)<input class="form-control" type="number" required name="ttl" min="0" max="86400" value="${rule.ttl ?? 300}"></label>
     </div>
     <div class="net-options">
-      <label>Clientnetze<select name="networkMode">${Object.entries(scopes)
+      <label class="form-label">Clientnetze<select class="form-select" name="networkMode">${Object.entries(
+        scopes,
+      )
         .map(([k, v]) => `<option value="${k}" ${mode === k ? 'selected' : ''}>${v}</option>`)
         .join('')}</select></label>
       <div data-net="private" ${mode === 'private' ? '' : 'hidden'}><strong>Nur private Quelladressen</strong><p>10.0.0.0/8 · 172.16.0.0/12 · 192.168.0.0/16 · fc00::/7 · Loopback</p></div>
-      <label data-net="custom" ${mode === 'custom' ? '' : 'hidden'}>IP-Adressen oder CIDR-Netze
-        <textarea name="ranges" rows="2" ${mode === 'custom' ? 'required' : 'disabled'} placeholder="10.42.42.0/24, fdcc:ad94:bacf:61a3::/64">${mode === 'custom' ? esc(rule.networks.join('\n')) : ''}</textarea>
+      <label class="form-label" data-net="custom" ${mode === 'custom' ? '' : 'hidden'}>IP-Adressen oder CIDR-Netze
+        <textarea class="form-control" name="ranges" rows="2" ${mode === 'custom' ? 'required' : 'disabled'} placeholder="10.42.42.0/24, fdcc:ad94:bacf:61a3::/64">${mode === 'custom' ? esc(rule.networks.join('\n')) : ''}</textarea>
         <small>Mit Komma oder Zeilenumbruch trennen. Nur diese Netze erhalten die Umschreibung.</small>
       </label>
       <div data-net="all" ${mode === 'all' ? '' : 'hidden'}><strong class="danger">Auch öffentlich abrufbar</strong><p>Alle Clients erhalten dieses Ziel, auch bei unbekannter Quelladresse.</p></div>
-      <label class="accept"><input type="checkbox" name="enabled" ${rule.enabled === false ? '' : 'checked'}>Regel aktiv</label>
+      <label class="form-label accept"><input class="form-check-input" type="checkbox" name="enabled" ${rule.enabled === false ? '' : 'checked'}>Regel aktiv</label>
     </div>`
   return card(
     title,
     `<form id="rewriteForm" class="manage" autocomplete="off" data-id="${esc(rule.id ?? '')}" data-action="${removing ? 'removeRewrite' : 'rewrite'}">
     ${fields}<div class="rewrite-footer">
-    <div class="toolbar"><button type="button" data-click="closeRewrite">Abbrechen</button>
-    <button type="submit" class="${removing ? 'danger' : 'primary'}">${removing ? 'Regel löschen' : 'Regel speichern'}</button></div></div><p role="alert" class="danger"></p>
+    <div class="toolbar"><button class="btn" type="button" data-click="closeRewrite">Abbrechen</button>
+    <button type="submit" class="btn ${removing ? 'btn-outline-danger danger' : 'btn-primary primary'}">${removing ? 'Regel löschen' : 'Regel speichern'}</button></div></div><p role="alert" class="danger"></p>
   </form>`,
   )
 }
@@ -1774,12 +1945,12 @@ function rewriteRows(term = '', filter = '') {
   if (!rows.length)
     return empty(term || filter ? 'Keine passenden Regeln.' : 'Noch keine DNS-Umschreibungen eingerichtet.')
   return (
-    `<table class="rewrite-table" aria-label="DNS-Umschreibungen"><thead><tr><th>Domain</th><th>Typ</th><th>Ziel</th><th>Clientnetze</th><th>TTL</th><th>Status</th>${readonly() ? '' : '<th>Aktionen</th>'}</tr></thead><tbody>` +
+    `<table class="table table-vcenter rewrite-table" aria-label="DNS-Umschreibungen"><thead><tr><th>Domain</th><th>Typ</th><th>Ziel</th><th>Clientnetze</th><th>TTL</th><th>Status</th>${readonly() ? '' : '<th>Aktionen</th>'}</tr></thead><tbody>` +
     rows
       .map((r) => {
         const mode = networkMode(r)
         const action = (key, title, symbol) =>
-          `<button data-click="${key}" data-id="${r.id}" title="${title}" aria-label="${title} · ${esc(r.name)}">${icon(symbol)}</button>`
+          `<button class="btn" data-click="${key}" data-id="${r.id}" title="${title}" aria-label="${title} · ${esc(r.name)}">${icon(symbol)}</button>`
         const nets =
           mode === 'custom'
             ? r.networks.slice(0, 2).map(esc).join('<br>') +
@@ -1809,8 +1980,8 @@ function rewrites() {
     `<div id="rewriteEditor" ${editing ? '' : 'hidden'}>${editing ? rewriteEditor() : ''}</div>` +
     card(
       `Lokale DNS-Regeln <small>· ${rules.filter((r) => r.enabled).length} von ${rules.length} aktiv</small>`,
-      `<div class="rewrite-tools"><label>${icon('search')}<input type="search" id="rewriteSearch" aria-label="Regeln durchsuchen" placeholder="Domain, Ziel oder Netz suchen"></label>
-      <select id="rewriteFilter" aria-label="Nach Freigabe filtern"><option value="">Alle Freigaben</option>${Object.entries(
+      `<div class="rewrite-tools"><label class="form-label">${icon('search')}<input class="form-control" type="search" id="rewriteSearch" aria-label="Regeln durchsuchen" placeholder="Domain, Ziel oder Netz suchen"></label>
+      <select class="form-select" id="rewriteFilter" aria-label="Nach Freigabe filtern"><option value="">Alle Freigaben</option>${Object.entries(
         scopes,
       )
         .map(([k, v]) => `<option value="${k}">${v}</option>`)
@@ -1837,20 +2008,20 @@ function filters() {
     card(
       'Abonnierte Listen',
       `${lists.length ? '<div class="list-line list-head"><span>Liste / Quelle</span><span>Status</span><span>Domains</span><span>Intervall</span><span>Letzter Abruf</span></div>' + lists.map(subscription).join('') : empty('Noch keine Blockliste abonniert.')}
-  ${readonly() ? '' : `<details class="list-add" ${lists.length ? '' : 'open'}><summary>${icon('plus')}Liste hinzufügen</summary><form id="add"><label>Name<input name="name" maxlength="70" required placeholder="Meine Blockliste"></label><label>HTTPS-Adresse<input type="url" name="url" required placeholder="https://example.org/hosts.txt"></label>${intervalField()}<button class="primary">${icon('plus')}Hinzufügen</button></form><p>Domains, Hosts-Dateien und einfache ||domain.tld^ Regeln. Automatischer Abruf alle 1 bis 720 Stunden. 0 bedeutet nur manuell. Standard sind 24 Stunden. Pausierte Listen zählen zum Limit.</p></details>`}
+  ${readonly() ? '' : `<details class="list-add" ${lists.length ? '' : 'open'}><summary>${icon('plus')}Liste hinzufügen</summary><form id="add"><label class="form-label">Name<input class="form-control" name="name" maxlength="70" required placeholder="Meine Blockliste"></label><label class="form-label">HTTPS-Adresse<input class="form-control" type="url" name="url" required placeholder="https://example.org/hosts.txt"></label>${intervalField()}<button class="btn btn-primary primary">${icon('plus')}Hinzufügen</button></form><p>Domains, Hosts-Dateien und einfache ||domain.tld^ Regeln. Automatischer Abruf alle 1 bis 720 Stunden. 0 bedeutet nur manuell. Standard sind 24 Stunden. Pausierte Listen zählen zum Limit.</p></details>`}
   <p id="listFeedback" role="status" aria-live="polite"></p>
   <p>${num(used)} von ${num(entries)} Einträgen · ${lists.length} von ${sources} Listen · bis ${mib} MiB pro Download und ${storedMiB} MiB gespeichert.</p>`,
     ) +
     card(
       'Eigene Regeln',
-      `<p>Eine Domain pro Zeile. Jede Regel gilt auch für Subdomains.</p><form id="rules"><label>Blockieren<textarea name="deny" placeholder="ads.example.org">${esc(deny.join('\n'))}</textarea></label><label>Erlauben<textarea name="allow" placeholder="video.ads.example.org">${esc(allow.join('\n'))}</textarea></label><button class="primary">Regeln speichern</button></form>`,
+      `<p>Eine Domain pro Zeile. Jede Regel gilt auch für Subdomains.</p><form id="rules"><label class="form-label">Blockieren<textarea class="form-control" name="deny" placeholder="ads.example.org">${esc(deny.join('\n'))}</textarea></label><label class="form-label">Erlauben<textarea class="form-control" name="allow" placeholder="video.ads.example.org">${esc(allow.join('\n'))}</textarea></label><button class="btn btn-primary primary">Regeln speichern</button></form>`,
     )
   )
 }
 const strategies = {
   latency: [
     'Niedrigste Latenz',
-    'Bevorzugt den Server mit der kürzesten geglätteten Antwortzeit. Neue Server werden zunächst ausprobiert.',
+    'Bevorzugt schnelle Server mit stabilen Antwortzeiten und wenigen Fehlern. Neue Server werden zunächst ausprobiert.',
   ],
   priority: ['Priorität', 'Beginnt beim ersten verfügbaren Server der Liste.'],
   roundRobin: ['Round Robin', 'Wechselt mit jeder neuen Anfrage zum nächsten verfügbaren Server.'],
@@ -1884,11 +2055,11 @@ function timeBadge(url) {
     )
   const good = m.result === 'NOERROR' || m.result === 'NXDOMAIN'
   return (
-    badge((good ? '' : m.result + ' · ') + num(m.ms) + ' ms', good ? 'forward' : 'errors') +
-    `<small>${transportTag(transportName(url, m.transport))} ${m.test ? 'Test' : 'Anfrage'} · ${new Date(m.checked).toLocaleTimeString('de-AT')}</small>`
+    badge((good ? '' : m.result + ' · ') + num(m.ms) + ' ms', good ? 'forward' : 'errors') +
+    `<small>${m.jitter !== undefined ? 'Schwankung ' + num(m.jitter) + ' ms · Fehler ' + num(m.failureRate * 100) + ' %<br>' : ''}${transportTag(transportName(url, m.transport))} ${m.test ? 'Test' : 'Anfrage'} · ${new Date(m.checked).toLocaleTimeString('de-AT')}</small>`
   )
 }
-function upstreamRow(url) {
+function upstreamRow(url, reserve = state.config.fallbacks.includes(url)) {
   const scheme = url.split('://')[0]
   const target = url.slice(scheme.length + 3)
   const presets = protocols[scheme].slice(1)
@@ -1896,11 +2067,12 @@ function upstreamRow(url) {
     .map(([key, [label]]) => `<option value="${key}" ${key === scheme ? 'selected' : ''}>${label}</option>`)
     .join('')
   return `<div class="upstream-row">
-    <label>Protokoll<select name="scheme">${options}</select></label>
-    <div><label>Server<select name="preset">${presets.map((v) => `<option ${v === target ? 'selected' : ''}>${v}</option>`).join('')}<option value="" ${presets.includes(target) ? '' : 'selected'}>Eigene Adresse</option></select></label>
-    <input name="target" aria-label="Eigene Serveradresse ohne Protokoll" placeholder="${esc(presets[0])}" maxlength="2000" value="${esc(target)}" ${presets.includes(target) ? 'hidden' : ''} required></div>
+    <label class="form-label">Protokoll<select class="form-select" name="scheme">${options}</select></label>
+    <div><label class="form-label">Server<select class="form-select" name="preset">${presets.map((v) => `<option ${v === target ? 'selected' : ''}>${v}</option>`).join('')}<option value="" ${presets.includes(target) ? '' : 'selected'}>Eigene Adresse</option></select></label>
+    <input class="form-control" name="target" aria-label="Eigene Serveradresse ohne Protokoll" placeholder="${esc(presets[0])}" maxlength="2000" value="${esc(target)}" ${presets.includes(target) ? 'hidden' : ''} required></div>
     <div class="speed"><div class="timing">${timeBadge(url)}</div><div class="probe" aria-live="polite"></div></div>
-    <div class="toolbar"><button type="button" aria-label="Priorität erhöhen" data-click="upPriority">↑</button><button type="button" aria-label="Priorität senken" data-click="downPriority">↓</button><button type="button" aria-label="Server entfernen" data-click="removeUpstream">${icon('trash')}</button></div>
+    <div class="toolbar"><button class="btn" type="button" aria-label="Priorität erhöhen" data-click="upPriority">↑</button><button class="btn" type="button" aria-label="Priorität senken" data-click="downPriority">↓</button><button class="btn" type="button" aria-label="Server entfernen" data-click="removeUpstream">${icon('trash')}</button></div>
+    <div class="reserve">${checkField('reserve', 'Nur als Ersatzserver verwenden', reserve)}</div>
     <div class="probe-nodes"></div></div>`
 }
 function selectedUpstream(row) {
@@ -1949,7 +2121,7 @@ function probeRow(url, { node, status, reason, ms, transport, dnssecActive }) {
   return `<div class="probe-node" role="row"><span role="cell">${icon('cluster')}<b>${esc(node)}</b></span>
     <div role="cell">${badge(status === 'supported' && dnssecActive ? 'DNSSEC aktiv' : probeLabels[status], status === 'supported' ? 'forward' : status === 'failed' ? 'errors' : '')}${message ? '<small>' + esc(message + port) + '</small>' : ''}</div>
     <span role="cell">${transportTag(protocol, fallback) || '–'}</span>
-    <span role="cell">${ms == null ? '–' : num(ms) + ' ms'}</span></div>`
+    <span role="cell">${ms == null ? '–' : num(ms) + ' ms'}</span></div>`
 }
 function probeTable(url, values) {
   if (!values?.length) return ''
@@ -2050,20 +2222,23 @@ function upstreams() {
     card(
       'Upstream-Server auswählen',
       `<p>Unerreichbare Server pausieren bis zur nächsten erfolgreichen Prüfung. Ohne Antwort startet nach 100 ms der nächste Server, im Parallelmodus starten alle sofort. UDP und TCP sind unverschlüsselt.</p>
+    <p>Ersatzserver springen ein, wenn alle regulären Server ausfallen. Sie gelten für alle Gruppen. Bei der Auswahl nach Antwortzeit zählen auch Fehler und Schwankungen.</p>
     <form id="upstreams">
-    <label>Auswahlstrategie<select name="strategy">${Object.entries(strategies)
+    <label class="form-label">Auswahlstrategie<select class="form-select" name="strategy">${Object.entries(
+      strategies,
+    )
       .map(
         ([key, [label]]) =>
           `<option value="${key}" ${key === state.config.strategy ? 'selected' : ''}>${label}</option>`,
       )
       .join('')}</select></label>
     <p id="strategyInfo" class="notice">${strategies[state.config.strategy][1]}</p>
-    <label class="accept"><input type="checkbox" name="dnssec" ${state.config.dnssec ? 'checked' : ''} ${readonly() ? 'disabled' : ''}>DNSSEC lokal validieren</label>
+    <label class="form-label accept"><input class="form-check-input" type="checkbox" name="dnssec" ${state.config.dnssec ? 'checked' : ''} ${readonly() ? 'disabled' : ''}>DNSSEC lokal validieren</label>
     <p>Prüft Signaturen bis zur DNS-Wurzel. Ungültige oder nicht prüfbare Antworten führen zu SERVFAIL. Nachweislich unsignierte Domains bleiben erreichbar. Nutze Upstreams, die DNSSEC-Daten vollständig liefern.</p>
     ${state.cluster.role === 'primary' ? '<p>Die Knoten erhalten die ausgewählten Serveradressen inklusive Pfad bereits beim Test vor dem Speichern.</p>' : ''}
     <p id="probeHint" role="status" class="notice"></p>
-    <div id="serverRows">${state.config.upstreams.map(upstreamRow).join('')}</div>
-    ${readonly() ? '' : `<div class="row"><button type="button" data-click="addUpstream">${icon('plus')}Server hinzufügen</button><button class="primary" type="submit">Speichern</button></div>`}
+    <div id="serverRows">${state.config.upstreams.map((u) => upstreamRow(u)).join('')}</div>
+    ${readonly() ? '' : `<div class="rv-line"><button class="btn" type="button" data-click="addUpstream">${icon('plus')}Server hinzufügen</button><button class="btn btn-primary primary" type="submit">Speichern</button></div>`}
     </form>
     <p>DoH nutzt HTTP/2 und wechselt bei Ankündigung auf HTTP/3. Die Auswahl HTTP/3 bevorzugt QUIC. Bei Verbindungsproblemen wechselt Resolvia zum selben Server über TLS mit HTTP/2 oder HTTP/1.1.</p><p>Bis zu vier Server. Eigene Adressen ohne Protokoll eintragen, bei DoH mit Pfad. Die Dauer enthält den Verbindungsaufbau, falls eine neue Verbindung nötig war.</p>
     <p>Jeder Knoten prüft example.org (A) mit Signaturen und Vertrauenskette. Die Zeilen zeigen den tatsächlichen Transport und die Antwortzeit dieser Testabfrage. Eigene Adressen werden beim Verlassen des Felds geprüft. „Zeiten messen“ wiederholt die Prüfung und fragt example.org (A) parallel bei allen gespeicherten Servern ab. Lokaler Cache und Statistiken bleiben unverändert.</p>`,
@@ -2072,7 +2247,7 @@ function upstreams() {
     card(
       'Lokaler DNS-Cache',
       `<p>${num(state.cacheSize)} gespeicherte Antworten auf diesem Server.</p>`,
-      '<a class="button" href="#cache">Cache öffnen ' + icon('arrow') + '</a>',
+      '<a class="button btn" href="#cache">Cache öffnen ' + icon('arrow') + '</a>',
     )
   )
 }
@@ -2082,14 +2257,14 @@ function zoneEditor(z = {}) {
     `
   <form class="manage" id="zoneForm" data-id="${z.id ?? ''}">
     <div class="rewrite-fields">
-    <label>Zone oder Netz<input name="name" required maxlength="254" value="${esc(z.name ?? '')}" placeholder="192.168.50.0/24" autocomplete="off"></label>
-    <label>Protokoll<select name="protocol"><option value="udp">UDP</option><option value="tcp" ${z.protocol === 'tcp' ? 'selected' : ''}>TCP</option></select></label>
-    <label>DNS-Server im LAN<input name="server" required placeholder="192.168.50.1" value="${esc(z.server ?? '')}" autocomplete="off"></label>
-    <label>Port<input type="number" name="port" required min="1" max="65535" value="${z.port ?? 53}"></label>
+    <label class="form-label">Zone oder Netz<input class="form-control" name="name" required maxlength="254" value="${esc(z.name ?? '')}" placeholder="192.168.50.0/24" autocomplete="off"></label>
+    <label class="form-label">Protokoll<select class="form-select" name="protocol"><option value="udp">UDP</option><option value="tcp" ${z.protocol === 'tcp' ? 'selected' : ''}>TCP</option></select></label>
+    <label class="form-label">DNS-Server im LAN<input class="form-control" name="server" required placeholder="192.168.50.1" value="${esc(z.server ?? '')}" autocomplete="off"></label>
+    <label class="form-label">Port<input class="form-control" type="number" name="port" required min="1" max="65535" value="${z.port ?? 53}"></label>
     </div>
     <p>Beispiel für dasselbe Netz als Reverse-Zone ist <code>50.168.192.in-addr.arpa</code>. Für eine interne Domain kannst du etwa <code>lan.example</code> eintragen.</p>
-    <div class="rewrite-footer"><label class="accept"><input type="checkbox" name="enabled" ${z.enabled !== false ? 'checked' : ''}>Aktiv</label>
-    <button type="button" data-click="closeZone">Abbrechen</button><button type="submit" class="primary">Zone speichern</button></div>
+    <div class="rewrite-footer"><label class="form-label accept"><input class="form-check-input" type="checkbox" name="enabled" ${z.enabled !== false ? 'checked' : ''}>Aktiv</label>
+    <button class="btn" type="button" data-click="closeZone">Abbrechen</button><button type="submit" class="btn btn-primary primary">Zone speichern</button></div>
     <p role="alert" class="danger"></p>
   </form>`,
   )
@@ -2100,7 +2275,7 @@ function zones() {
   const rows = rules
     .map((z) => {
       const action = (key, title, symbol) =>
-        `<button data-click="${key}" data-id="${z.id}" title="${title}" aria-label="${title} · ${esc(z.name)}">${icon(symbol)}</button>`
+        `<button class="btn" data-click="${key}" data-id="${z.id}" title="${title}" aria-label="${title} · ${esc(z.name)}">${icon(symbol)}</button>`
       return `<tr class="rewrite-row"><td><bdi>${esc(z.name)}</bdi></td><td>${badge(/\.(in-addr|ip6)\.arpa$/.test(z.name) ? 'Reverse' : 'Domain', 'cached')}</td>
       <td data-label="DNS-Server"><bdi>${esc(z.server)}</bdi></td>
       <td data-label="Verbindung">${z.protocol.toUpperCase()} · ${z.port}</td>
@@ -2116,7 +2291,7 @@ function zones() {
     card(
       'Weiterleitungszonen',
       `<p>Resolvia fragt für passende Netze den angegebenen DNS-Server nach Gerätenamen. Die Namen erscheinen in Top Clients und im Abfrageprotokoll. <a href="#clients">Manuelle Anzeigenamen</a> haben Vorrang.</p>
-    ${rows ? `<div class="zone-rows"><table class="rewrite-table" aria-label="Weiterleitungszonen"><thead><tr><th>Zone</th><th>Typ</th><th>DNS-Server</th><th>Verbindung</th><th>Status</th>${readonly() ? '' : '<th>Aktionen</th>'}</tr></thead><tbody>${rows}</tbody></table></div>` : empty('Noch keine Zonen eingerichtet.')}
+    ${rows ? `<div class="zone-rows"><table class="table table-vcenter rewrite-table" aria-label="Weiterleitungszonen"><thead><tr><th>Zone</th><th>Typ</th><th>DNS-Server</th><th>Verbindung</th><th>Status</th>${readonly() ? '' : '<th>Aktionen</th>'}</tr></thead><tbody>${rows}</tbody></table></div>` : empty('Noch keine Zonen eingerichtet.')}
     <div class="rewrite-info">${icon('filters')}<p>Nur Clients mit ermittelter privater Quell-IP erhalten Antworten aus den Zonen. Die genaueste Zone entscheidet. Pausierte und unerreichbare Zonen werden nicht an andere Server weitergeleitet.</p></div>
     <p>Wähle unter „DNS testen“ den Typ PTR und gib die IP eines Geräts ein. Das Ziel muss den PTR-Eintrag kennen und darf für diese Zone nicht auf Resolvia zurückverweisen.</p>`,
       readonly() ? '' : button('addZone', 'Neue Zone', 'plus', 'primary'),
@@ -2128,8 +2303,8 @@ function clients() {
   const labels = card(
     'LAN-Anzeigenamen',
     `<p>Top Clients und das Abfrageprotokoll zeigen Namen aus exakten A- und AAAA-Regeln oder <a href="#zones">DNS-Zonen</a>. Hier kannst du eigene Namen für private IP-Adressen vergeben. Sie haben Vorrang und ändern keine DNS-Antworten.</p>
-    <form class="manage" id="clientLabels"><label>Eine IP-Adresse und ein Name pro Zeile<textarea name="labels" placeholder="10.42.42.20 NAS im Büro" spellcheck="false">${esc(names)}</textarea></label>
-    ${readonly() ? '' : '<button type="submit" class="primary">Anzeigenamen speichern</button>'}<p class="danger" role="alert"></p></form>`,
+    <form class="manage" id="clientLabels"><label class="form-label">Eine IP-Adresse und ein Name pro Zeile<textarea class="form-control" name="labels" placeholder="10.42.42.20 NAS im Büro" spellcheck="false">${esc(names)}</textarea></label>
+    ${readonly() ? '' : '<button type="submit" class="btn btn-primary primary">Anzeigenamen speichern</button>'}<p class="danger" role="alert"></p></form>`,
   )
   return (
     protocolSettings() + '<div id="externalStatus">' + externalStatus() + '</div>' + labels + deviceKeys()
@@ -2149,7 +2324,7 @@ function deviceKeys() {
     card(
       'DNS over HTTPS',
       `<p>${secure ? 'Kopiere die persönliche Adresse in die DoH-Einstellungen deines Geräts. Halte den darin enthaltenen Zugangsschlüssel geheim.' : 'Lokal läuft HTTP. Aktiviere HTTPS vor der Nutzung auf anderen Geräten.'}</p>
-    <div class="toolbar"><input id="endpoint" aria-label="DoH-Adresse" readonly value="${esc(state.services.dohOrigin ?? location.origin)}/dns-query/••••••••">${button('show', 'Anzeigen')}${button('copy', 'Kopieren', 'copy')}</div><p>Für Clients mit Unterstützung für HTTP-Header steht /dns-query mit einem Bearer-Token zur Verfügung.</p>`,
+    <div class="toolbar"><input class="form-control" id="endpoint" aria-label="DoH-Adresse" readonly value="${esc(state.services.dohOrigin ?? location.origin)}/dns-query/••••••••">${button('show', 'Anzeigen')}${button('copy', 'Kopieren', 'copy')}</div><p>Für Clients mit Unterstützung für HTTP-Header steht /dns-query mit einem Bearer-Token zur Verfügung.</p>`,
       badge(
         !h3 && DoH === 'off' ? 'Aus' : h3 ? 'HTTP/3' : secure ? 'HTTPS' : 'Lokal',
         secure ? 'forward' : '',
@@ -2159,7 +2334,7 @@ function deviceKeys() {
       'Geräteschlüssel',
       `<p>Verwende pro Gerät eine eigene DoH-Adresse, um es in „Top Clients“ zu erkennen. Der Standardzugang fasst alle Geräte mit demselben Hauptschlüssel zusammen.</p>
     ${state.config.devices.map((d) => `<div class="item"><h3>${relationLink('client', d.name, false, 'log')}</h3><div class="toolbar">${button('copy', 'Adresse kopieren', 'copy', '', d.id)}${readonly() ? '' : button('revoke', 'Widerrufen', 'trash', '', d.id)}</div></div>`).join('')}
-    ${readonly() ? '<p>Geräte werden auf dem Hauptserver verwaltet.</p>' : '<form id="device"><label>Gerätename<input name="name" required maxlength="50" placeholder="Laptop"></label><button class="primary">Gerät hinzufügen</button></form>'}`,
+    ${readonly() ? '<p>Geräte werden auf dem Hauptserver verwaltet.</p>' : '<form id="device"><label class="form-label">Gerätename<input class="form-control" name="name" required maxlength="50" placeholder="Laptop"></label><button class="btn btn-primary primary">Gerät hinzufügen</button></form>'}`,
     )
   )
 }
@@ -2199,7 +2374,7 @@ function failoverStatus() {
       return `<tr><td data-label="IP-Adresse">${esc(n.address)}<small>${n.type}</small></td>
     <td data-label="DoH-Status">${result}<small>${esc(streak)}</small>${n.votes ? `<small>${n.votes.up} erreichbar · ${n.votes.down} Fehler · ${n.votes.required} nötig</small>` : ''}</td>
     <td data-label="Hetzner DNS">${dns}<small>${n.planned ? esc(n.planned) : ''}</small></td>
-    <td data-label="Antwortzeit">${n.checked ? num(n.ms) + ' ms' : '–'}</td>
+    <td data-label="Antwortzeit">${n.checked ? num(n.ms) + ' ms' : '–'}</td>
     <td data-label="Letzte Prüfung">${n.checked ? new Date(n.checked).toLocaleTimeString('de-AT') : '–'}<small class="danger">${esc(n.issue)}</small></td></tr>`
     })
     .join('')
@@ -2209,8 +2384,8 @@ function failoverStatus() {
     ${f.error ? `<p class="notice danger" role="alert">${esc(f.error)}</p>` : ''}
     ${
       c
-        ? `<div class="row fail-summary"><span>${badge(mode, f.mode === 'active' ? 'forward' : 'cached')} <b>${esc(c.host)}</b></span><span>${healthy} von ${f.nodes.length} erreichbar</span></div>
-    <div class="scroll"><table><thead><tr><th>IP-Adresse</th><th>DoH-Status</th><th>Hetzner DNS</th><th>Antwortzeit</th><th>Letzte Prüfung</th></tr></thead><tbody>${body}</tbody></table></div>
+        ? `<div class="rv-line fail-summary"><span>${badge(mode, f.mode === 'active' ? 'forward' : 'cached')} <b>${esc(c.host)}</b></span><span>${healthy} von ${f.nodes.length} erreichbar</span></div>
+    <div class="table-responsive scroll"><table class="table table-vcenter"><thead><tr><th>IP-Adresse</th><th>DoH-Status</th><th>Hetzner DNS</th><th>Antwortzeit</th><th>Letzte Prüfung</th></tr></thead><tbody>${body}</tbody></table></div>
     <p>${f.busy ? 'Prüfung läuft …' : f.last ? 'Stand vom ' + date(f.last) : 'Noch keine abgeschlossene Prüfung.'} ${f.next ? 'Nächste Prüfung um ' + new Date(f.next).toLocaleTimeString('de-AT') + ' Uhr.' : ''}</p>
     ${!healthy && f.last && !f.busy ? '<p>Kein bestätigtes Ziel erreichbar. Die DNS-Einträge bleiben unverändert.</p>' : ''}`
         : empty(
@@ -2223,7 +2398,7 @@ function failoverStatus() {
 }
 
 function addressRow(value = '') {
-  return `<div class="iprow"><input aria-label="Server-IP" name="address" required maxlength="45" placeholder="IPv4- oder IPv6-Adresse" value="${esc(value)}"><button type="button" aria-label="IP-Adresse entfernen" data-click="removeIP">${icon('trash')}</button></div>`
+  return `<div class="iprow"><input class="form-control" aria-label="Server-IP" name="address" required maxlength="45" placeholder="IPv4- oder IPv6-Adresse" value="${esc(value)}"><button class="btn" type="button" aria-label="IP-Adresse entfernen" data-click="removeIP">${icon('trash')}</button></div>`
 }
 function failover() {
   const q = state.cluster.quorum
@@ -2231,7 +2406,7 @@ function failover() {
     return card(
       'DNS-Failover ab 3 Knoten',
       `<p class="notice">DNS-Failover ist erst mit mindestens drei Cluster-Knoten und aktivierter automatischer Masterwahl verfügbar. Eine bisherige Überwachung auf diesem Server pausiert.</p>
-    <div class="toolbar"><a class="button" href="#cluster">Cluster einrichten</a>${!readonly() && (state.failover?.config || state.failover?.loadFailed) ? button('resetFailover', 'Alte Konfiguration löschen', 'trash', 'danger') : ''}</div>`,
+    <div class="toolbar"><a class="button btn" href="#cluster">Cluster einrichten</a>${!readonly() && (state.failover?.config || state.failover?.loadFailed) ? button('resetFailover', 'Alte Konfiguration löschen', 'trash', 'danger') : ''}</div>`,
       badge('Inaktiv', 'warning'),
     )
   if (readonly())
@@ -2258,9 +2433,9 @@ function failover() {
       'Hetzner Console',
       `
       <div class="fo-grid">
-        <label>DNS-Zone<input name="zone" required value="${esc(c.zone ?? '')}" placeholder="tl-systems.eu"></label>
-        <label>Gemeinsame Domain<input name="host" required value="${esc(c.host ?? '')}" placeholder="dns.tl-systems.eu"></label>
-        <label class="wide">Hetzner API-Token<input name="token" autocomplete="new-password" type="password" maxlength="512" ${f.hasToken ? '' : 'required'} placeholder="${f.hasToken ? 'Gespeichert · leer lassen zum Beibehalten' : 'Token des Hetzner-Projekts eingeben'}"></label>
+        <label class="form-label">DNS-Zone<input class="form-control" name="zone" required value="${esc(c.zone ?? '')}" placeholder="tl-systems.eu"></label>
+        <label class="form-label">Gemeinsame Domain<input class="form-control" name="host" required value="${esc(c.host ?? '')}" placeholder="dns.tl-systems.eu"></label>
+        <label class="form-label wide">Hetzner API-Token<input class="form-control" name="token" autocomplete="new-password" type="password" maxlength="512" ${f.hasToken ? '' : 'required'} placeholder="${f.hasToken ? 'Gespeichert · leer lassen zum Beibehalten' : 'Token des Hetzner-Projekts eingeben'}"></label>
       </div>
       <p>Für die Vorschau reicht Lesezugriff auf die Zone. Die Automatik benötigt Schreibzugriff.</p>`,
       f.hasToken ? badge('Token hinterlegt', 'forward') : '',
@@ -2270,30 +2445,30 @@ function failover() {
       `<p>Mindestens zwei öffentliche IP-Adressen. Jede Adresse wird über die gemeinsame Domain per HTTPS geprüft.</p>
       <div id="addresses">${(c.addresses ?? ['', '']).map(addressRow).join('')}</div>
       <p>Entfernst du hier eine IP, endet ihre Überwachung. Ihr DNS-Eintrag bleibt bestehen.</p>`,
-      '<button type="button" data-click="addIP">' + icon('plus') + 'IP hinzufügen</button>',
+      '<button class="btn" type="button" data-click="addIP">' + icon('plus') + 'IP hinzufügen</button>',
     )}
     ${card(
       'Überwachung',
       `
       <div class="fo-grid">
-        <label>Betriebsmodus<select name="mode">
+        <label class="form-label">Betriebsmodus<select class="form-select" name="mode">
           <option value="preview">Vorschau · nur prüfen</option>
           <option value="active" ${f.mode === 'active' ? 'selected' : ''}>Automatik · DNS ändern</option>
           <option value="off" ${f.config && f.mode === 'off' ? 'selected' : ''}>Pausiert</option>
         </select></label>
-        <label>Testdomain<input name="probeName" required value="${esc(c.probeName ?? 'example.org')}"></label>
+        <label class="form-label">Testdomain<input class="form-control" name="probeName" required value="${esc(c.probeName ?? 'example.org')}"></label>
       </div>
       <details><summary>Prüfintervalle, Schwellwerte und Zugang</summary>
-        <div class="fo-grid">${fields.map(([name, label, value, min, max]) => `<label>${label}<input type="number" required name="${name}" value="${value}" min="${min}" max="${max}"></label>`).join('')}
-        <label>DoH-Anmeldung<select name="auth"><option value="auto">Signierte Anfrage</option><option value="device" ${f.hasProbeKey ? 'selected' : ''}>Eigener Geräteschlüssel</option></select></label>
-        <label id="probeKey" ${f.hasProbeKey ? '' : 'hidden'}>DoH-Geräteschlüssel<input type="password" autocomplete="new-password" name="probeKey" placeholder="${f.hasProbeKey ? 'Gespeichert · leer lassen zum Beibehalten' : 'Nur den Schlüssel aus der DoH-Adresse'}"></label>
+        <div class="fo-grid">${fields.map(([name, label, value, min, max]) => `<label class="form-label">${label}<input class="form-control" type="number" required name="${name}" value="${value}" min="${min}" max="${max}"></label>`).join('')}
+        <label class="form-label">DoH-Anmeldung<select class="form-select" name="auth"><option value="auto">Signierte Anfrage</option><option value="device" ${f.hasProbeKey ? 'selected' : ''}>Eigener Geräteschlüssel</option></select></label>
+        <label class="form-label" id="probeKey" ${f.hasProbeKey ? '' : 'hidden'}>DoH-Geräteschlüssel<input class="form-control" type="password" autocomplete="new-password" name="probeKey" placeholder="${f.hasProbeKey ? 'Gespeichert · leer lassen zum Beibehalten' : 'Nur den Schlüssel aus der DoH-Adresse'}"></label>
         </div>
         <p>Signierte Prüfungen verwenden automatisch den gemeinsamen Prüfschlüssel.</p>
       </details>
       <p class="notice">Keinen externen Beobachter parallel betreiben. Jede IP braucht eine Mehrheit pro Prüfrunde. Ohne bestätigtes gesundes Ziel bleiben alle DNS-Einträge bestehen.</p>
-      <div class="row fo-actions">
-        ${f.config || f.loadFailed ? '<button class="danger" data-click="resetFailover" type="button">Konfiguration löschen</button>' : '<span></span>'}
-        <button class="primary" type="submit">Konfiguration speichern</button>
+      <div class="rv-line fo-actions">
+        ${f.config || f.loadFailed ? '<button class="btn btn-outline-danger danger" data-click="resetFailover" type="button">Konfiguration löschen</button>' : '<span></span>'}
+        <button class="btn btn-primary primary" type="submit">Konfiguration speichern</button>
       </div>
       <p class="danger" id="failoverError" role="alert"></p>`,
     )}
@@ -2301,10 +2476,10 @@ function failover() {
 }
 
 const nodeField = (value = '') =>
-  `<label>Knotenname<input name="name" maxlength="60" required value="${esc(value)}" placeholder="dns-2" autocomplete="off"></label>`
+  `<label class="form-label">Knotenname<input class="form-control" name="name" maxlength="60" required value="${esc(value)}" placeholder="dns-2" autocomplete="off"></label>`
 function managementForm(action, fields, label, disabled = false) {
   return `<form class="manage" data-manage="${action}" autocomplete="off">
-    ${fields}<button type="submit" class="primary" ${disabled ? 'disabled' : ''}>${label}</button>
+    ${fields}<button type="submit" class="btn btn-primary primary" ${disabled ? 'disabled' : ''}>${label}</button>
     <p class="danger" role="alert"></p></form>`
 }
 const syncErrors = {
@@ -2355,7 +2530,7 @@ function electionSetup(c) {
   const fields = c.peers
     .map(
       (p, i) =>
-        `<label>${esc(p.name)}<input name="origin${i}" value="${esc(p.origin ?? '')}" type="url" required placeholder="https://dns-02.example.org"></label>`,
+        `<label class="form-label">${esc(p.name)}<input class="form-control" name="origin${i}" value="${esc(p.origin ?? '')}" type="url" required placeholder="https://dns-02.example.org"></label>`,
     )
     .join('')
   return card(
@@ -2365,8 +2540,8 @@ function electionSetup(c) {
     <p class="notice">Die Gruppe bleibt nach der Aktivierung fest. Einladungen, Austritt und Auflösung sind dann gesperrt. Vorher alle Datenverzeichnisse sichern und externe Beobachter stoppen. Bestehendes Failover startet pausiert.</p>` +
       managementForm(
         'elect',
-        `<input type="hidden" name="instance" value="${esc(c.instance)}"><div class="fo-grid">${fields}</div>
-    <label class="accept"><input type="checkbox" name="confirmed" required>Ich vertraue allen Mitgliedern. Sie erhalten den gemeinsamen DoH-Hauptschlüssel, die Gerätezugänge und den Hetzner-Token verschlüsselt und können als Master die DNS-Einstellungen verwalten.</label>`,
+        `<input class="form-control" type="hidden" name="instance" value="${esc(c.instance)}"><div class="fo-grid">${fields}</div>
+    <label class="form-label accept"><input class="form-check-input" type="checkbox" name="confirmed" required>Ich vertraue allen Mitgliedern. Sie erhalten den gemeinsamen DoH-Hauptschlüssel, die Gerätezugänge und den Hetzner-Token verschlüsselt und können als Master die DNS-Einstellungen verwalten.</label>`,
         'Masterwahl aktivieren',
       ),
     badge(Math.floor(count / 2) + 1 + ' Stimmen nötig', 'cached'),
@@ -2472,9 +2647,9 @@ function clusterRemoval(c) {
     <details class="cluster-removal"><summary>${icon('trash')}${title}</summary>
     ${managementForm(
       primary ? 'dissolve' : 'leave',
-      `<input type="hidden" name="instance" value="${esc(c.instance)}">
-       <label>Gib zur Bestätigung den Knotennamen „${esc(c.name)}“ ein<input name="name" maxlength="60" required autocomplete="off"></label>
-       <label class="accept"><input type="checkbox" name="confirmed" required>${primary ? 'Ich möchte den gesamten Cluster auflösen.' : 'Ich möchte diesen Knoten vom Cluster trennen.'}</label>`,
+      `<input class="form-control" type="hidden" name="instance" value="${esc(c.instance)}">
+       <label class="form-label">Gib zur Bestätigung den Knotennamen „${esc(c.name)}“ ein<input class="form-control" name="name" maxlength="60" required autocomplete="off"></label>
+       <label class="form-label accept"><input class="form-check-input" type="checkbox" name="confirmed" required>${primary ? 'Ich möchte den gesamten Cluster auflösen.' : 'Ich möchte diesen Knoten vom Cluster trennen.'}</label>`,
       primary ? 'Cluster endgültig löschen' : 'Austritt bestätigen',
     )}
     </details>`,
@@ -2498,8 +2673,8 @@ function cluster() {
       (!c.secure
         ? '<p class="notice">Für die Cluster-Einrichtung braucht jeder Server eine feste HTTPS-Adresse. Setze PUBLIC_ORIGIN auf die externe Adresse und öffne die Oberfläche über HTTPS.</p>'
         : '') +
-      `<div class="manage-grid">${card('Cluster erstellen', '<p>Dieser Server übernimmt die Verwaltung. Bestehende Regeln und Geräte bleiben erhalten.</p>' + managementForm('create', nodeField(c.name) + `<label>Gemeinsame DoH-Adresse<input name="dohOrigin" type="url" required value="${esc(c.secure ? state.services.dohOrigin : '')}" placeholder="https://dns.tl-systems.eu"></label>`, 'Cluster erstellen', !c.secure))}
-    ${card('Cluster beitreten', '<p>Verwende den Namen und den Einmalcode aus der Einladung des Hauptservers.</p>' + managementForm('join', nodeField() + '<label>Feste Adresse des Hauptservers<input type="url" name="primary" required placeholder="https://dns-1.tl-systems.eu"></label><label>Einmalcode<input name="code" type="password" required autocomplete="off" maxlength="64"></label><label class="accept"><input type="checkbox" name="confirmed" required>Die Einstellungen und DoH-Zugänge des Hauptservers auf diesem Knoten verwenden. Die lokale Konfiguration bleibt auf der Festplatte.</label>', 'Cluster beitreten', !c.secure))}</div>`
+      `<div class="manage-grid">${card('Cluster erstellen', '<p>Dieser Server übernimmt die Verwaltung. Bestehende Regeln und Geräte bleiben erhalten.</p>' + managementForm('create', nodeField(c.name) + `<label class="form-label">Gemeinsame DoH-Adresse<input class="form-control" name="dohOrigin" type="url" required value="${esc(c.secure ? state.services.dohOrigin : '')}" placeholder="https://dns.tl-systems.eu"></label>`, 'Cluster erstellen', !c.secure))}
+    ${card('Cluster beitreten', '<p>Verwende den Namen und den Einmalcode aus der Einladung des Hauptservers.</p>' + managementForm('join', nodeField() + '<label class="form-label">Feste Adresse des Hauptservers<input class="form-control" type="url" name="primary" required placeholder="https://dns-1.tl-systems.eu"></label><label class="form-label">Einmalcode<input class="form-control" name="code" type="password" required autocomplete="off" maxlength="64"></label><label class="form-label accept"><input class="form-check-input" type="checkbox" name="confirmed" required>Die Einstellungen und DoH-Zugänge des Hauptservers auf diesem Knoten verwenden. Die lokale Konfiguration bleibt auf der Festplatte.</label>', 'Cluster beitreten', !c.secure))}</div>`
     )
   }
   return (
@@ -2524,7 +2699,7 @@ function updateNotice() {
   target.hidden = page === 'updates' || !u?.newer || u.pending
   target.innerHTML = target.hidden
     ? ''
-    : `<span>Resolvia ${esc(u.latest)} ist verfügbar.</span><a class="button" href="#updates">${u.docker ? 'Docker-Update' : 'Zum Update'} ${icon('arrow')}</a>`
+    : `<span>Resolvia ${esc(u.latest)} ist verfügbar.</span><a class="button btn" href="#updates">${u.docker ? 'Docker-Update' : 'Zum Update'} ${icon('arrow')}</a>`
 }
 function updates() {
   const u = state.updates
@@ -2571,7 +2746,7 @@ docker compose up -d --wait resolvia</pre>`,
               ? 'Bei der letzten Prüfung war kein Update verfügbar'
               : 'Updates von GitHub',
       `<p>Neue Pakete werden im Hintergrund heruntergeladen und auf ihre Signatur geprüft. Erst deine Bestätigung startet die Installation.</p>
-    <form class="manage" id="checkRelease"><button type="submit" class="primary" ${u.busy ? 'disabled' : ''}>${u.busy ? 'Prüfung läuft …' : 'Jetzt prüfen'}</button><p class="danger" role="alert"></p></form>
+    <form class="manage" id="checkRelease"><button type="submit" class="btn btn-primary primary" ${u.busy ? 'disabled' : ''}>${u.busy ? 'Prüfung läuft …' : 'Jetzt prüfen'}</button><p class="danger" role="alert"></p></form>
     <div id="releasePreview" aria-live="polite">${
       info
         ? badge('Heruntergeladen · Signatur gültig', 'forward') +
@@ -2584,7 +2759,7 @@ docker compose up -d --wait resolvia</pre>`,
           '</p>' +
           managementForm(
             'install',
-            `<input type="hidden" name="hash" value="${esc(info.hash)}">`,
+            `<input class="form-control" type="hidden" name="hash" value="${esc(info.hash)}">`,
             'Update installieren',
           )
         : ''
@@ -2639,7 +2814,7 @@ async function submitManagement(form, data) {
     const box = $('#invitation')
     box.hidden = false
     box.dataset.node = result.name
-    box.innerHTML = `<p>Einladung für <b>${esc(result.name)}</b> · ${esc(result.primary)} · gültig bis ${date(result.until)}</p><div class="toolbar"><input id="joinCode" readonly aria-label="Einmalcode" value="${esc(result.code)}">${button('copyCode', 'Code kopieren', 'copy')}</div><p>Nach Verlassen der Seite wird der Code nicht mehr angezeigt.</p>`
+    box.innerHTML = `<p>Einladung für <b>${esc(result.name)}</b> · ${esc(result.primary)} · gültig bis ${date(result.until)}</p><div class="toolbar"><input class="form-control" id="joinCode" readonly aria-label="Einmalcode" value="${esc(result.code)}">${button('copyCode', 'Code kopieren', 'copy')}</div><p>Nach Verlassen der Seite wird der Code nicht mehr angezeigt.</p>`
   } else
     notify(
       {
@@ -2666,14 +2841,14 @@ function render() {
   $('#node').innerHTML =
     `<div class="led"></div><div><h3>${esc(c.name)}</h3><p>${roles[c.role]} · ${esc(state.updates?.version ?? 'Online')}</p></div>`
   const locked =
-    readonly() && ['filters', 'rewrites', 'zones', 'log', 'retention', 'upstreams'].includes(page)
+    readonly() && ['profiles', 'filters', 'rewrites', 'zones', 'log', 'retention', 'upstreams'].includes(page)
   $('#content').classList.toggle('wide-rewrites', ['rewrites', 'zones'].includes(page))
   $('#content').innerHTML =
-    `<div class="row heading"><h1>${pages[page]}</h1><div class="page-actions">${button('test', 'DNS testen', 'pulse', 'primary')}${page === 'dashboard' ? timeSelector() : ''}</div></div>
+    `<div class="rv-line heading page-header"><h1 class="page-title">${pages[page]}</h1><div class="page-actions">${button('test', 'DNS testen', 'pulse', 'primary')}${['dashboard', 'profiles'].includes(page) ? timeSelector() : ''}</div></div>
   <div id="updateNotice" class="toolbar notice" role="status" hidden></div>
   ${state.storageError ? '<p class="notice">Statistiken konnten nicht geladen oder gespeichert werden. Bitte das Datenvolume prüfen.</p>' : ''}
   ${locked ? '<p class="notice">Dieses Replikat übernimmt seine Einstellungen vom Hauptserver.</p>' : ''}
-  ${{ dashboard, log: logs, retention, filters, rewrites, zones, upstreams, clients, cache, cluster, failover, updates, passkeys }[page]()}`
+  ${{ dashboard, profiles, log: logs, retention, filters, rewrites, zones, upstreams, clients, cache, cluster, failover, updates, passkeys }[page]()}`
   updateNotice()
   if (latencyScroll && $('.latency-range')) $('.latency-range').scrollTop = latencyScroll
   if (page === 'log') void records(true)
@@ -2697,7 +2872,7 @@ function render() {
 }
 async function load(auto = false) {
   const seq = ++generation
-  const onDashboard = !location.hash || location.hash === '#dashboard'
+  const onDashboard = !location.hash || ['#dashboard', '#profiles'].includes(location.hash)
   if (onDashboard) refreshed = Date.now()
   const data = await api(
     'state' + (onDashboard ? '?' + periodQuery() + '&view=' + encodeURIComponent(scope) : ''),
@@ -2716,7 +2891,7 @@ async function load(auto = false) {
     probes.clear()
     insight.close()
     scope = data.cluster.role === 'single' ? '' : '*'
-    if (scope && (!location.hash || location.hash === '#dashboard') && !data.dashboard) {
+    if (scope && (!location.hash || ['#dashboard', '#profiles'].includes(location.hash)) && !data.dashboard) {
       state = data
       return load()
     }
@@ -2729,6 +2904,7 @@ async function load(auto = false) {
     data.cluster.role === 'replica' &&
     [
       'clients',
+      'profiles',
       'filters',
       'rewrites',
       'zones',
@@ -2776,7 +2952,9 @@ async function load(auto = false) {
   else if (auto && page === 'clients' && $('#externalStatus')) {
     $('#externalStatus').innerHTML = externalStatus()
     if ($('#localH3Tag')) $('#localH3Tag').innerHTML = localH3Tag()
-  } else if (auto && page === 'log' && $('#records')) {
+  } else if (auto && page === 'profiles' && !$('#groupEditor') && !$('#scope[open]') && !$('#period:focus'))
+    render()
+  else if (auto && page === 'log' && $('#records')) {
     if (logCursors.length === 1 || !state.config.logging) void records(!state.config.logging)
   } else if (auto && page === 'failover' && $('#failoverStatus'))
     $('#failoverStatus').innerHTML = electionStatus() + (readonly() ? '' : failoverStatus())
@@ -2866,7 +3044,16 @@ document.addEventListener('submit', async (e) => {
   const submit = form.querySelector('button[type="submit"]') ?? form.querySelector('button')
   submit.disabled = true
   try {
-    if (form.id === 'dateRange') {
+    if (form.id === 'groupEditor') {
+      await save({ action: 'profile', id: form.dataset.id || undefined, profile: groupInput(form, data) })
+    } else if (form.id === 'cachePolicy') {
+      await save({
+        action: 'cachePolicy',
+        prefetch: !!data.prefetch,
+        negative: !!data.negative,
+        staleSeconds: Number(data.staleSeconds),
+      })
+    } else if (form.id === 'dateRange') {
       if (data.from > data.to) {
         const field = form.elements.to
         field.setCustomValidity('Der Endtag muss am oder nach dem Starttag liegen.')
@@ -3003,7 +3190,7 @@ document.addEventListener('submit', async (e) => {
       $('#result').textContent = 'Abfrage läuft …'
       const { event, addresses, query } = await api('test', data)
       $('#result').innerHTML =
-        `<p>Intern · ${badge(kinds[event.kind], event.kind)} ${esc(event.status)} · ${num(event.ms)} ms</p><p>${answerMarkup(event, addresses)}</p>`
+        `<p>Intern · ${badge(kinds[event.kind], event.kind)} ${esc(event.status)} · ${num(event.ms)} ms</p><p>${answerMarkup(event, addresses)}</p>`
       if (data.client) {
         const target = document.createElement('p')
         $('#result').append(target)
@@ -3045,7 +3232,16 @@ document.addEventListener('submit', async (e) => {
       const upstreams = rows.map(selectedUpstream)
       if (new Set(upstreams).size !== rows.length)
         throw Error('Jeden Server pro Protokoll nur einmal auswählen.')
-      await save({ action: 'upstreams', upstreams, strategy: data.strategy, dnssec: data.dnssec === 'on' })
+      const fallbacks = rows
+        .filter((row) => row.querySelector('[name=reserve]').checked)
+        .map(selectedUpstream)
+      await save({
+        action: 'upstreams',
+        upstreams,
+        fallbacks,
+        strategy: data.strategy,
+        dnssec: data.dnssec === 'on',
+      })
     } else await save({ action: form.id, ...data })
   } catch (error) {
     if (form.classList.contains('manage')) form.querySelector('[role=alert]').textContent = error.message
@@ -3076,9 +3272,31 @@ document.addEventListener('click', async (e) => {
   }
   if (!btn) return
   const { click: action, id } = btn.dataset
+  if (
+    $('#groupEditor') &&
+    ['editGroup', 'resumeGroup', 'pauseGroup', 'removeGroup', 'chooseScope', 'editDates'].includes(action) &&
+    !confirm('Änderungen an der Gruppe verwerfen?')
+  )
+    return
   btn.disabled = true
   try {
     switch (action) {
+      case 'editGroup':
+        $('#groupPanel').innerHTML = groupEditor(state.config.profiles.find((p) => p.id === id))
+        $('#groupEditor input').focus()
+        $('#groupPanel').scrollIntoView({ block: 'start' })
+        break
+      case 'closeGroup':
+        $('#groupPanel').replaceChildren()
+        break
+      case 'removeGroup':
+        if (confirm('Gruppe löschen? Die Geräte verwenden danach die übrigen Regeln.'))
+          await save({ action: 'removeProfile', id })
+        break
+      case 'pauseGroup':
+      case 'resumeGroup':
+        await save({ action: 'pauseProfile', id, minutes: action === 'pauseGroup' ? 15 : 0 })
+        break
       case 'editDates':
         pickDates()
         break
@@ -3170,7 +3388,7 @@ document.addEventListener('click', async (e) => {
         break
       case 'removeKey':
         $('#removeArea').innerHTML =
-          `<form id="deleteKey" class="manage"><input type="hidden" name="keyId" value="${esc(id)}"><p>${esc(state.passkeys.keys.find((k) => k.id === id).name)} entfernen? Die damit angemeldeten Sitzungen enden sofort.</p><button type="submit" class="primary">Entfernen bestätigen</button><p role="alert" class="danger"></p></form>`
+          `<form id="deleteKey" class="manage"><input class="form-control" type="hidden" name="keyId" value="${esc(id)}"><p>${esc(state.passkeys.keys.find((k) => k.id === id).name)} entfernen? Die damit angemeldeten Sitzungen enden sofort.</p><button type="submit" class="btn btn-primary primary">Entfernen bestätigen</button><p role="alert" class="danger"></p></form>`
         $('#deleteKey button[type=submit]').focus()
         break
       case 'cacheAll':
@@ -3212,7 +3430,7 @@ document.addEventListener('click', async (e) => {
           ' sperren? Bereits übertragene Daten bleiben auf dem Knoten.</p>' +
           managementForm(
             'revoke',
-            '<input type="hidden" name="name" value="' + esc(id) + '">',
+            '<input class="form-control" type="hidden" name="name" value="' + esc(id) + '">',
             'Zugang widerrufen',
           )
         $('#withdraw button[type=submit]').focus()
@@ -3375,6 +3593,12 @@ document.addEventListener(
   true,
 )
 document.addEventListener('change', (e) => {
+  if (e.target.id === 'period' && $('#groupEditor') && !confirm('Änderungen an der Gruppe verwerfen?')) {
+    e.target.value = period
+    return
+  }
+  if (e.target.name === 'scheduled') $('#filterTime').hidden = !e.target.checked
+  if (e.target.name === 'allLists') $('#listChoices').hidden = e.target.checked
   if (e.target.form?.id === 'retention' && Object.hasOwn(durations, e.target.name)) {
     $('#effectiveDuration').textContent = effectiveRetention(Object.fromEntries(new FormData(e.target.form)))
   }
@@ -3391,7 +3615,10 @@ document.addEventListener('change', (e) => {
   if (e.target.name === 'strategy') $('#strategyInfo').textContent = strategies[e.target.value][1]
   const row = e.target.closest('.upstream-row')
   if (row && e.target.name === 'scheme') {
-    row.outerHTML = upstreamRow(e.target.value + '://' + protocols[e.target.value][1])
+    row.outerHTML = upstreamRow(
+      e.target.value + '://' + protocols[e.target.value][1],
+      row.querySelector('[name=reserve]').checked,
+    )
   } else if (row && e.target.name === 'preset') {
     const target = row.querySelector('[name=target]')
     target.hidden = !!e.target.value
@@ -3464,7 +3691,7 @@ document.addEventListener('keydown', (e) => {
 window.addEventListener('hashchange', () => {
   insight.close()
   calendar.close()
-  if (state?.period || !location.hash || location.hash === '#dashboard')
+  if (state?.period || !location.hash || ['#dashboard', '#profiles'].includes(location.hash))
     load().catch((e) => notify(e.message))
   else render()
   scrollTo(0, 0)
@@ -3479,7 +3706,11 @@ setInterval(() => {
     !document.hidden &&
     !calendar.open &&
     !loadingPeriod &&
-    !(page === 'dashboard' && isHistory() && (Date.now() - refreshed < 60000 || insight.open))
+    !(
+      ['dashboard', 'profiles'].includes(page) &&
+      isHistory() &&
+      (Date.now() - refreshed < 60000 || insight.open)
+    )
   )
     load(true).catch(() => {
       if (state) $('#node').textContent = 'Verbindung unterbrochen'

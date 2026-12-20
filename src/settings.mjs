@@ -1,3 +1,4 @@
+import { normalizeRouting, changeProfile, compileProfiles } from './profiles.mjs'
 import { changeZone, normalizeZones } from './zones.mjs'
 import { displayNames } from './client-names.mjs'
 import { changeRewrite, compileRewrites } from './rewrites.mjs'
@@ -75,9 +76,11 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     value.dnssec ??= false
     if (typeof value.dnssec !== 'boolean') throw Error('Ungültige DNSSEC-Einstellung')
     if (!validLimit(value.cacheLimit)) throw Error('Ungültiges Cache-Limit')
+    normalizeRouting(value)
     return value
   }
   let config = localConfig(!replica)
+  let selectProfile = compileProfiles(config, blockReason)
   let policy = compileRewrites(config.rewrites)
   config.rewrites = policy.rules
   const cache = new Map(),
@@ -99,6 +102,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
       const bit = 2 << index
       for (const entry of cache.get(list.id)) denied.set(entry, (denied.get(entry) ?? 0) | bit)
     }
+    selectProfile = compileProfiles(config, blockReason)
     revision++
     cacheRevision++
   }
@@ -107,11 +111,14 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     filtersChanged = ['lists', 'deny', 'allow'].some((key) => Object.hasOwn(changes, key)),
   ) {
     const next = { ...config, ...changes }
+    normalizeRouting(next)
+    const select = compileProfiles(next, blockReason)
     const rewrites = Object.hasOwn(changes, 'rewrites') ? compileRewrites(changes.rewrites) : policy
     next.rewrites = rewrites.rules
     store(file, serialized(next))
     policy = rewrites
     config = next
+    selectProfile = select
     if (filtersChanged) rebuild()
     else {
       revision++
@@ -192,6 +199,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
       typeof next.filtering !== 'boolean'
     )
       throw Error('Ungültiger Stand')
+    normalizeRouting(next)
     for (const url of next.upstreams) endpoint(url, false, allowPrivate)
     let count = 0
     for (const list of next.lists) {
@@ -294,8 +302,8 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     }
     return hit
   }
-  function blockReason(name) {
-    const mask = matches(name)
+  function blockReason(name, filter = -1) {
+    const mask = matches(name) & filter
     if (!mask) return
     const lists = []
     for (let i = 0; i < config.lists.length; i++) if (mask & (2 << i)) lists.push(config.lists[i].name)
@@ -317,6 +325,12 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
       protocol,
       clientLabels,
       upstreams,
+      fallbacks,
+      profile,
+      minutes,
+      prefetch,
+      negative,
+      staleSeconds,
       deny,
       allow,
       enabled,
@@ -332,6 +346,14 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     probe = probeDnssec,
   ) {
     switch (action) {
+      case 'profile':
+      case 'removeProfile':
+      case 'pauseProfile':
+        save({ profiles: changeProfile(config, action, id, profile, minutes) })
+        break
+      case 'cachePolicy':
+        save({ prefetch, negative, staleSeconds })
+        break
       case 'zone':
       case 'removeZone':
         save({ zones: changeZone(config.zones, { action, id, name, server, port, protocol, enabled }) })
@@ -368,7 +390,10 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
         save({ devices: [...config.devices, { id: randomUUID(), name: name.trim() }] })
         break
       case 'revoke':
-        save({ devices: config.devices.filter((d) => d.id !== id) })
+        save({
+          devices: config.devices.filter((d) => d.id !== id),
+          profiles: config.profiles.map((p) => ({ ...p, devices: p.devices.filter((k) => k !== id) })),
+        })
         break
       case 'upstreams': {
         if (!Array.isArray(upstreams) || !upstreams.length || upstreams.length > 4)
@@ -394,7 +419,13 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
             transport?.close()
           }
         }
-        save({ upstreams: unique, strategy, dnssec })
+        const reserve =
+          fallbacks === undefined
+            ? config.fallbacks.filter((u) => unique.includes(u))
+            : fallbacks.map((u) => endpoint(u, false, allowPrivate).href)
+        if (config.profiles.some((p) => p.upstreams.some((u) => !unique.includes(u) || reserve.includes(u))))
+          throw Error('Eine Gruppe verwendet diesen Server. Ändere zuerst die Gruppe.')
+        save({ upstreams: unique, fallbacks: reserve, strategy, dnssec })
         break
       }
       case 'rules':
@@ -434,7 +465,10 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
         if (action === 'toggle')
           save({ lists: config.lists.map((l) => (l.id === id ? { ...l, enabled: !l.enabled } : l)) })
         else {
-          save({ lists: config.lists.filter((l) => l.id !== id) })
+          save({
+            lists: config.lists.filter((l) => l.id !== id),
+            profiles: config.profiles.map((p) => ({ ...p, lists: p.lists?.filter((k) => k !== id) ?? null })),
+          })
           cache.delete(id)
           sizes.delete(id)
           if (dir) unlinkSync(path(id))
@@ -473,6 +507,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     allowPrivate,
     blocked: (name) => matches(name) !== 0,
     blockReason,
+    profile: (ip, id) => (config.profiles.length ? selectProfile(ip, id) : undefined),
     reverse: (name, clientIP, zone) => policy.reverse(name, clientIP, zone),
     rewrite: (name, clientIP) => policy.lookup(name, clientIP),
     update,

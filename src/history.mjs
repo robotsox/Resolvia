@@ -21,6 +21,11 @@ const fields = [
   'insecure',
   'bogus',
   'indeterminate',
+  'negativeHits',
+  'staleHits',
+  'prefetches',
+  'refreshed',
+  'fallbacks',
 ]
 const categories = ['clients', 'upstreams', 'domains']
 const empty = () => Object.fromEntries(fields.map((key) => [key, 0]))
@@ -114,6 +119,7 @@ export function historyStore(settings, dir, clock = Date.now) {
       file.save({
         version: 1,
         history: Array.from(history, ([key, v]) => [key, ...fields.map((f) => v[f])]),
+        profiles: Array.from(history, ([k, v]) => [k, v.profiles]).filter(([, v]) => v),
         minutes: [...minutes],
         firstMinute,
       })
@@ -141,6 +147,7 @@ export function historyStore(settings, dir, clock = Date.now) {
       if (data?.version === 1) {
         for (const [key, ...values] of data.history)
           history.set(key, Object.fromEntries(fields.map((field, i) => [field, values[i] ?? 0])))
+        for (const [k, v] of data.profiles ?? []) if (history.has(k)) history.get(k).profiles = v
         for (const [key, value] of data.minutes) minutes.set(key, value)
         // Older versions retained a single hour. Don't invent older zero counts.
         firstMinute = data.firstMinute ?? Math.min(firstMinute, ...minutes.keys())
@@ -184,6 +191,13 @@ export function historyStore(settings, dir, clock = Date.now) {
     const key = Math.floor(event.time / interval)
     const row = slot(event.time)
     row.total++
+    if (event.profileId) {
+      const byId = (row.profiles ??= {})
+      const group = (byId[event.profileId] ??= { total: 0, blocked: 0, cached: 0, errors: 0, ms: 0 })
+      group.total++
+      if (['blocked', 'cached', 'errors'].includes(event.kind)) group[event.kind]++
+      group.ms += event.ms
+    }
     if (event.dnssec) row[event.dnssec]++
     if (eligible) row.eligible++
     row.ms += event.ms
@@ -195,13 +209,47 @@ export function historyStore(settings, dir, clock = Date.now) {
     if (!rankings.has(key)) rankings.set(key, groups())
     return rankings.get(key)
   }
+  function profileTotals(from = -Infinity, to = Infinity) {
+    if (!settings.value.profiles?.length) return {}
+    const ids = new Set(settings.value.profiles.map((p) => p.id))
+    const result = {}
+    for (const [k, row] of history) {
+      if (!row.profiles || k < from || k >= to) continue
+      for (const [id, values] of Object.entries(row.profiles)) {
+        if (!ids.has(id)) continue
+        const target = (result[id] ??= {})
+        for (const [key, n] of Object.entries(values)) target[key] = (target[key] ?? 0) + n
+      }
+    }
+    return result
+  }
   function summary() {
     prune()
-    const totals = { hits: 0, misses: 0, evictions: 0, shared: 0 }
+    const totals = {
+      hits: 0,
+      misses: 0,
+      evictions: 0,
+      shared: 0,
+      negativeHits: 0,
+      staleHits: 0,
+      prefetches: 0,
+      refreshed: 0,
+      fallbacks: 0,
+    }
     const daily = new Map()
     for (const [key, row] of history) {
       totals.hits += row.cached
-      for (const k of ['misses', 'evictions', 'shared']) totals[k] += row[k]
+      for (const k of [
+        'misses',
+        'evictions',
+        'shared',
+        'negativeHits',
+        'staleHits',
+        'prefetches',
+        'refreshed',
+        'fallbacks',
+      ])
+        totals[k] += row[k]
       const time = Math.floor(key / 96) * 86400000
       if (!daily.has(time)) daily.set(time, { time, ...empty() })
       const day = daily.get(time)
@@ -320,7 +368,15 @@ export function historyStore(settings, dir, clock = Date.now) {
       )
       return rows
     })
-    return { series, leaders, details, domainRanks: split.top(501), shared, truncated }
+    return {
+      series,
+      leaders,
+      details,
+      domainRanks: split.top(501),
+      shared,
+      truncated,
+      profileTotals: profileTotals(range.from / interval, range.to / interval),
+    }
   }
   function clearNames() {
     previous = undefined
@@ -337,6 +393,7 @@ export function historyStore(settings, dir, clock = Date.now) {
     },
     rankings,
     record,
+    profileTotals,
     slot,
     summary,
     clearNames,

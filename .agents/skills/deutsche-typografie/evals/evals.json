@@ -1,0 +1,26 @@
+{
+  "skill_name": "deutsche-typografie",
+  "evals": [
+    {
+      "id": 0,
+      "name": "landingpage-korrigieren",
+      "prompt": "kannst du die typografie auf unserer landingpage-sektion fixen? text nicht umformulieren, nur die zeichen. hier der text:\n\nMöbel nach Maß - von der ersten Skizze bis zur Montage. Seit 15 Jahren fertigen wir Einbauschränke, Küchen und Sideboards \"Made in Solingen\" — jedes Stück ein Unikat.\n\nUnsere Werkstatt misst 12x8 Meter, d.h. wir bauen auch Schrankwände bis 3,5m Höhe. Über 90% unserer Kunden kommen auf Empfehlung, z.B. über Nachbarn oder Kollegen.\n\nBeratungstermine: Mo-Fr 9.00 - 17.00 Uhr\nEinbauschrank-Konfiguration ab €1.490\nNächster Tag der offenen Werkstatt: 15. August, 2026",
+      "expected_output": "Korrigierter Text mit „…“ statt Zollzeichen, Halbgeviertstrich mit Leerzeichen statt Bindestrich/em dash als Gedankenstrich, 12 × 8 Meter, 3,5 m, 90 %, z. B. und d. h. mit (schmalen) geschützten Leerzeichen, Mo–Fr mit Bis-Strich, 9–17 Uhr oder 9:00–17:00 Uhr mit Doppelpunkt, 1.490 € nachgestellt, 15. August 2026 ohne Komma; Wortlaut unverändert; plus Abschnitt „Was geändert wurde“ mit Zählungen, in dem die unsichtbaren geschützten Leerzeichen ausdrücklich benannt sind.",
+      "files": []
+    },
+    {
+      "id": 1,
+      "name": "pruefen-newsletter",
+      "prompt": "Unser Newsletter geht morgen raus. Kannst du drüberschauen, ob die Typografie sauber ist? Bitte noch nichts ändern, ich will erst die Fundliste sehen.\n\nLiebe Leserinnen und Leser,\n\nab sofort gilt unser Frühbucher-Rabatt: 20% auf alle Workshops bis zum 30.09.2026. Die Plätze sind begrenzt – maximal 12 Teilnehmer pro Termin.\n\nUnser Motto bleibt \"Learning by doing\": Sie arbeiten von 9.30 Uhr bis 16.30 Uhr am eigenen Projekt, u.a. mit Geräten aus unserem Maschinenpark (Zuschnitt bis 2.800mm).\n\nAnmeldung unter www.beispiel-werkstatt.de/workshops oder telefonisch.\n\nHerzliche Grüße\nIhr Werkstatt-Team",
+      "expected_output": "Befundbericht ohne Umschreiben: 20 % mit Leerzeichen, deutsche Anführungszeichen um das Motto (englischer Slogan-Inhalt bleibt englisch, aber die umschließenden Zeichen des deutschen Satzes werden deutsch bzw. als Grenzfall benannt), Uhrzeiten mit Doppelpunkt (9:30, 16:30), u. a. mit geschütztem Leerzeichen, 2.800 mm mit Leerzeichen vor der Einheit; der korrekte Gedankenstrich („begrenzt – maximal“) und die URL werden NICHT geflaggt; jeder Fund mit Zitat und korrektem Zeichen/Format; endet mit dem Angebot, die Korrektur durchzuführen.",
+      "files": []
+    },
+    {
+      "id": 2,
+      "name": "markdown-mit-codeblock",
+      "prompt": "Bitte mach die Typografie in diesem Blogartikel-Ausschnitt sauber. Ist Markdown, der Code muss natürlich exakt so bleiben.\n\n## Konfiguration in 5 Minuten\n\nDie Einrichtung dauert keine 5 Minuten - versprochen. Öffnen Sie die Datei `config.json` und tragen Sie z.B. folgendes ein:\n\n```json\n{\n  \"locale\": \"de-DE\",\n  \"currency\": \"EUR\",\n  \"greeting\": \"Los geht's!\"\n}\n```\n\nDanach starten Sie den Server mit `npm run dev` neu. Das wars — die Anwendung formatiert Preise jetzt automatisch als \"1.234,56 €\" statt \"EUR 1234.56\".",
+      "expected_output": "Korrigierter Markdown-Text: Gedankenstriche als Halbgeviertstrich mit Leerzeichen (nach „Minuten“, nach „Das wars“), z. B. mit geschütztem Leerzeichen, deutsche Anführungszeichen um die beiden Preisbeispiele im Fließtext; der JSON-Block bleibt zeichengenau erhalten (gerade Anführungszeichen, gerader Apostroph in \"Los geht's!\", Dezimalpunkt), ebenso `config.json` und `npm run dev`; „Das wars“ wird nicht zu „Das war’s“ umformuliert bzw. höchstens als Vorschlag gelistet; plus „Was geändert wurde“.",
+      "files": []
+    }
+  ]
+}

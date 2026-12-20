@@ -195,7 +195,7 @@ export function dnssecValidator(exchange, root = anchors) {
         return { dnssec: 'indeterminate', source: result?.source, transport: result?.reply.transport }
       try {
         const reply = await validate(result.source, result.reply, packet, q)
-        return { source: result.source, reply, transport: result.reply.transport }
+        return { source: result.source, fallback: result.fallback, reply, transport: result.reply.transport }
       } catch (error) {
         const dnssec = /nicht abrufbar|nicht unterstützt|Prüflimit/.test(error.message)
           ? 'indeterminate'

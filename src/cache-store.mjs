@@ -11,6 +11,9 @@ export function cacheStore(dir, cache, settings, now, limit, clock = Date.now) {
   const manifest = storage(folder, undefined, 'responses')
   const part = (index) => storage(folder, undefined, 'part-' + index, 'responses')
   const upstreams = () =>
+    (settings.value.profiles?.length || settings.value.fallbacks?.length
+      ? JSON.stringify([settings.value.profiles, settings.value.fallbacks])
+      : '') +
     (settings.value.dnssec ? 'dnssec-v1:' : '') +
     JSON.stringify(
       settings.value.zones?.length
@@ -57,12 +60,15 @@ export function cacheStore(dir, cache, settings, now, limit, clock = Date.now) {
             continue
           const data = Buffer.from(wire, 'base64')
           if (data.length > 4096) continue
-          const q = parseQuery(Buffer.concat([data.subarray(0, 2), Buffer.from(key, 'base64')]))
+          const q = parseQuery(
+            Buffer.concat([data.subarray(0, 2), Buffer.from(key.split(':').at(-1), 'base64')]),
+          )
           const reply = inspectReply(data, q)
           if (dnssec !== 'secure') data[3] &= ~32
           const elapsed = age + downtime
           if (
             !reply.ttl ||
+            (reply.negative && !settings.value.negative) ||
             elapsed >= reply.ttl * 1000 ||
             settings.rewrite(q.name) ||
             settings.blocked(q.name) ||
@@ -71,6 +77,16 @@ export function cacheStore(dir, cache, settings, now, limit, clock = Date.now) {
             continue
           cache.set(key, {
             ...reply,
+            profile: key.includes(':')
+              ? settings.value.profiles?.find((p) => key.startsWith(p.id + ':'))?.name
+              : undefined,
+            protected: !!(
+              settings.value.dnssec ||
+              q.dnssec ||
+              q.flags & 16 ||
+              [43, 46, 47, 48, 50].includes(q.type)
+            ),
+            zone: settings.value.zones?.some((z) => q.name === z.name || q.name.endsWith('.' + z.name)),
             dnssec,
             ...(dnssec && { expires: clock() + reply.ttl * 1000 - elapsed }),
             data,

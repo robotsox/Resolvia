@@ -32,6 +32,9 @@ export function upstreamPool(settings, exchange, { retryMs = 5000, hedgeMs = 100
           : last && { checked: last.time, ms: last.ms, result: last.result, transport: last.transport }),
         trace: window.map((s) => [s.time, s.ms]),
         average,
+        failureRate: state(server).failureRate ?? 0,
+        jitter: state(server).jitter ?? 0,
+        fallback: settings.value.fallbacks?.includes(server) ?? false,
         retryAt: until > Date.now() ? retryAt : 0,
         samples: n,
         ...(n && {
@@ -92,6 +95,8 @@ export function upstreamPool(settings, exchange, { retryMs = 5000, hedgeMs = 100
         if (s.samples.length > 50) s.samples.shift()
       }
       if (seq > s.seq && settings.value.upstreams.includes(source) && health.get(source) === s) {
+        s.failureRate = (s.failureRate ?? 0) * 0.8 + (success ? 0 : 0.2)
+        if (success) s.jitter = (s.jitter ?? 0) * 0.8 + Math.abs(ms - (s.average ?? ms)) * 0.2
         s.seq = seq
         s.sample = { result, ms, transport, checked: Date.now(), test }
         if (success) {
@@ -115,10 +120,25 @@ export function upstreamPool(settings, exchange, { retryMs = 5000, hedgeMs = 100
       testing = false
     }
   }
-  function request(packet, q) {
+  function score(s) {
+    return s.average === undefined ? -1 : s.average + (s.jitter ?? 0) + (s.failureRate ?? 0) * 500
+  }
+  async function request(packet, q, selected) {
+    const reserve = settings.value.fallbacks ?? []
+    const primary = selected?.length
+      ? selected
+      : reserve.length
+        ? settings.value.upstreams.filter((u) => !reserve.includes(u))
+        : settings.value.upstreams
+    const result = await attempt(packet, q, primary)
+    if (!reserve.length || (result && [0, 3].includes(result.reply.code))) return result
+    const backup = await attempt(packet, q, reserve)
+    return backup ? { ...backup, fallback: true } : result
+  }
+  function attempt(packet, q, servers) {
     const mode = settings.value.strategy ?? 'priority'
-    if (settings.value.upstreams.length === 1) {
-      const source = settings.value.upstreams[0],
+    if (servers.length === 1) {
+      const source = servers[0],
         s = state(source)
       if (s.retryAt || s.active >= 128) return Promise.resolve(null)
       return measured(source, packet, q).then(
@@ -126,9 +146,9 @@ export function upstreamPool(settings, exchange, { retryMs = 5000, hedgeMs = 100
         () => null,
       )
     }
-    let targets = settings.value.upstreams.filter((url) => !state(url).retryAt && state(url).active < 128)
+    let targets = servers.filter((url) => !state(url).retryAt && state(url).active < 128)
     if (!targets.length) return Promise.resolve(null)
-    if (mode === 'latency') targets.sort((a, b) => (state(a).average ?? -1) - (state(b).average ?? -1))
+    if (mode === 'latency') targets.sort((a, b) => score(state(a)) - score(state(b)))
     if (mode === 'roundRobin') {
       const position = cursor++ % targets.length
       targets = targets.slice(position).concat(targets.slice(0, position))

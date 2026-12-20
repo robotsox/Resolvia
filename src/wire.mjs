@@ -115,7 +115,9 @@ export function inspectReply(buf, q) {
   const answers = buf.readUInt16BE(6)
   const count = answers + buf.readUInt16BE(8) + buf.readUInt16BE(10)
   let pos = reply.end,
-    ttl = answers && q.cacheable ? 3600 : 0,
+    ttl = q.cacheable ? 3600 : 0,
+    negativeTTL = 0,
+    signed = false,
     code = reply.flags & 15
   const offsets = [],
     aliases = [],
@@ -131,8 +133,20 @@ export function inspectReply(buf, q) {
       code |= buf[pos + 4] << 4
       if (len) ttl = 0
     } else {
+      if (type === 46) signed = true
       offsets.push(pos + 4)
       ttl = Math.min(ttl, buf.readUInt32BE(pos + 4))
+    }
+    // RFC 2308: only an enclosing authority SOA supplies a negative TTL.
+    if (
+      type === 6 &&
+      i >= answers &&
+      i < answers + buf.readUInt16BE(8) &&
+      buf.readUInt16BE(pos + 2) === 1 &&
+      (!owner.name || q.name === owner.name || q.name.endsWith('.' + owner.name))
+    ) {
+      const fields = readName(buf, readName(buf, start).end).end
+      if (fields + 20 === start + len) negativeTTL = Math.min(300, buf.readUInt32BE(fields + 16))
     }
     if (i < answers) {
       if (type === 5 || type === 39) aliases.push(readName(buf, start).name)
@@ -150,7 +164,10 @@ export function inspectReply(buf, q) {
     pos = start + len
   }
   if (pos !== buf.length || reply.flags & 512) throw Error('Abgeschnittene DNS-Antwort')
-  return { code, ttl: code ? 0 : ttl, offsets, aliases, addresses }
+  if (code === 3 && !answers && negativeTTL) {
+    return { code, ttl: Math.min(ttl, negativeTTL), negative: true, offsets, aliases, addresses }
+  }
+  return { code, ...(signed && { signed }), ttl: code || !answers ? 0 : ttl, offsets, aliases, addresses }
 }
 
 export function localReply(buf, q, code, truncate = false) {

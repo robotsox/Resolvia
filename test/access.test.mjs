@@ -133,8 +133,10 @@ test('Öffentliches DoH mit beliebigen Unterpfaden, private Zugänge und Admin b
   const home = await fetch(base)
   assert.equal(home.headers.get('cache-control'), 'no-store')
   const html = await home.text()
-  for (const name of ['app.js', 'style.css', 'logo.svg']) assert(html.includes('/' + name + '?v=1.2.3'))
-  assert((await (await fetch(base + '/style.css?v=1.2.3')).text()).includes('/outfit.woff2?v=1.2.3'))
+  for (const name of ['app.js', 'style.css', 'logo.svg', 'tabler.js', 'tabler.css'])
+    assert(html.includes('/' + name + '?v=1.2.3'))
+  assert((await (await fetch(base + '/tabler.css?v=1.2.3')).text()).includes('--tblr-primary'))
+  assert.equal((await fetch(base + '/tabler.js?v=1.2.3')).status, 200)
   assert.equal((await fetch(base + '/api/state')).headers.get('x-resolvia-version'), '1.2.3')
   const packet = makeQuery('block.test')
   const get = (path = '/dns-query') => fetch(base + path + '?dns=' + packet.toString('base64url'))
@@ -200,8 +202,20 @@ test('Öffentliches DoH mit beliebigen Unterpfaden, private Zugänge und Admin b
   await cfg.update({ action: 'device', name: 'Mobile' })
   const endpoint = await (await post('endpoint', { id: cfg.value.devices[0].id }, session)).json()
   const devicePath = new URL(endpoint.url).pathname
+  assert.equal(
+    (
+      await post(
+        'settings',
+        { action: 'profile', profile: { name: 'Schule', devices: [cfg.value.devices[0].id] } },
+        session,
+      )
+    ).status,
+    200,
+  )
   assert.equal((await get('/dns-query/Mobile')).status, 200)
+  assert.equal(dns.snapshot().log[0].profile, undefined)
   assert.equal((await get(devicePath)).status, 200)
+  assert.equal(dns.snapshot().log[0].profile, 'Schule')
   assert.equal(dns.snapshot().log[0].client, 'Mobile')
   assert.deepEqual(
     dns.snapshot(20).leaders[0].filter(([name]) => name === 'Mobile'),

@@ -232,6 +232,8 @@ export function queryLog(settings, dir, clock = Date.now) {
       (!term ||
         event.domain.toLowerCase().includes(term) ||
         event.client.toLowerCase().includes(term) ||
+        event.profile?.toLowerCase().includes(term) ||
+        event.deviceLabel?.toLowerCase().includes(term) ||
         find(event.client, event.publicName)?.toLowerCase().includes(term) ||
         event.rewrite?.name?.includes(term) ||
         event.rewrite?.target?.includes(term) ||

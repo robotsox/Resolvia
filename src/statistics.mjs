@@ -140,6 +140,19 @@ function windowReport(data, aggregate = false, detailed = false) {
         return [label, number(total), number(cached), number(elapsed), number(last)]
       }),
     ),
+    ...(data.profileTotals && {
+      profileTotals: Object.fromEntries(
+        list(Object.entries(data.profileTotals), aggregate ? 3232 : 32, ([id, row]) => {
+          check(/^[0-9a-f-]{36}$/.test(id))
+          return [
+            id,
+            Object.fromEntries(
+              ['total', 'blocked', 'cached', 'ms', 'errors'].map((k) => [k, number(row[k])]),
+            ),
+          ]
+        }),
+      ),
+    }),
     leaders: list(data.leaders, 3, (rows, i) =>
       list(rows, limit, (pair) => {
         check(Array.isArray(pair) && typeof pair[0] === 'string' && pair[0].length <= 256)
@@ -256,6 +269,13 @@ function combine(rows, template, detailed, archive = false) {
     }
   }
   for (const { node, data } of rows) {
+    if (data.profileTotals) {
+      result.profileTotals ??= {}
+      for (const [id, totals] of Object.entries(data.profileTotals)) {
+        const dest = (result.profileTotals[id] ??= {})
+        for (const [key, value] of Object.entries(totals)) dest[key] = (dest[key] ?? 0) + value
+      }
+    }
     for (const k of ['shared', 'cacheSize', 'cacheLimit']) result[k] += data[k]
     result.upstreamTimings.push(...data.upstreamTimings.map((m) => ({ ...m, node })))
     result.truncated ||= data.truncated
