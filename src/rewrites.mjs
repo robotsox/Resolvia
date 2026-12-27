@@ -1,5 +1,5 @@
 import { canonical } from './client-names.mjs'
-import { networkSet, privateClients } from './client-networks.mjs'
+import { networkSet, privateClients, validAddress } from './client-networks.mjs'
 import { isIP } from 'node:net'
 import { randomUUID } from 'node:crypto'
 import { domain, localReply, readName } from './wire.mjs'
@@ -15,14 +15,31 @@ function hostname(value, wildcard = false) {
   return pattern ? '*.' + name : name
 }
 
-function normalize(rule) {
-  const { id, type, ttl, networks = 'private' } = rule
-  const enabled = rule.networkEnabled === undefined ? rule.enabled : rule.networkEnabled
-  if (
-    rule.networkEnabled !== undefined &&
-    (rule.enabled !== false || !Object.hasOwn(rule, 'networks') || networks === 'all')
-  )
-    throw Error('Ungültige Netzfreigabe.')
+function normalizeClients(clients, devices, enabled) {
+  const { ips, devices: ids } = clients ?? {}
+  if (!Array.isArray(ips) || ips.length > 64 || !ips.every(validAddress))
+    throw Error('Gib bis zu 64 einzelne IPv4- oder IPv6-Adressen ohne Netzmaske ein.')
+  if (!Array.isArray(ids) || ids.length > 100 || !ids.every((id) => devices.has(id)))
+    throw Error('Ein DoH-Gerät fehlt. Prüfe die Auswahl.')
+  if (enabled && !ips.length && !ids.length)
+    throw Error('Wähle mindestens einen Client aus oder gib eine IP-Adresse ein.')
+  return { ips: [...new Set(ips.map(canonical))], devices: [...new Set(ids)] }
+}
+
+function normalize(rule, devices) {
+  const { id, type, ttl } = rule
+  let { networks = 'private', enabled } = rule
+  if (rule.clientEnabled !== undefined) {
+    if (enabled !== false || rule.networks !== 'private' || rule.networkEnabled !== undefined)
+      throw Error('Ungültige Clientfreigabe.')
+    networks = 'clients'
+    enabled = rule.clientEnabled
+  } else if (rule.networkEnabled !== undefined) {
+    if (enabled !== false || !Object.hasOwn(rule, 'networks') || networks === 'all' || networks === 'clients')
+      throw Error('Ungültige Netzfreigabe.')
+    enabled = rule.networkEnabled
+  }
+  if ((networks === 'clients') !== (rule.clients !== undefined)) throw Error('Clientauswahl prüfen.')
   if (
     typeof id !== 'string' ||
     !/^[a-f0-9-]{36}$/.test(id) ||
@@ -43,15 +60,20 @@ function normalize(rule) {
       throw Error(type === 'A' ? 'Eine IPv4-Adresse angeben.' : 'Eine IPv6-Adresse angeben.')
     if (type === 'AAAA') value = new URL('http://[' + value + ']').hostname.slice(1, -1)
   }
-  return { id, name, type, value, ttl, enabled, networks }
+  const selection =
+    networks === 'clients' ? { clients: normalizeClients(rule.clients, devices, enabled) } : {}
+  return { id, name, type, value, ttl, enabled, networks, ...selection }
 }
 
-export function changeRewrite(rules, { id, name, type, value, ttl, enabled, networks, action }) {
-  if (id !== undefined && !rules.some((r) => r.id === id)) throw Error('Umschreibung nicht mehr vorhanden.')
+export function changeRewrite(rules, { id, name, type, value, ttl, enabled, networks, clients, action }) {
+  const previous = rules.find((r) => r.id === id)
+  if (id !== undefined && !previous) throw Error('Umschreibung nicht mehr vorhanden.')
   if (action === 'removeRewrite') {
     if (!id) throw Error('Umschreibung fehlt.')
     return rules.filter((r) => r.id !== id)
   }
+  if (previous?.clients && clients === undefined && networks !== undefined)
+    throw Error('Bitte die Clientauswahl neu laden und prüfen.')
   const rule = {
     id: id ?? randomUUID(),
     name,
@@ -59,18 +81,29 @@ export function changeRewrite(rules, { id, name, type, value, ttl, enabled, netw
     value,
     ttl,
     enabled,
-    networks: networks === undefined && id ? rules.find((r) => r.id === id).networks : networks,
+    networks: networks === undefined ? previous?.networks : networks,
+    clients: clients === undefined ? previous?.clients : (clients ?? undefined),
   }
   return id ? rules.map((r) => (r.id === id ? rule : r)) : [...rules, rule]
 }
 
 // Validate the complete policy before persisting it locally or on a replica.
-export function compileRewrites(input = []) {
+export function compileRewrites(input = [], devices = []) {
   if (!Array.isArray(input) || input.length > 1000) throw Error('Maximal 1000 DNS-Umschreibungen.')
   const scopes = new Map()
-  const rules = input.map(normalize)
+  const deviceIds = new Set(devices.map((d) => d.id))
+  const rules = input.map((rule) => normalize(rule, deviceIds))
   for (const rule of rules) {
     if (rule.networks === 'all') continue
+    if (rule.clients) {
+      const ips = new Set(rule.clients.ips),
+        keys = new Set(rule.clients.devices)
+      scopes.set(
+        rule,
+        (ip, id) => keys.has(id) || (ips.size > 0 && validAddress(ip) && ips.has(canonical(ip))),
+      )
+      continue
+    }
     const scope = rule.networks === 'private' ? privateClients : networkSet(rule.networks)
     if (scope !== privateClients) rule.networks = scope.ranges
     scopes.set(rule, scope.matches)
@@ -108,10 +141,10 @@ export function compileRewrites(input = []) {
       wildcards = true
       break
     }
-  function lookup(name, clientIP, validate = false) {
+  function lookup(name, clientIP, validate = false, deviceId) {
     const visible = (group) => {
       if (!group || validate || !scopes.size) return group
-      const matches = group.filter((rule) => !scopes.has(rule) || scopes.get(rule)(clientIP))
+      const matches = group.filter((rule) => !scopes.has(rule) || scopes.get(rule)(clientIP, deviceId))
       return matches.length ? matches : undefined
     }
     if (!index.size) return
@@ -129,12 +162,12 @@ export function compileRewrites(input = []) {
       current = lookup(current[0].value, undefined, true)
     }
   }
-  function reverse(name, clientIP, zone) {
+  function reverse(name, clientIP, zone, deviceId) {
     const ip = reverseAddress(name)
     if (!ip || !privateClients.matches(ip)) return
     const records = reverseIndex.get(canonical(ip))
     if (!records && zone) return
-    return records?.find((r) => !scopes.has(r) || scopes.get(r)(clientIP)) ?? null
+    return records?.find((r) => !scopes.has(r) || scopes.get(r)(clientIP, deviceId)) ?? null
   }
   return { rules, lookup, reverse }
 }

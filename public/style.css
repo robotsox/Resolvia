@@ -2610,6 +2610,12 @@ form#rewriteForm.manage:not(#auth) {
   margin: 0;
   align-items: center;
 }
+.net-options:has([data-net='clients']:not([hidden])) {
+  align-items: start;
+}
+.net-options .choices {
+  max-height: 12rem;
+}
 .net-options textarea {
   min-height: 68px;
 }
@@ -2640,7 +2646,7 @@ form#rewriteForm.manage:not(#auth) {
   flex-direction: row;
 }
 #rewriteEditor .toolbar button {
-  flex: 1;
+  flex: 1 0 auto;
 }
 .rewrite-tools {
   grid-template-columns: minmax(0, 1fr) minmax(175px, 20%);

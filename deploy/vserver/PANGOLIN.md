@@ -82,9 +82,11 @@ Jedes Mitglied ist vertrauenswürdig zu betreiben. Der DoH-Hauptschlüssel des u
 
 Ab 0.5.2 gelten bestehende und neue Umschreibungen standardmäßig für private Netze. Für öffentliche Regeln ausdrücklich **Alle Clients** wählen. DNS-Regeln und LAN-Anzeigenamen werden im Cluster verteilt. Aktualisiere erst alle Knoten, bevor du dich auf die Einschränkungen verlässt.
 
+Ab 0.7.2 kannst du unter **DNS-Umschreibungen → Freigabe → Einzelne Clients** ein Gerät mit eigenem DoH-Schlüssel auswählen. Dafür brauchst du keine Client-IP. Wenn mehrere Geräte dieselbe IP nutzen, wähle nur die gewünschten Schlüssel.
+
 Ohne `DOH_CLIENT_IP` bleiben netzbeschränkte Umschreibungen für DoH gesperrt. Auf einem direkt erreichbaren Node ohne Proxy und mit unveränderter Quelladresse kannst du `DOH_CLIENT_IP=direct` setzen. Hinter konsoleH, Pangolin oder anderen Proxys diesen Wert vermeiden. Wenn du der Quelle von X-Forwarded-For nicht sicher vertrauen kannst, lasse die Variable leer.
 
-Bei Pangolin nur die tatsächlichen, festen IPs der vertrauenswürdigen Hops in `.env` eintragen, beispielsweise `DOH_CLIENT_IP=172.20.0.5/32`. Der äußerste Proxy muss den X-Forwarded-For-Header aus der Verbindung neu setzen oder die überprüfte Quelladresse rechts anhängen. Weitere vertrauenswürdige Proxys mit Komma trennen. Resolvia prüft die direkte Gegenstelle und wertet die Kette von rechts bis zur ersten nicht vertrauten Adresse aus. Keine ganzen gemeinsam genutzten Docker-Netze freigeben. Fehlt die Adresse oder ist die Kette nicht überprüfbar, bleiben eingeschränkte Regeln gesperrt.
+Bei Pangolin nur die tatsächlichen, festen IPs der vertrauenswürdigen Hops in `.env` eintragen, beispielsweise `DOH_CLIENT_IP=172.20.0.5/32`. Der äußerste Proxy muss den X-Forwarded-For-Header aus der Verbindung neu setzen oder die überprüfte Quelladresse rechts anhängen. Weitere vertrauenswürdige Proxys mit Komma trennen. Resolvia prüft die direkte Gegenstelle und wertet die Kette von rechts bis zur ersten nicht vertrauten Adresse aus. Keine ganzen gemeinsam genutzten Docker-Netze freigeben. Fehlt die Adresse oder ist die Kette nicht überprüfbar, bleiben IP- und Netzfreigaben gesperrt.
 
 In einer vorhandenen Compose-Datei unter `services.resolvia.environment` zusätzlich `DOH_CLIENT_IP: "${DOH_CLIENT_IP:-}"` eintragen. Die mitgelieferte compose.yaml enthält diese Zeile bereits. Anschließend `docker compose up -d --wait` ausführen. Die Freigabe mit einem echten LAN-Client und von außerhalb über Mobilfunk prüfen. Der interne Test simuliert nur die gewählte Quelladresse.
 

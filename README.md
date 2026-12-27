@@ -2,6 +2,14 @@
 
 DNS-Forwarder und Filter mit deutscher Adminoberfläche auf Basis von [Tabler](https://tabler.io/). Resolvia fragt konfigurierbare Resolver ab. Die lokale DNSSEC-Validierung ist optional. Resolvia betreibt keine autoritativen Zonen und führt keine eigene Rekursion ab den Root-Servern durch.
 
+## Änderungen in 0.7.2
+
+Unter **DNS-Umschreibungen → Neue Regel → Freigabe → Einzelne Clients** kannst du Geräte mit eigenem DoH-Schlüssel und einzelne IPv4- oder IPv6-Adressen auswählen. Du kannst auch bestehende Regeln bearbeiten. Aktualisiere vorher alle Knoten. Ältere Versionen sehen die neuen Regeln als pausiert.
+
+Resolvia übernimmt bekannte IP-Adressen aus **Clients & Gruppen** und **LAN-Anzeigenamen**. Weitere Adressen kannst du direkt eintragen. Die Regel speichert die ausgewählten IP-Adressen und Geräte-IDs. Wenn du eine IP später einem anderen Gerät zuweist, gilt die Freigabe für dieses Gerät.
+
+Die Regel greift, sobald **eine** ausgewählte IP oder **ein** ausgewählter Geräteschlüssel passt. Teilen sich Geräte eine IP-Adresse, wähle nur die gewünschten DoH-Schlüssel. Ein frei gewählter Name im öffentlichen DoH-Link genügt dafür nicht. Widerrufst du den letzten Schlüssel einer Regel ohne IP-Adressen, pausiert Resolvia die Regel.
+
 ## Änderungen in 0.7.1
 
 Unter **Performance → Cache im Cluster** siehst du für jeden Knoten das tatsächliche Cache-Limit, die belegten Einträge, die prozentuale Auslastung und den Zeitpunkt des letzten Berichts. Das gilt auch für automatisch berechnete Limits.
@@ -154,7 +162,7 @@ Direkte Zonenanfragen erfordern eine private Quell-IP. Bei DoH hinter einem Prox
 
 - **Private Netze** umfasst 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7 sowie IPv4- und IPv6-Loopback. **Benutzerdefiniert** erlaubt bis zu 64 einzelne IPs oder CIDR-Netze pro Regel. Mehrere Einträge durch Zeilenumbruch oder Komma trennen. /0 ist gesperrt. **Alle Clients** umfasst auch öffentliche und unbekannte Quellen.
 - Entscheidend ist die sichtbare Quelladresse. Hinter NAT oder einem vorgeschalteten DNS-Forwarder kann sie für mehrere Geräte gleich sein. UDP, TCP, DoT und DoQ verwenden die Transportadresse. Die Netzregeln gelten zusätzlich zu den lokal konfigurierten Zugriffsmodi. In **DNS testen** kann der interne Test eine Client-IP simulieren. Leer entspricht 127.0.0.1. Die zusätzliche DoH-Prüfung aus dem Browser nutzt die tatsächliche Verbindung.
-- Ohne vertrauenswürdige Client-IP sind für DoH und DoH3 nur Regeln mit **Alle Clients** freigegeben. Ohne Reverse-Proxy bei erhaltener Quelladresse lokal `DOH_CLIENT_IP=direct` setzen. Hinter einem Proxy ausschließlich [vertrauenswürdige Proxy-IPs eintragen](deploy/vserver/PANGOLIN.md#clientnetze-für-doh). Eine frei gewählte Gerätebezeichnung oder ein Token erteilt keine Netzfreigabe. Proxy-Einstellungen sind pro Knoten lokal.
+- Ohne vertrauenswürdige Client-IP gelten für DoH und DoH3 die Regeln für **Alle Clients** und die Freigaben per Geräteschlüssel. Ohne Reverse-Proxy bei erhaltener Quelladresse lokal `DOH_CLIENT_IP=direct` setzen. Hinter einem Proxy ausschließlich [vertrauenswürdige Proxy-IPs eintragen](deploy/vserver/PANGOLIN.md#clientnetze-für-doh). Eine frei gewählte Gerätebezeichnung oder ein Token erteilt keine Netzfreigabe. Proxy-Einstellungen sind pro Knoten lokal.
 - Eine nicht passende Regel wird übersprungen. Ohne sichtbare Regel greifen der reguläre Cache und die Upstreams. Die privaten Antworten der Umschreibungen landen nie im gemeinsamen Cache. Eigene öffentliche DNS-Einträge oder private Antworten aus anderen Upstreams werden dadurch nicht unterdrückt. Die Freigaben gelten bei jedem lokalen CNAME-Schritt.
 - Aktive A- und AAAA-Regeln für private Ziele erzeugen lokale PTR-Antworten mit derselben Freigabe und TTL. Platzhalter und Aliase erzeugen keine PTR-Einträge. Bei mehreren passenden Namen gilt der erste. Ohne lokale Regel und ohne Weiterleitungszone endet eine private PTR-Abfrage lokal mit NXDOMAIN. Beispiel für 10.42.42.20 ist `20.42.42.10.in-addr.arpa`. IPv6 nutzt `ip6.arpa`.
 - Die Statistik verwendet den aktuellen Namen zur privaten IP. Unter **Geräte verbinden → LAN-Anzeigenamen** lässt sich pro Zeile eine Zuordnung wie `10.42.42.20 NAS im Büro` eintragen. Sie hat Vorrang und ändert keine DNS-Antwort. Die ursprüngliche IP bleibt der Schlüssel für ältere Abfragen, auch nach einer DHCP-Neuvergabe. Weitere Namen werden nur über ausdrücklich eingerichtete DNS-Zonen ermittelt. Anzeigenamen und Regelnetze werden mit den DNS-Einstellungen synchronisiert.

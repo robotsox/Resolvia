@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
+import { createHash, createHmac, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
 import { passkeys } from '../src/passkeys.mjs'
 import { protocolManager } from '../src/protocols.mjs'
 import { statistics, report } from '../src/statistics.mjs'
@@ -393,6 +393,35 @@ test('Öffentliches DoH verwendet die bestätigte Quell-IP, nie Gerätenamen, To
   await once(server, 'listening')
   t.after(() => server.close())
   const addr = 'http://127.0.0.1:' + server.address().port + '/dns-query/'
+  await cfg.update({ action: 'device', name: 'Tablet' })
+  const device = cfg.value.devices[0].id
+  const secret = device + '.' + createHmac('sha256', token).update(device).digest('base64url')
+  await cfg.update({
+    action: 'rewrite',
+    name: 'tablet.lab.test',
+    type: 'A',
+    value: '10.0.0.7',
+    ttl: 60,
+    enabled: true,
+    networks: 'clients',
+    clients: { ips: [], devices: [device] },
+  })
+  const check = async (suffix, ip) => {
+    const res = await fetch(addr + suffix, {
+      method: 'POST',
+      headers: { 'content-type': media, ...(ip && { 'x-forwarded-for': ip }) },
+      body: makeQuery('tablet.lab.test'),
+    })
+    assert.equal(res.status, 200)
+    return Buffer.from(await res.arrayBuffer())
+      .subarray(-4)
+      .join('.')
+  }
+  assert.equal(await check(secret), '10.0.0.7')
+  for (const suffix of ['Tablet', device, device + '.bogus', token])
+    assert.equal(await check(suffix, '10.0.0.7'), '192.0.2.1')
+  await cfg.update({ action: 'revoke', id: device })
+  assert.equal(await check(secret), '192.0.2.1')
   const packet = makeQuery('host.lab.test')
   for (const [suffix, ip, expected] of [
     ['10.42.42.42', undefined, '192.0.2.1'],

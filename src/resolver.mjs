@@ -346,7 +346,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     const checking = settings.value.dnssec
     const profile = settings.profile?.(clientIP, deviceId)
     const reasonFor = profile?.blockReason ?? settings.blockReason
-    const lookup = (name) => profile?.lookup(name) ?? settings.rewrite(name, clientIP)
+    const lookup = (name) => profile?.lookup(name) ?? settings.rewrite(name, clientIP, false, deviceId)
     let dnssec,
       usedTransport,
       stale = false,
@@ -416,7 +416,8 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     if (direct) return block(direct)
     const zone = zoneFor(settings.value.zones, q.name)
     if (q.type === 12) {
-      const ptr = profile?.local.reverse(q.name, clientIP, true) ?? settings.reverse?.(q.name, clientIP, zone)
+      const ptr =
+        profile?.local.reverse(q.name, clientIP, true) ?? settings.reverse?.(q.name, clientIP, zone, deviceId)
       if (ptr !== undefined) {
         const rule = ptr && !reasonFor(ptr.name) ? ptr : null
         return finish(

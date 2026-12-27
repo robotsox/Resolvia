@@ -2085,8 +2085,56 @@ function subscription(l) {
 }
 const rewriteTypes = { A: 'IPv4', AAAA: 'IPv6', CNAME: 'Alias' }
 const rewriteExamples = { A: '10.42.42.53', AAAA: 'fdcc:ad94:bacf:61a3::2', CNAME: 'server.home.arpa' }
-const scopes = { private: 'Private Netze', custom: 'Benutzerdefiniert', all: 'Alle Clients' }
+const scopes = {
+  private: 'Private Netze',
+  custom: 'Benutzerdefiniert',
+  clients: 'Einzelne Clients',
+  all: 'Alle Clients',
+}
 const networkMode = (r) => (Array.isArray(r.networks) ? 'custom' : (r.networks ?? 'private'))
+function rewriteClients() {
+  const ips = new Map()
+  for (const profile of state.config.profiles) {
+    for (const entry of profile.clients) {
+      const [ip, ...label] = entry.trim().split(/\s+/)
+      const address = ip.includes(':') ? new URL('http://[' + ip + ']').hostname.slice(1, -1) : ip
+      ips.set(address, label.join(' '))
+    }
+  }
+  for (const entry of state.config.clientLabels) ips.set(entry.ip, entry.name)
+  const devices = new Map(state.config.devices.map((d) => [d.id, d.name]))
+  return { ips, devices }
+}
+function clientSelection(rule) {
+  const { ips, devices } = rewriteClients()
+  const selected = rule.clients ?? { ips: [], devices: [] }
+  const choices = (
+    name,
+    title,
+    entries,
+    ids,
+    fallback = '',
+  ) => `<fieldset class="mb-2"><legend class="form-label">${title}</legend>
+    <div class="choices overflow-auto text-break mt-2">${
+      [...entries]
+        .map(([key, label]) =>
+          checkField(name, name === 'clientIP' ? label + ' · ' + key : label, ids.includes(key), key),
+        )
+        .join('') || fallback
+    }</div></fieldset>`
+  return `<div data-net="clients" ${rule.clients ? '' : 'hidden'}>
+    ${choices('clientKey', 'Geräte mit DoH-Schlüssel', devices, selected.devices, '<a href="#clients">Gerät verbinden</a>')}
+    ${ips.size ? choices('clientIP', 'Bekannte IP-Adressen', ips, selected.ips) : ''}
+    ${textLines(
+      'extraIPs',
+      ips.size ? 'Weitere IP-Adressen' : 'Einzelne IP-Adressen',
+      selected.ips.filter((ip) => !ips.has(ip)),
+      '192.0.2.10\n2001:db8::12',
+      2,
+    )}
+    <div class="form-hint mt-2">Eine IP-Adresse pro Zeile. Ein passender DoH-Schlüssel oder eine passende Quell-IP genügt. Teilen sich mehrere Geräte eine IP, wähle nur die gewünschten Schlüssel aus.</div>
+  </div>`
+}
 function rewriteEditor(rule = {}, removing = false) {
   const title = removing ? 'Regel löschen' : rule.id ? 'Regel bearbeiten' : 'Neue Regel'
   const mode = networkMode(rule)
@@ -2101,7 +2149,7 @@ function rewriteEditor(rule = {}, removing = false) {
       <label class="form-label">TTL (Sekunden)<input class="form-control" type="number" required name="ttl" min="0" max="86400" value="${rule.ttl ?? 300}"></label>
     </div>
     <div class="net-options">
-      <label class="form-label">Clientnetze<select class="form-select" name="networkMode">${Object.entries(
+      <label class="form-label">Freigabe<select class="form-select" name="networkMode">${Object.entries(
         scopes,
       )
         .map(([k, v]) => `<option value="${k}" ${mode === k ? 'selected' : ''}>${v}</option>`)
@@ -2111,6 +2159,7 @@ function rewriteEditor(rule = {}, removing = false) {
         <textarea class="form-control" name="ranges" rows="2" ${mode === 'custom' ? 'required' : 'disabled'} placeholder="10.42.42.0/24, fdcc:ad94:bacf:61a3::/64">${mode === 'custom' ? esc(rule.networks.join('\n')) : ''}</textarea>
         <small>Mit Komma oder Zeilenumbruch trennen. Nur diese Netze erhalten die Umschreibung.</small>
       </label>
+      ${clientSelection(rule)}
       <div data-net="all" ${mode === 'all' ? '' : 'hidden'}><strong class="danger">Auch öffentlich abrufbar</strong><p>Alle Clients erhalten dieses Ziel, auch bei unbekannter Quelladresse.</p></div>
       <label class="form-label accept"><input class="form-check-input" type="checkbox" name="enabled" ${rule.enabled === false ? '' : 'checked'}>Regel aktiv</label>
     </div>`
@@ -2124,32 +2173,43 @@ function rewriteEditor(rule = {}, removing = false) {
   )
 }
 function rewriteRows(term = '', filter = '') {
+  const { ips, devices } = rewriteClients()
+  const targets = (r) =>
+    r.clients
+      ? [
+          ...r.clients.devices.map((id) => 'DoH · ' + devices.get(id)),
+          ...r.clients.ips.map((ip) => (ips.has(ip) ? ips.get(ip) + ' · ' + ip : ip)),
+        ]
+      : Array.isArray(r.networks)
+        ? r.networks
+        : []
   const rows = state.config.rewrites.filter(
     (r) =>
       (!filter || networkMode(r) === filter) &&
-      [r.name, r.value, r.type, scopes[networkMode(r)], String(r.networks)].some((v) =>
+      [r.name, r.value, r.type, scopes[networkMode(r)], ...targets(r)].some((v) =>
         v.toLowerCase().includes(term.trim().toLowerCase()),
       ),
   )
   if (!rows.length)
     return empty(term || filter ? 'Keine passenden Regeln.' : 'Noch keine DNS-Umschreibungen eingerichtet.')
   return (
-    `<table class="table table-vcenter rewrite-table" aria-label="DNS-Umschreibungen"><thead><tr><th>Domain</th><th>Typ</th><th>Ziel</th><th>Clientnetze</th><th>TTL</th><th>Status</th>${readonly() ? '' : '<th>Aktionen</th>'}</tr></thead><tbody>` +
+    `<table class="table table-vcenter rewrite-table" aria-label="DNS-Umschreibungen"><thead><tr><th>Domain</th><th>Typ</th><th>Ziel</th><th>Freigabe</th><th>TTL</th><th>Status</th>${readonly() ? '' : '<th>Aktionen</th>'}</tr></thead><tbody>` +
     rows
       .map((r) => {
         const mode = networkMode(r)
         const action = (key, title, symbol) =>
           `<button class="btn" data-click="${key}" data-id="${r.id}" title="${title}" aria-label="${title} · ${esc(r.name)}">${icon(symbol)}</button>`
+        const entries = targets(r)
         const nets =
-          mode === 'custom'
-            ? r.networks.slice(0, 2).map(esc).join('<br>') +
-              (r.networks.length > 2
-                ? `<details><summary>+${r.networks.length - 2} weitere</summary>${r.networks.slice(2).map(esc).join('<br>')}</details>`
+          mode === 'custom' || mode === 'clients'
+            ? (entries.slice(0, 2).map(esc).join('<br>') || 'Keine Clients ausgewählt') +
+              (entries.length > 2
+                ? `<details><summary>+${entries.length - 2} weitere</summary>${entries.slice(2).map(esc).join('<br>')}</details>`
                 : '')
             : `<span class="net-label ${mode}">${icon(mode === 'private' ? 'filters' : 'globe')}${scopes[mode]}</span>`
         return `<tr class="rewrite-row"><td><bdi>${esc(r.name)}</bdi></td><td>${badge(r.type, 'cached')}</td>
       <td class="rewrite-value" data-label="Ziel"><bdi>${esc(r.value)}</bdi></td>
-      <td data-label="Clientnetze"><div>${nets}</div></td><td data-label="TTL">${num(r.ttl)} s</td>
+      <td data-label="Freigabe"><div>${nets}</div></td><td data-label="TTL">${num(r.ttl)} s</td>
       <td>${badge(r.enabled ? 'Aktiv' : 'Pausiert', r.enabled ? 'forward' : '')}</td>
       ${readonly() ? '' : `<td><div class="rewrite-actions">${action('editRewrite', 'Bearbeiten', 'edit')}${action('deleteRewrite', 'Löschen', 'trash')}</div></td>`}</tr>`
       })
@@ -2163,13 +2223,13 @@ function rewrites() {
   const doh = {
     direct: 'DoH verwendet die direkte Verbindung.',
     proxy: 'DoH wertet die vom vertrauenswürdigen Proxy angegebene Client-IP aus.',
-    off: 'Für DoH ist auf diesem Knoten keine Client-IP-Quelle eingerichtet. Nur Regeln für alle Clients gelten dort. Für Pangolin die Proxy-IP in DOH_CLIENT_IP setzen.',
+    off: 'Für DoH gelten hier Freigaben per Geräteschlüssel und „Alle Clients“. Für IP-Regeln hinter Pangolin trage die Proxy-IP in DOH_CLIENT_IP ein.',
   }
   return (
     `<div id="rewriteEditor" ${editing ? '' : 'hidden'}>${editing ? rewriteEditor() : ''}</div>` +
     card(
       `Lokale DNS-Regeln <small>· ${rules.filter((r) => r.enabled).length} von ${rules.length} aktiv</small>`,
-      `<div class="rewrite-tools"><label class="form-label">${icon('search')}<input class="form-control" type="search" id="rewriteSearch" aria-label="Regeln durchsuchen" placeholder="Domain, Ziel oder Netz suchen"></label>
+      `<div class="rewrite-tools"><label class="form-label">${icon('search')}<input class="form-control" type="search" id="rewriteSearch" aria-label="Regeln durchsuchen" placeholder="Domain, Ziel, Client oder Netz suchen"></label>
       <select class="form-select" id="rewriteFilter" aria-label="Nach Freigabe filtern"><option value="">Alle Freigaben</option>${Object.entries(
         scopes,
       )
@@ -3280,7 +3340,15 @@ document.addEventListener('submit', async (e) => {
     } else if (form.id === 'rewriteForm') {
       form.querySelector('[role=alert]').textContent = ''
       const action = form.dataset.action
-      const { networkMode, ranges, ...fields } = data
+      const { networkMode, ranges, name, type, value } = data
+      let clients = null
+      if (networkMode === 'clients') {
+        const choices = new FormData(form)
+        const ips = [...choices.getAll('clientIP'), ...lines(data.extraIPs.replaceAll(',', '\n'))]
+        clients = { ips, devices: choices.getAll('clientKey') }
+        if (!ips.length && !clients.devices.length)
+          throw Error('Wähle mindestens einen Client aus oder gib eine IP-Adresse ein.')
+      }
       const networks =
         networkMode === 'custom'
           ? ranges
@@ -3291,8 +3359,15 @@ document.addEventListener('submit', async (e) => {
       await api('settings', {
         action,
         ...(form.dataset.id && { id: form.dataset.id }),
-        ...fields,
-        ...(action === 'rewrite' && { networks, ttl: Number(data.ttl), enabled: data.enabled === 'on' }),
+        ...(action === 'rewrite' && {
+          name,
+          type,
+          value,
+          networks,
+          clients,
+          ttl: Number(data.ttl),
+          enabled: data.enabled === 'on',
+        }),
       })
       await load()
       notify(action === 'rewrite' ? 'DNS-Umschreibung gespeichert' : 'DNS-Umschreibung gelöscht')

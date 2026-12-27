@@ -44,7 +44,11 @@ function serialized(config) {
   return {
     ...config,
     rewrites: config.rewrites.map((r) =>
-      r.networks === 'all' ? r : { ...r, enabled: false, networkEnabled: r.enabled },
+      r.clients
+        ? { ...r, networks: 'private', enabled: false, clientEnabled: r.enabled }
+        : r.networks === 'all'
+          ? r
+          : { ...r, enabled: false, networkEnabled: r.enabled },
     ),
   }
 }
@@ -81,7 +85,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
   }
   let config = localConfig(!replica)
   let selectProfile = compileProfiles(config, blockReason)
-  let policy = compileRewrites(config.rewrites)
+  let policy = compileRewrites(config.rewrites, config.devices)
   config.rewrites = policy.rules
   const cache = new Map(),
     sizes = new Map()
@@ -113,7 +117,9 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     const next = { ...config, ...changes }
     normalizeRouting(next)
     const select = compileProfiles(next, blockReason)
-    const rewrites = Object.hasOwn(changes, 'rewrites') ? compileRewrites(changes.rewrites) : policy
+    const rewrites = Object.hasOwn(changes, 'rewrites')
+      ? compileRewrites(changes.rewrites, next.devices)
+      : policy
     next.rewrites = rewrites.rules
     store(file, serialized(next))
     policy = rewrites
@@ -148,7 +154,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
       lists.some(([, rows]) => !Array.isArray(rows) || !rows.every((v) => typeof v === 'string'))
     )
       throw Error('Lokale Einstellungen prüfen.')
-    const rewrites = compileRewrites(next.rewrites)
+    const rewrites = compileRewrites(next.rewrites, next.devices)
     disconnect()
     policy = rewrites
     next.rewrites = rewrites.rules
@@ -215,7 +221,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
       )
         throw Error('Ungültige Blockliste')
     }
-    const rewrites = compileRewrites(next.rewrites)
+    const rewrites = compileRewrites(next.rewrites, next.devices)
     if (replicaFile && persist && (beforeApply || installed || !existsSync(replicaFile)))
       store(replicaFile, snapshot)
     if (beforeApply) beforeApply()
@@ -320,6 +326,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
       value,
       ttl,
       networks,
+      clients,
       server,
       port,
       protocol,
@@ -367,7 +374,17 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
       case 'rewrite':
       case 'removeRewrite':
         save({
-          rewrites: changeRewrite(config.rewrites, { action, id, name, type, value, ttl, enabled, networks }),
+          rewrites: changeRewrite(config.rewrites, {
+            action,
+            id,
+            name,
+            type,
+            value,
+            ttl,
+            enabled,
+            networks,
+            clients,
+          }),
         })
         break
       case 'retention':
@@ -394,6 +411,15 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
       case 'revoke':
         save({
           devices: config.devices.filter((d) => d.id !== id),
+          rewrites: config.rewrites.map((r) => {
+            if (!r.clients?.devices.includes(id)) return r
+            const devices = r.clients.devices.filter((key) => key !== id)
+            return {
+              ...r,
+              clients: { ...r.clients, devices },
+              enabled: r.enabled && devices.length + r.clients.ips.length > 0,
+            }
+          }),
           profiles: config.profiles.map((p) => ({ ...p, devices: p.devices.filter((k) => k !== id) })),
         })
         break
@@ -510,8 +536,8 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     blocked: (name) => matches(name) !== 0,
     blockReason,
     profile: (ip, id) => (config.profiles.length ? selectProfile(ip, id) : undefined),
-    reverse: (name, clientIP, zone) => policy.reverse(name, clientIP, zone),
-    rewrite: (name, clientIP, allScopes) => policy.lookup(name, clientIP, allScopes),
+    reverse: (name, clientIP, zone, deviceId) => policy.reverse(name, clientIP, zone, deviceId),
+    rewrite: (name, clientIP, allScopes, deviceId) => policy.lookup(name, clientIP, allScopes, deviceId),
     update,
     install,
     restoreLocal,

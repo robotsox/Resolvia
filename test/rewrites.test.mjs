@@ -404,3 +404,79 @@ test('Getrennte Domain-Ranglisten zählen Erfolge und Sperren vor dem Limit und 
   )
   await assert.rejects(get('other'))
 })
+
+test('Einzelne Clients erhalten lokale Antworten auch über CNAME und PTR auf allen Knoten', async (t) => {
+  const dir = folder(t),
+    cfg = settings(dir)
+  for (const name of ['Tablet', 'Telefon']) await cfg.update({ action: 'device', name })
+  const [yes, no] = cfg.value.devices.map((d) => d.id)
+  const clients = { ips: ['192.0.2.11', '2001:0db8::11'], devices: [yes] }
+  await cfg.update({ ...rule('nas.test', '10.0.0.9'), networks: 'clients', clients })
+  await cfg.update(rule('alias.test', 'nas.test', 'CNAME'))
+  const snapshot = cfg.exportData()
+  const stored = snapshot.config.rewrites[0]
+  assert.equal(stored.enabled, false)
+  assert.equal(stored.networkEnabled, undefined)
+  assert.equal(stored.clientEnabled, true)
+  const replica = settings(null)
+  replica.install(structuredClone(snapshot))
+  for (const config of [settings(dir), replica]) {
+    const dns = resolver(config, async (_, packet, q) => addressReply(packet, q))
+    const get = async (name, ip, id, type = 1) =>
+      (await dns.answer(makeQuery(name, type), 'DoH3', 'Tablet', !id, ip, false, id)).addresses
+    for (const name of ['nas.test', 'alias.test']) {
+      assert.deepEqual(await get(name, '192.0.2.12', no), ['1.2.3.4'])
+      assert.deepEqual(await get(name, undefined, yes), ['10.0.0.9'])
+      assert.deepEqual(await get(name, '::ffff:192.0.2.11'), ['10.0.0.9'])
+      assert.deepEqual(await get(name, '2001:db8::11'), ['10.0.0.9'])
+      assert.deepEqual(await get(name, undefined), ['1.2.3.4'])
+      assert.deepEqual(await get(name, '2001:db8::12'), ['1.2.3.4'])
+    }
+    const ptr = '9.0.0.10.in-addr.arpa'
+    assert.deepEqual(await get(ptr, undefined, yes, 12), ['nas.test'])
+    assert.deepEqual(await get(ptr, '192.0.2.12', no, 12), [])
+    assert.deepEqual(await get(ptr, '192.0.2.11', no, 12), ['nas.test'])
+    assert.deepEqual((await dns.answer(makeQuery('nas.test'), 'UDP', '192.0.2.11')).addresses, ['10.0.0.9'])
+  }
+})
+
+test('Ungültige Auswahlen, Änderungen und Widerruf geben nie weitere Clients frei', async (t) => {
+  const dir = folder(t),
+    cfg = settings(dir)
+  await cfg.update({ action: 'device', name: 'Tablet' })
+  const device = cfg.value.devices[0].id
+  const restricted = {
+    ...rule('*.lan.test', '10.0.0.8'),
+    networks: 'clients',
+    clients: { ips: [], devices: [device] },
+  }
+  await cfg.update(restricted)
+  const id = cfg.value.rewrites[0].id
+  for (const clients of [
+    undefined,
+    null,
+    {},
+    { ips: [], devices: [] },
+    { ips: ['10.0.0.1/8'], devices: [] },
+    { ips: ['Tablet'], devices: [] },
+    { ips: [], devices: ['Tablet'] },
+  ]) {
+    await assert.rejects(cfg.update({ ...restricted, id, clients }))
+  }
+  await assert.rejects(cfg.update({ ...rule('*.lan.test', '10.0.0.8'), id }))
+  const corrupt = structuredClone(cfg.exportData())
+  delete corrupt.config.rewrites[0].clients
+  assert.throws(() => cfg.install(corrupt))
+  assert.equal(cfg.rewrite('host.lan.test', '10.0.0.1'), undefined)
+  assert.equal(cfg.rewrite('host.lan.test', undefined, false, device)[0].id, id)
+  await cfg.update({ action: 'revoke', id: device })
+  await cfg.update({ action: 'device', name: 'Tablet' })
+  const loaded = settings(dir)
+  assert.equal(loaded.value.rewrites[0].enabled, false)
+  assert.deepEqual(loaded.value.rewrites[0].clients.devices, [])
+  assert.equal(loaded.rewrite('host.lan.test', undefined, false, loaded.value.devices[0].id), undefined)
+  await loaded.update({ ...restricted, id, clients: { ips: ['10.0.0.7'], devices: [] } })
+  assert.equal(loaded.rewrite('host.lan.test', '10.0.0.7')[0].id, id)
+  await loaded.update({ ...restricted, id, networks: 'private', clients: null })
+  assert.equal(loaded.rewrite('host.lan.test', '10.0.0.8')[0].id, id)
+})
