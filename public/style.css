@@ -796,6 +796,14 @@ dialog::backdrop,
   background: #10182866;
   backdrop-filter: blur(4px);
 }
+@media (max-width: 480px) {
+  #stampDialog {
+    padding: 1rem;
+  }
+  #stampDialog .list-group-item .btn {
+    width: 100%;
+  }
+}
 dialog .rv-line button {
   padding: 6px;
   border: none;

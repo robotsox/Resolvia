@@ -117,7 +117,7 @@ test('Öffentliches DoH mit beliebigen Unterpfaden, private Zugänge und Admin b
       settings: cfg,
       dns,
       cluster,
-      services: {},
+      services: { dohOrigin: 'https://192.0.2.1:8443' },
       origin,
       password,
       token,
@@ -202,6 +202,15 @@ test('Öffentliches DoH mit beliebigen Unterpfaden, private Zugänge und Admin b
   await cfg.update({ action: 'device', name: 'Mobile' })
   const endpoint = await (await post('endpoint', { id: cfg.value.devices[0].id }, session)).json()
   const devicePath = new URL(endpoint.url).pathname
+  const request = { id: cfg.value.devices[0].id, stamps: true }
+  assert.equal((await post('endpoint', request)).status, 401)
+  assert.equal((await post('endpoint', { stamps: true }, session)).status, 400)
+  const response = await post('endpoint', request, session)
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  const { host, stamps } = await response.json()
+  assert.equal(host, '192.0.2.1:8443')
+  assert.equal(stamps.length, 1)
+  assert(Buffer.from(stamps[0].stamp.slice(7), 'base64url').toString().endsWith(devicePath))
   assert.equal(
     (
       await post(
@@ -230,10 +239,12 @@ test('Öffentliches DoH mit beliebigen Unterpfaden, private Zugänge und Admin b
   const { names } = await (await suggestions(session)).json()
   assert.deepEqual(names.sort(), ['Büro', 'Mobile', 'iphone', 'test/a b', 'test/phone'])
   await cfg.update({ action: 'revoke', id: cfg.value.devices[0].id })
+  assert.equal((await post('endpoint', request, session)).status, 404)
   assert.equal((await get(devicePath)).status, 200)
   assert.match(dns.snapshot().log[0].client, /^Öffentlich/)
   assert(!JSON.stringify(dns.snapshot(20)).includes(devicePath.split('/').at(-1)))
   cluster.managedReplica = true
+  assert.equal((await post('endpoint', request, session)).status, 403)
   cluster.authenticateDoh = () => null
   assert.equal((await get('/dns-query/test/phone')).status, 200)
   assert.equal(dns.snapshot().log[0].client, 'test/phone')

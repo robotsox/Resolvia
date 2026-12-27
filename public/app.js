@@ -158,6 +158,7 @@ function login(automatic = true) {
   scope = '*'
   probes.clear()
   calendar.close()
+  $('#stampDialog')?.close()
   period = 96
   dates = undefined
   query = filter = ''
@@ -2642,6 +2643,80 @@ function clients() {
     protocolSettings() + '<div id="externalStatus">' + externalStatus() + '</div>' + labels + deviceKeys()
   )
 }
+async function showStamps(trigger, id) {
+  const device = state.config.devices.find((d) => d.id === id)
+  if (!device || $('#stampDialog')) return
+  const dialog = document.createElement('dialog')
+  dialog.id = 'stampDialog'
+  dialog.setAttribute('aria-labelledby', 'stampTitle')
+  dialog.innerHTML = `<div class="d-flex align-items-center justify-content-between gap-2 mb-3">
+    <h2 class="mb-0 text-break" id="stampTitle">DNS-Stamps · ${esc(device.name)}</h2>
+    <button class="btn btn-icon" aria-label="Schließen" autofocus>${icon('close')}</button></div>
+    <div class="stamp-list"></div>
+    <div role="status" class="text-secondary mt-3">Resolvia ermittelt die IP-Adressen …</div>
+    <textarea class="form-control mt-2" aria-label="DNS-Stamp zum Kopieren" rows="4" readonly hidden spellcheck="false"></textarea>`
+  document.body.append(dialog)
+  dialog.querySelector('button').onclick = () => dialog.close()
+  dialog.onclose = () => {
+    dialog.remove()
+    trigger.focus()
+  }
+  dialog.showModal()
+  const status = dialog.querySelector('[role=status]')
+  const fallback = dialog.querySelector('textarea')
+  const list = dialog.querySelector('.stamp-list')
+  try {
+    const { host, stamps } = await api('endpoint', { id, stamps: true })
+    if (!dialog.open) return
+    const domain = !stamps[0].ip
+    const hint = domain
+      ? 'Mit der Domain folgt das Gateway den DNS-Änderungen beim Failover.'
+      : 'Für diese DoH-Adresse ist eine feste IP hinterlegt.'
+    list.innerHTML = `<p class="mb-2">${hint}</p>`
+    function rows(entries) {
+      const group = document.createElement('div')
+      group.className = 'list-group'
+      for (const { ip, stamp } of entries) {
+        const label = ip || host
+        const row = document.createElement('div')
+        row.className = 'list-group-item d-flex flex-wrap gap-2 align-items-center justify-content-between'
+        row.innerHTML = `<div class="text-break">${badge(ip ? (ip.includes(':') ? 'IPv6' : 'IPv4') : 'Domain', ip ? '' : 'cached')}
+          <div class="fw-semibold mt-1">${esc(label)}</div></div>
+          <button class="btn ${ip ? '' : 'btn-primary'}" aria-label="Stamp für ${esc(label)} kopieren">${icon('copy')}Kopieren</button>`
+        const copy = row.querySelector('button')
+        copy.onclick = async () => {
+          fallback.hidden = true
+          fallback.value = ''
+          try {
+            await navigator.clipboard.writeText(stamp)
+            status.textContent = 'Stamp für ' + label + ' kopiert.'
+            copy.lastChild.textContent = 'Kopiert'
+            setTimeout(() => (copy.lastChild.textContent = 'Kopieren'), 1800)
+          } catch {
+            status.textContent = 'Kopiere den markierten Stamp für ' + label + ' von Hand.'
+            fallback.value = stamp
+            fallback.hidden = false
+            fallback.focus()
+            fallback.select()
+          }
+        }
+        group.append(row)
+      }
+      list.append(group)
+    }
+    rows(stamps.slice(0, 1))
+    if (stamps.length > 1) {
+      list.insertAdjacentHTML('beforeend', '<h3 class="mt-4 mb-1">Feste IP-Adressen</h3><p class="mb-2">Diese Stamps umgehen das DNS-Failover.</p>')
+      rows(stamps.slice(1))
+    } else if (domain) {
+      list.insertAdjacentHTML('beforeend', '<p class="mt-2">Resolvia konnte keine IP-Adressen ermitteln.</p>')
+    }
+    list.insertAdjacentHTML('beforeend', '<p class="mt-3 mb-0">Jeder Stamp enthält den Geräteschlüssel. Halte ihn geheim.</p>')
+    status.textContent = ''
+  } catch (error) {
+    status.textContent = error.message
+  }
+}
 function deviceKeys() {
   if (readonly() && state.cluster.managed)
     return card(
@@ -2665,7 +2740,7 @@ function deviceKeys() {
     card(
       'Geräteschlüssel',
       `<p>Verwende pro Gerät eine eigene DoH-Adresse, um es in „Top Clients“ zu erkennen. Der Standardzugang fasst alle Geräte mit demselben Hauptschlüssel zusammen.</p>
-    ${state.config.devices.map((d) => `<div class="item"><h3>${relationLink('client', d.name, false, 'log')}</h3><div class="toolbar">${button('copy', 'Adresse kopieren', 'copy', '', d.id)}${readonly() ? '' : button('revoke', 'Widerrufen', 'trash', '', d.id)}</div></div>`).join('')}
+    ${state.config.devices.map((d) => `<div class="item"><h3>${relationLink('client', d.name, false, 'log')}</h3><div class="toolbar">${button('copy', 'Adresse kopieren', 'copy', '', d.id)}${button('stamps', 'DNS-Stamps', 'globe', '', d.id)}${readonly() ? '' : button('revoke', 'Widerrufen', 'trash', '', d.id)}</div></div>`).join('')}
     ${readonly() ? '<p>Geräte werden auf dem Hauptserver verwaltet.</p>' : '<form id="device"><label class="form-label">Gerätename<input class="form-control" name="name" required maxlength="50" placeholder="Laptop"></label><button class="btn btn-primary primary">Gerät hinzufügen</button></form>'}`,
     )
   )
@@ -3894,6 +3969,9 @@ document.addEventListener('click', async (e) => {
         checkServers()
         break
       }
+      case 'stamps':
+        await showStamps(btn, id)
+        break
       case 'copy':
         await navigator.clipboard.writeText((await api('endpoint', { id })).url)
         notify('DoH-Adresse kopiert')
@@ -4043,6 +4121,7 @@ document.addEventListener('keydown', (e) => {
   }
 })
 window.addEventListener('hashchange', () => {
+  $('#stampDialog')?.close()
   insight.close()
   calendar.close()
   if (state?.period || !location.hash || ['#dashboard', '#profiles'].includes(location.hash))

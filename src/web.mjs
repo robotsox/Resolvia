@@ -8,6 +8,7 @@ import { media, endpoint } from './upstream.mjs'
 import { probeSignature } from './failover.mjs'
 import { reverseName } from './zones.mjs'
 import { makeQuery } from './wire.mjs'
+import { dohStamps } from './doh-stamps.mjs'
 
 const assets = new Map()
 for (const [file, type] of Object.entries({
@@ -610,14 +611,11 @@ export function web({
       } else if (path === '/api/endpoint') {
         if (cluster.managedReplica && !cluster.leader)
           return error(403, 'Geräteadressen am Hauptserver abrufen.')
-        const { id } = await json()
+        const { id, stamps } = await json()
+        if (stamps === true && !id) return error(400, 'Wähle ein Gerät aus.')
         if (id && !settings.value.devices.some((d) => d.id === id)) return error(404, 'Gerät fehlt')
-        return send(200, {
-          url:
-            (services.dohOrigin ?? origin) +
-            '/dns-query/' +
-            (id ? deviceKey(id) : (cluster.deviceToken ?? token)),
-        })
+        const url = (services.dohOrigin ?? origin) + '/dns-query/' + (id ? deviceKey(id) : (cluster.deviceToken ?? token))
+        return send(200, stamps === true ? await dohStamps(url) : { url })
       } else if (path === '/api/test') {
         const { name, type, clientIP } = await json()
         if (clientIP && !validAddress(clientIP)) return error(400, 'Ungültige Client-IP.')
