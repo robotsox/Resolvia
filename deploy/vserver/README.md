@@ -1,8 +1,8 @@
-# Resolvia 0.8.5 auf einem vServer
+# Resolvia 0.8.6 auf einem vServer
 
 **Vor dem Update auf 0.8.0** solltest du jeden Knoten einzeln stoppen und sein vollständiges Datenverzeichnis samt Schlüsseln sowie die `.env` sichern. Bewahre die Sicherung außerhalb von `DATA_DIR` auf. Plane freien Platz für die neuen Datenbanken und den Domainindex ein. Beim ersten Start übernimmt Resolvia die Daten und entfernt alte Dateien automatisch. Für eine Rückkehr zu 0.7.9 brauchst du die passende Sicherung.
 
-Für Linux auf x86-64 (AMD64), Docker Engine, Docker Compose ab 2.24.4 und OpenSSL. Das Paket verwendet das öffentliche Image `robotsox/resolvia:0.8.5`. Das Image wird direkt geladen. Auf dem Server werden weder Node.js noch ein GitHub-Zugang benötigt.
+Für Linux auf x86-64 (AMD64), Docker Engine, Docker Compose ab 2.24.4 und OpenSSL. Das Paket verwendet das öffentliche Image `robotsox/resolvia:0.8.6`. Das Image wird direkt geladen. Auf dem Server werden weder Node.js noch ein GitHub-Zugang benötigt.
 
 Für das vorhandene Docker-Netzwerk pangolin siehe [Pangolin](PANGOLIN.md). Bei einem Update von 0.2.0, 0.3.0, 0.4.0, 0.4.1, 0.4.2 oder 0.4.3 die vorhandene .env und das Volume behalten. Die neuen Compose-Dateien übernehmen, dann docker compose pull und docker compose up -d --wait ausführen.
 
@@ -14,7 +14,7 @@ Das Dateisystem bleibt mit `read_only: true` geschützt. Die Vorlage stellt `/tm
 
 Bei einem Cluster zuerst alle Replikate aktualisieren, dann den Hauptserver. Vor dem Import großer Listen die Versionen prüfen. Ab 0.4.1 sind bis zu 64 MiB pro Blockliste und insgesamt 2.000.000 Einträge möglich. Für die HaGeZi-Pro-Liste `https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt` verwenden.
 
-Die bestehende .env, alle Schlüssel und das bisherige Volume sichern und beibehalten. Im bisherigen Compose-Verzeichnis den Image-Tag in compose.yaml auf `robotsox/resolvia:0.8.5` ändern. Kein neues Setup ausführen. Den Volume-Namen im Ergebnis von `docker compose config --volumes` und die Zuordnung in compose.yaml prüfen. Nie `down -v` verwenden.
+Die bestehende .env, alle Schlüssel und das bisherige Volume sichern und beibehalten. Im bisherigen Compose-Verzeichnis den Image-Tag in compose.yaml auf `robotsox/resolvia:0.8.6` ändern. Kein neues Setup ausführen. Den Volume-Namen im Ergebnis von `docker compose config --volumes` und die Zuordnung in compose.yaml prüfen. Nie `down -v` verwenden.
 
 ```sh
 docker compose config --quiet

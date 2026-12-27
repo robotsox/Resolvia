@@ -28,6 +28,8 @@ export function queryLog(settings, dir, clock = Date.now) {
     failed = false,
     readers = 0
   const limit = () => settings.value.queryLimit ?? 250
+  // One extra entry tells the live view whether an older page exists.
+  const tailSize = () => limit() + (db ? 1 : 0)
   const cutoff = () =>
     clock() -
     3600000 *
@@ -82,7 +84,7 @@ export function queryLog(settings, dir, clock = Date.now) {
   }
   function trim() {
     const first = cutoff()
-    head = Math.max(head, recent.length - limit())
+    head = Math.max(head, recent.length - tailSize())
     while (head < recent.length && recent[head].time < first) head++
     if (head) recent.splice(0, head)
     head = 0
@@ -223,13 +225,13 @@ export function queryLog(settings, dir, clock = Date.now) {
       checkpoint()
       if (settings.value.logging) {
         let id = serial
-        while (id && recent.length < limit()) {
+        while (id && recent.length < tailSize()) {
           const rows = select.all(id, cutoff())
           if (!rows.length) break
           for (const row of rows) {
             recent.push(...decode(row.data).reverse())
             id = row.id - 1
-            if (recent.length >= limit()) break
+            if (recent.length >= tailSize()) break
           }
         }
         recent.reverse()
@@ -252,7 +254,7 @@ export function queryLog(settings, dir, clock = Date.now) {
     const row = { ...event, seq: ++serial }
     // Append in arrival order. Move old entries in batches, never shift the whole log per query.
     recent.push(row)
-    head = Math.max(head, recent.length - limit())
+    head = Math.max(head, recent.length - tailSize())
     if (head >= 256) {
       recent.splice(0, head)
       head = 0
@@ -388,6 +390,12 @@ export function queryLog(settings, dir, clock = Date.now) {
       return { rows, next, watch: cursor }
     }
     if (!db) return result(recent.filter(accept).reverse().slice(0, size), 0)
+    // Keep repeated first-page reads off the SQLite writer and the DNS hot path.
+    if (!before && !erasing && !failed) {
+      const matches = recent.filter(accept).reverse()
+      if (matches.length > size) return result(matches.slice(0, size), matches[size - 1].seq)
+      if (recent.length === serial) return result(matches, 0)
+    }
     flush()
     if (pending.length) throw Error('Abfrageprotokoll konnte nicht gespeichert werden.')
     // A cursor can point into the middle of a batch.

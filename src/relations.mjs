@@ -260,8 +260,9 @@ export function relationRows(filter, cutoff) {
 }
 
 // Replicas connect outbound only. Deliver one-time filters and upstream tests
-// over their authenticated statistics exchange. Never return individual queries.
-export function relationBroker(cluster, dns, hosts, available, archive, probe, snapshot) {
+// over their authenticated statistics exchange. Only explicit log jobs return rows.
+const streamed = (filter) => filter.clientStats || filter.queries
+export function relationBroker(cluster, dns, hosts, available, archive, probe, snapshot, queries) {
   const pending = new Map()
   const streams = new Map()
   let channel
@@ -275,7 +276,7 @@ export function relationBroker(cluster, dns, hosts, available, archive, probe, s
     function disconnect() {
       if (streams.get(node)?.disconnect !== disconnect) return
       streams.delete(node)
-      for (const task of pending.values()) if (task.filter.clientStats) task.sent.delete(node)
+      for (const task of pending.values()) if (streamed(task.filter)) task.sent.delete(node)
       close()
     }
     streams.set(node, { notify, disconnect })
@@ -298,11 +299,12 @@ export function relationBroker(cluster, dns, hosts, available, archive, probe, s
   function tasks(node, canProbe = true, streaming = false) {
     const jobs = []
     for (const [id, task] of pending) {
-      if (streaming && !task.filter.clientStats) continue
+      if (streaming && !streamed(task.filter)) continue
       if (task.filter.probe && !canProbe) continue
       if (task.nodes.has(node) && !task.sent.has(node)) {
         task.sent.add(node)
-        jobs.push({ id, filter: task.filter })
+        const filter = task.filter.queries ? { queries: task.filter.queries(node) } : task.filter
+        jobs.push({ id, filter })
       }
     }
     return jobs
@@ -320,7 +322,8 @@ export function relationBroker(cluster, dns, hosts, available, archive, probe, s
       if (typeof id !== 'string' || id.length !== 36 || exchange !== cluster.stats) return
       let data
       try {
-        if (filter?.eraseRetention) {
+        if (filter?.queries) data = await queries(filter.queries)
+        else if (filter?.eraseRetention) {
           const result = await dns.eraseRetention(filter.eraseRetention)
           data = { ...result, report: snapshot() }
         } else if (filter?.eraseClient) data = await dns.eraseClient(clientIdentity(filter.eraseClient))
@@ -332,7 +335,7 @@ export function relationBroker(cluster, dns, hosts, available, archive, probe, s
               : await dns.relations(relationFilter(filter), limit)
       } catch {}
       if (before !== generation || exchange !== cluster.stats) return
-      await exchange({ id, data }, '', false, 'result')
+      await exchange({ id, data }, '', false, filter?.queries ? 'query-result' : 'result')
     }
     // Follow-up clicks should not have to wait for another full report.
     // Only poll while a user is actively exploring relationships.
@@ -348,7 +351,7 @@ export function relationBroker(cluster, dns, hosts, available, archive, probe, s
         /* The regular report retries pending requests. */
       }
     }
-    if (before === generation && (!channel?.ready() || jobs.some((job) => !job.filter?.clientStats)))
+    if (before === generation && (!channel?.ready() || jobs.some((job) => !streamed(job.filter))))
       followUp = setTimeout(poll, 2000).unref()
   }
   async function lookup(input, progress) {
@@ -357,7 +360,7 @@ export function relationBroker(cluster, dns, hosts, available, archive, probe, s
     const local = cluster.state().name
     if (!view) return dns.relations(filter)
     if (view === local) return { ...(await dns.relations(filter, limit)), missing: [] }
-    check(filter.range === 'dashboard' && (view === '*' || hosts().includes(view)))
+    check(['dashboard', 'log'].includes(filter.range) && (view === '*' || hosts().includes(view)))
     const summary = relationRows(filter)
     const exchange = cluster.stats
     if (exchange) {
@@ -434,7 +437,7 @@ export function relationBroker(cluster, dns, hosts, available, archive, probe, s
         }
       }
       pending.set(id, { nodes, filter, sent: new Set(), finish })
-      if (filter.clientStats) for (const node of nodes) streams.get(node)?.notify()
+      if (streamed(filter)) for (const node of nodes) streams.get(node)?.notify()
     })
     try {
       await prepare()

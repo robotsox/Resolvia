@@ -205,6 +205,7 @@ function login(automatic = true) {
   dates = undefined
   query = filter = logFamily = ''
   logClient = logWatch = null
+  logScope = '*'
   logLive = true
   logSeq++
   clearTimeout(searchDelay)
@@ -611,7 +612,7 @@ async function openRelation(link) {
     alias: alias === 'true',
     ...(range === 'dashboard' && { period: state.period ?? period }),
     range: /^\d+$/.test(range) ? Number(range) : range,
-    view: ['dashboard', 'client', 'profiles'].includes(page) && range === 'dashboard' ? scope : '',
+    view: page === 'log' ? logScope : ['dashboard', 'client', 'profiles'].includes(page) && range === 'dashboard' ? scope : '',
   }
   if (insight.open) {
     const table = $('.detail-table')
@@ -639,7 +640,7 @@ async function explore(id, search = '', initialSort, relation) {
           : 'Abfrageverlauf'
   const outcomeLabel = relation?.outcome ? (outcome === 'allowed' ? ' · Zugelassen' : ' · Blockiert') : ''
   const selected = relation ? relation.view : scope
-  const data = page === 'client' ? clientReport : selected ? state.dashboard?.data : state
+  const data = page === 'client' ? clientReport : selected && page !== 'log' ? state.dashboard?.data : state
   if (!data) return
   const hours = Math.min(...['domainHours', 'clientHours', 'queryHours'].map((k) => state.config[k] ?? 24))
   const subtitle = relation
@@ -651,7 +652,7 @@ async function explore(id, search = '', initialSort, relation) {
       : timings
         ? periodText() + ' · bis zu 50 erfolgreiche Messungen je Knoten und Upstream'
         : periodText() + ' · ' + intervalText()
-  insight.innerHTML = `<div class="rv-line"><div><h2 id="detailTitle">${title}${outcomeLabel}</h2><p>${esc(selected ? scopeName() : state.cluster.name)} · ${subtitle} · Stand ${clock(Date.now())}</p></div><button class="btn" aria-label="Schließen" autofocus>${icon('close')}</button></div><div id="detailView">Wird geladen …</div>`
+  insight.innerHTML = `<div class="rv-line"><div><h2 id="detailTitle">${title}${outcomeLabel}</h2><p>${esc(selected === '*' ? 'Gesamter Cluster' : selected || state.cluster.name)} · ${subtitle} · Stand ${clock(Date.now())}</p></div><button class="btn" aria-label="Schließen" autofocus>${icon('close')}</button></div><div id="detailView">Wird geladen …</div>`
   insight.querySelector('button').onclick = () => insight.close()
   const view = $('#detailView')
   if (!insight.open) insight.showModal()
@@ -1127,6 +1128,7 @@ function groupEditor(p = {}) {
 }
 let activeClient, clientReport
 function openClient(name, alias) {
+  if (page === 'log') scope = logScope
   insight.close()
   activeClient = { name, alias }
   if (location.hash === '#client') {
@@ -2337,10 +2339,12 @@ function queryRow(e) {
     <td class="query-client">${icon('clients')}${logClientInfo(e)}${e.deviceLabel ? '<small>' + esc(e.deviceLabel) + '</small>' : ''}${e.profile ? badge(e.profile, 'cached') : ''}</td>
     <td class="query-type">${esc(e.type)}<small>${esc(e.protocol)}</small></td>
     <td class="query-status">${badge(status, e.kind)}${e.stale ? badge('Abgelaufen', 'warning') : e.fallback ? badge('Ersatzserver') : e.kind === 'cached' && e.status === 'NXDOMAIN' ? badge('NXDOMAIN') : ''}<small>${num(e.ms)} ms</small></td>
-    <td class="query-time">${queryTime.format(e.time)}<small>${queryDate.format(e.time)}</small></td>
+    <td class="query-time">${queryTime.format(e.time)}<small>${queryDate.format(e.time)}</small>${page === 'log' && logScope ? '<small class="text-primary text-break">' + esc(e.node ?? state.cluster.name) + '</small>' : ''}</td>
   </tr>`
 }
 let logClient = null,
+  logScope = '*',
+  logNext = 0,
   logFamily = '',
   logLive = true,
   logWatch,
@@ -2361,7 +2365,8 @@ function logOptions(node, rows = []) {
   for (const device of state.config.devices) add(device.name)
   for (const { ip } of state.config.clientLabels ?? []) add(ip)
   for (const [name, , alias] of rows) add(name, alias)
-  for (const event of state.log ?? []) add(event.client, event.publicName)
+  if (!logScope || logScope === '*' || logScope === state.cluster.name)
+    for (const event of state.log ?? []) add(event.client, event.publicName)
   for (const opt of node.options) {
     if (opt.value && !options.has(opt.value)) options.set(opt.value, opt.text)
   }
@@ -2375,14 +2380,16 @@ function logOptions(node, rows = []) {
 }
 async function loadLogClients() {
   const node = $('#logClient')
+  const view = logScope
+  node.replaceChildren()
   logOptions(node)
   try {
-    const data = await api('rankings?period=96')
-    if (!node.isConnected || !state) return
+    const data = await api('rankings?period=96' + (view && view !== state.cluster.name ? '&view=' + encodeURIComponent(view) : ''))
+    if (!node.isConnected || !state || view !== logScope) return
     Object.assign(state.clientNames, data.clientNames)
     logOptions(node, data.leaders[0])
   } catch {
-    if (node.isConnected) notify('Die Clientliste ist unvollständig.')
+    if (node.isConnected && view === logScope) notify('Die Clientliste ist unvollständig.')
   }
 }
 function liveStatus() {
@@ -2410,7 +2417,12 @@ async function records(reset = false, poll = false) {
   }
   liveStatus()
   logBusy = true
+  if (!poll) {
+    logNext = 0
+    target.textContent = 'Abfragen werden geladen …'
+  }
   const params = {
+    view: logScope,
     before: logCursors.at(-1),
     search: query,
     kind: filter,
@@ -2420,10 +2432,11 @@ async function records(reset = false, poll = false) {
     watch: logWatch,
   }
   try {
-    const { rows, next, clientNames, watch, unchanged } = await api('queries', params)
+    const { rows, next, clientNames, watch, unchanged, missing = [] } = await api('queries', params)
     if (seq !== logSeq || !target.isConnected) return
     logWatch = watch
     if (unchanged) return
+    logNext = next
     Object.assign(state.clientNames, clientNames)
     const options = $('#logClient')
     const known = new Set(Array.from(options.options, (o) => o.value))
@@ -2434,13 +2447,19 @@ async function records(reset = false, poll = false) {
         options.add(new Option(row.client + (row.publicName ? ' · DoH-Pfad' : ''), key))
       }
     }
-    target.innerHTML =
-      (!rows.length && next
+    const warning = missing.length
+      ? '<div class="alert alert-warning py-2" role="status">Keine Daten von ' + esc(missing.join(', ')) +
+        '. Prüfe die Verbindung und die Version der Knoten (ab 0.8.6).</div>'
+      : ''
+    const content = !rows.length && missing.length && !next
+      ? empty('Für diese Auswahl liegen keine Abfragen vor.')
+      : !rows.length && next
         ? empty('Keine Treffer in diesem Abschnitt. Mit „Weiter“ ältere Abfragen durchsuchen.')
-        : table(rows)) +
+        : table(rows)
+    target.innerHTML = warning + content +
       `<div class="toolbar logPages"><small>Seite ${logCursors.length} · ${num(rows.length)} Einträge</small>
       ${logCursors.length > 1 ? button('logNew', 'Neueste') + button('logPrev', 'Zurück') : ''}
-      ${next ? button('logNext', 'Weiter', '', '', next) : ''}</div>`
+      ${next ? button('logNext', 'Weiter') : ''}</div>`
   } catch (e) {
     if (seq === logSeq) {
       logWatch = null
@@ -2653,10 +2672,22 @@ function retention() {
   )
 }
 function logs() {
+  const local = state.cluster.name
+  const nodes = state.hosts?.length ? state.hosts : [local]
+  if (state.cluster.role === 'single') logScope = ''
+  else if (!nodes.includes(logScope)) logScope = '*'
+  const selector = logScope
+    ? `<label class="form-label mb-0" for="logScope">Knoten</label>
+      <select class="form-select w-auto mw-100" id="logScope">
+        ${['*', ...nodes].map((node) =>
+          `<option value="${esc(node)}" ${logScope === node ? 'selected' : ''}>${node === '*' ? 'Gesamter Cluster' : esc(node) + (node === local ? ' (lokal)' : '')}</option>`
+        ).join('')}
+      </select>`
+    : badge(local, 'cached')
   return (
     card(
       'DNS-Abfragen',
-      `<div class="d-flex gap-2 flex-wrap align-items-center mb-3">${badge(state.cluster.name, 'cached')}<span id="logStatus" class="text-secondary"></span>${button('logLive', 'Pausieren', '', 'btn-sm ms-auto')}</div>
+      `<div class="d-flex gap-2 flex-wrap align-items-center mb-3">${selector}<span id="logStatus" role="status" class="text-secondary"></span>${button('logLive', 'Pausieren', '', 'btn-sm ms-auto')}</div>
       <div class="row g-2 mb-3">
       <div class="col-12 col-md-6 col-xl-3"><label class="form-label" for="logClient">Client</label><select class="form-select" id="logClient"></select></div>
       <div class="col-12 col-md-6 col-xl-4"><label class="form-label" for="search">Suche</label><input class="form-control" id="search" placeholder="Domain, IP, Client, Gruppe oder Liste" maxlength="255" value="${esc(query)}"></div>
@@ -2677,9 +2708,9 @@ function logs() {
       )
         .map(([key, label]) => `<option value="${key}" ${filter === key ? 'selected' : ''}>${label}</option>`)
         .join('')}</select></div></div>
-      <p class="text-secondary small">Hier siehst du die Anfragen dieses Knotens. IPv4 und IPv6 beziehen sich auf die Verbindung des Clients. Ein Klick auf eine öffentliche IP fragt das gekürzte Netz bei RIPEstat ab.</p>
+      <p class="text-secondary small">IPv4 und IPv6 beziehen sich auf die Verbindung des Clients. Ein Klick auf eine öffentliche IP fragt das gekürzte Netz bei RIPEstat ab.</p>
       <div id="records" aria-live="polite">Abfragen werden geladen …</div>`,
-      readonly() ? button('clearLog', 'Gesamtes Protokoll leeren', 'trash', 'btn-sm') : '',
+      readonly() && logScope === local ? button('clearLog', 'Lokales Protokoll leeren', 'trash', 'btn-sm') : '',
     ) +
     card(
       'Protokollierung',
@@ -4612,6 +4643,7 @@ document.addEventListener('click', async (e) => {
         void showIP(id, btn)
         break
       case 'clientLog':
+        logScope = scope
         logClient = { ...activeClient }
         query = filter = logFamily = ''
         logLive = true
@@ -4634,7 +4666,8 @@ document.addEventListener('click', async (e) => {
         $('#search')?.scrollIntoView({ block: 'center' })
         break
       case 'logNext':
-        logCursors.push(Number(id))
+        if (!logNext) break
+        logCursors.push(logNext)
         await records()
         $('#search')?.scrollIntoView({ block: 'center' })
         break
@@ -4950,6 +4983,11 @@ document.addEventListener('change', (e) => {
       e.target.value = String(period)
       pickDates()
     } else void setPeriod(Number(e.target.value))
+  }
+  if (e.target.id === 'logScope') {
+    logScope = e.target.value
+    render()
+    $('#logScope')?.focus()
   }
   if (e.target.id === 'logFamily') {
     logFamily = e.target.value

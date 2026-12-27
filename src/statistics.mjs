@@ -1,3 +1,4 @@
+import { clusterLog, logFragment } from './cluster-log.mjs'
 import { checkedAddress, rememberAddress } from './public-ip.mjs'
 import { clusterProbes } from './cluster-probes.mjs'
 import { grid, bounds, interval } from './period.mjs'
@@ -449,7 +450,9 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
     archived,
     (servers) => probes.local(servers),
     () => local(true, 96, true),
+    async (input) => logFragment(await dns.queryPage(input)),
   )
+  const queries = clusterLog(cluster, dns, config, hosts, (node) => peers.get(node)?.queries && available(node), broker)
   const probes = clusterProbes(cluster, config, dns, hosts, broker, (node) => {
     const peer = peers.get(node)
     if (!peer) return
@@ -644,6 +647,7 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
       hints: config.value.warmup ? warmList(input.hints) : [],
       archive: input.archive === 1,
       probe: input.probe === 1,
+      queries: relations && input.queries === 1,
       canEraseRetention: relations && input.eraseRetention === 1,
       canErase: relations && input.eraseClient === 1,
       relations,
@@ -667,6 +671,7 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
         performance: brief(),
         ...(config.value.warmup && { hints: dns.hints() }),
         relations: 1,
+        queries: 1,
         ...(exchangeStats.stream && { jobStream: 1 }),
         eraseClient: 1,
         eraseRetention: 1,
@@ -752,6 +757,7 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
     view,
     forget,
     lookup: broker.lookup,
+    queries,
     subscribe: broker.subscribe,
     eraseClient,
     eraseRetention,

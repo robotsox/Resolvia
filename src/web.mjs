@@ -112,6 +112,7 @@ export function web({
   const canProbe = limiter(40, 60000),
     canBenchmark = limiter(10, 60000),
     canChallenge = limiter(50, 60000),
+    canLogResult = limiter(6000, 60000),
     canReport = limiter(600, 60000),
     canPoll = limiter(3500, 60000),
     canRedeem = limiter(60, 60000),
@@ -210,6 +211,12 @@ export function web({
           if (!authorized()) return error(403, 'Kein Zugriff')
           return send(200, { jobs: stats.tasks(node) })
         }
+        if (url.searchParams.get('operation') === 'query-result') {
+          if (!canLogResult()) return error(429, 'Zu viele Anfragen')
+          const data = await read(req, 1024 * 1024)
+          if (!authorized()) return error(403, 'Kein Zugriff')
+          return send(200, stats.deliver(node, JSON.parse(data)))
+        }
         if (!canReport()) return error(429, 'Zu viele Anfragen')
         const data = await read(req, 4 * 1024 * 1024)
         if (!authorized()) return error(403, 'Kein Zugriff')
@@ -239,9 +246,17 @@ export function web({
           return send(200, result)
         }
         if (operation === 'result') return send(200, stats.deliver(node, JSON.parse(data)))
+        if (operation === 'queries') {
+          const input = JSON.parse(data)
+          const membership = cluster.identity
+          if (!input.view || !stats.hosts().includes(node)) return error(400, 'Ungültige Ansicht')
+          const result = await stats.queries(input, true)
+          if (!authorized() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
+          return send(200, result)
+        }
         if (operation === 'lookup') {
           const filter = JSON.parse(data)
-          if (!filter.view || filter.range !== 'dashboard') return error(400, 'Ungültige Ansicht')
+          if (!filter.view || !['dashboard', 'log'].includes(filter.range)) return error(400, 'Ungültige Ansicht')
           const result = await stats.lookup(filter)
           if (!authorized()) return error(403, 'Kein Zugriff')
           return send(200, result)
@@ -530,7 +545,9 @@ export function web({
       }
       if (path === '/api/queries' && post) {
         const membership = cluster.identity
-        const rows = await dns.queryPage(await json())
+        const input = await json()
+        if (membership !== cluster.identity) return error(403, 'Kein Zugriff')
+        const rows = await (stats?.queries ? stats.queries(input) : dns.queryPage(input))
         if (!authenticated() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
         return send(200, decorate(rows))
       }

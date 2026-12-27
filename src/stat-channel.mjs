@@ -10,7 +10,9 @@ export function statsTransport(download, origin, name, token, allowPrivate) {
       token,
       json,
       allowPrivate,
-      timeout: operation === 'dnssec' ? 42000 : ['lookup', 'history'].includes(operation) ? 30000 : 4000,
+      timeout: operation === 'dnssec' ? 42000
+        : ['lookup', 'history'].includes(operation) ? 30000
+          : operation === 'queries' ? 8000 : 4000,
       limit: 1024 * 1024,
       ...options,
     })
