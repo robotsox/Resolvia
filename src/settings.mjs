@@ -1,3 +1,4 @@
+import { localLists, saveLists, readSnapshot, writeSnapshot, removeLists } from './list-store.mjs'
 import { normalizeRouting, changeProfile, compileProfiles } from './profiles.mjs'
 import { changeZone, normalizeZones } from './zones.mjs'
 import { displayNames } from './client-names.mjs'
@@ -55,10 +56,29 @@ function serialized(config) {
 function store(path, value) {
   if (!path) return
   const tmp = path + '.tmp'
-  writeFileSync(tmp, JSON.stringify(value), { mode: 0o600 })
+  writeFileSync(tmp, JSON.stringify(value), { mode: 0o600, flush: true })
   renameSync(tmp, path)
 }
 
+// A replica can later leave the cluster. Keep its local lists independent
+// and migrate inactive policies once, without applying them to the resolver.
+export function migrateLocalPolicies(dir, includeReplica) {
+  try {
+    const local = join(dir, 'config.json')
+    if (existsSync(local)) {
+      const cfg = JSON.parse(readFileSync(local, 'utf8'))
+      if (cfg.lists?.length && !cfg.listRefs) localLists(dir, local)
+    }
+    const path = join(dir, 'replica.json')
+    if (includeReplica && existsSync(path)) {
+      const data = JSON.parse(readFileSync(path, 'utf8'))
+      if (data.entries && data.config?.lists?.length)
+        readSnapshot(dir, 'replica', data, (v) => store(path, v))
+    }
+  } catch {
+    console.warn('Inaktive Listen bleiben zur Prüfung im bisherigen Format.')
+  }
+}
 export function settings(dir, allowPrivate = false, download = httpsData, replica = false) {
   if (dir) mkdirSync(dir, { recursive: true, mode: 0o700 })
   const file = dir && join(dir, 'config.json')
@@ -69,6 +89,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     access = null
   function localConfig(read) {
     const value = read && file && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { ...defaults }
+    delete value.listRefs
     value.devices ??= []
     value.zones = normalizeZones(value.zones)
     value.clientLabels = displayNames(value.clientLabels)
@@ -88,7 +109,16 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
   config.rewrites = policy.rules
   const cache = new Map(),
     sizes = new Map()
-  const path = (id) => dir && join(dir, id + '.json')
+  let refs = {}
+  function storeLocal(next, changed) {
+    if (!file) return
+    if (!changed) return store(file, { ...serialized(next), listRefs: refs })
+    const entries = Object.fromEntries(next.lists.map(({ id }) => [id, changed.get(id)]))
+    saveLists(dir, 'local', entries, (versions) => {
+      store(file, { ...serialized(next), listRefs: versions })
+      refs = versions
+    })
+  }
   const busy = new Set()
   let denied,
     allowed,
@@ -120,7 +150,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
       ? compileRewrites(changes.rewrites, next.devices)
       : policy
     next.rewrites = rewrites.rules
-    store(file, serialized(next))
+    storeLocal(next, next.lists.length !== config.lists.length ? cache : null)
     policy = rewrites
     config = next
     selectProfile = select
@@ -139,14 +169,17 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     cache.set(id, entries)
     sizes.set(id, bytes)
   }
-  function localLists(value) {
-    return value.lists.map(({ id }) => [id, JSON.parse(readFileSync(path(id), 'utf8'))])
+  function loadLocal() {
+    const data = localLists(dir, file)
+    refs = data.refs
+    return Object.entries(data.entries)
   }
-  for (const [id, entries] of localLists(config)) remember(id, entries)
+  if (!replica) for (const [id, entries] of loadLocal()) remember(id, entries)
+  else if (dir) migrateLocalPolicies(dir, false)
   function restoreLocal(disconnect) {
     // Validate the previous local files before committing the role change.
     const next = localConfig(true)
-    const lists = localLists(next)
+    const lists = loadLocal()
     if (
       !Array.isArray(next.deny) ||
       !Array.isArray(next.allow) ||
@@ -169,6 +202,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     rebuild()
     try {
       if (existsSync(replicaFile)) unlinkSync(replicaFile)
+      removeLists(dir, 'replica')
     } catch {
       return false
     }
@@ -222,7 +256,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     }
     const rewrites = compileRewrites(next.rewrites, next.devices)
     if (replicaFile && persist && (beforeApply || installed || !existsSync(replicaFile)))
-      store(replicaFile, snapshot)
+      writeSnapshot(dir, 'replica', snapshot, (value) => store(replicaFile, value))
     if (beforeApply) beforeApply()
     policy = rewrites
     next.rewrites = rewrites.rules
@@ -241,7 +275,14 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     installed = true
     rebuild()
   }
-  if (replica && existsSync(replicaFile)) install(JSON.parse(readFileSync(replicaFile, 'utf8')))
+  if (replica && existsSync(replicaFile))
+    install(
+      readSnapshot(dir, 'replica', JSON.parse(readFileSync(replicaFile, 'utf8')), (value) =>
+        store(replicaFile, value),
+      ),
+      undefined,
+      false,
+    )
   else rebuild()
 
   async function refresh(id, addition) {
@@ -266,14 +307,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
         error: null,
       }
       const lists = addition ? [...config.lists, item] : config.lists.map((l) => (l.id === id ? item : l))
-      store(path(id), entries)
-      try {
-        store(file, serialized({ ...config, lists }))
-      } catch (error) {
-        if (addition) unlinkSync(path(id))
-        else store(path(id), cache.get(id))
-        throw error
-      }
+      storeLocal({ ...config, lists }, new Map(cache).set(id, entries))
       remember(id, entries, bytes)
       config = { ...config, lists }
       rebuild()
@@ -498,7 +532,6 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
           })
           cache.delete(id)
           sizes.delete(id)
-          if (dir) unlinkSync(path(id))
         }
         break
       default:

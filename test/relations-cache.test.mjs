@@ -1,6 +1,7 @@
+import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { queryLog } from '../src/query-log.mjs'
@@ -134,7 +135,7 @@ test('Verschlüsselte DNS-Antworten behalten Restlaufzeit, ID, Treffer und LRU �
   time += 12000
   dns.checkpoint()
   dns.closeQueries()
-  const raw = readFileSync(join(dir, 'cache', 'part-0.enc'))
+  const raw = readFileSync(join(dir, 'cache', 'answers.sqlite'))
   assert(!raw.includes('first') && !raw.includes('1.2.3.4'))
   await cfg.update({ action: 'cacheLimit', cacheLimit: 1 })
   dns = open()
@@ -177,7 +178,11 @@ test('Beschädigter Cache, geänderte Upstreams und neue Blockregeln liefern kei
     await dns.answer(makeQuery('first.test'), 'DoH')
     dns.checkpoint()
     dns.closeQueries()
-    if (action === 'damage') writeFileSync(join(dir, 'cache', 'part-0.enc'), 'oops')
+    if (action === 'damage') {
+      const db = new DatabaseSync(join(dir, 'cache', 'answers.sqlite'))
+      db.exec("UPDATE answers SET data=x'001122'")
+      db.close()
+    }
     if (action === 'policy') await cfg.update({ action: 'upstreams', upstreams: ['tls://new.test'] })
     if (action === 'blocked') await cfg.update({ action: 'rules', deny: 'first.test', allow: '' })
   }

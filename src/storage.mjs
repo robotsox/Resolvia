@@ -16,9 +16,10 @@ export function storage(dir, secret, name = 'failover', keyName = name) {
     return readFileSync(keyFile)
   }
   return {
-    load() {
-      if (!existsSync(file)) return null
-      const data = readFileSync(file)
+    load(temporary = false) {
+      const path = temporary === true ? file + '.tmp' : file
+      if (!existsSync(path)) return null
+      const data = readFileSync(path)
       const cipher = createDecipheriv('aes-256-gcm', key(), data.subarray(0, 12))
       cipher.setAuthTag(data.subarray(12, 28))
       return JSON.parse(Buffer.concat([cipher.update(data.subarray(28)), cipher.final()]).toString())

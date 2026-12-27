@@ -30,18 +30,22 @@ export class AnswerCache extends Map {
     this.#preloaded.delete(key)
     this.cold.delete(key)
     this.hot.delete(key)
-    return super.delete(key)
+    const removed = super.delete(key)
+    if (removed) this.changed?.(key)
+    return removed
   }
   clear() {
     this.#preloaded.clear()
     this.cold.clear()
     this.hot.clear()
     super.clear()
+    this.resetChanges?.()
   }
   set(key, value) {
     if (value.preloaded) this.#preloaded.add(key)
     else this.#preloaded.delete(key)
     super.set(key, value)
+    this.changed?.(key)
     if (!this.hot.has(key)) this.cold.add(key)
     return this
   }

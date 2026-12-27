@@ -1,7 +1,6 @@
-import { mkdirSync, readdirSync, unlinkSync } from 'node:fs'
+import { archiveStore } from './archive-store.mjs'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
-import { storage } from './storage.mjs'
 import { grid, interval } from './period.mjs'
 import { topRows, domainRanks, clientKey } from './statistics.mjs'
 
@@ -38,8 +37,7 @@ export function historyStore(settings, dir, clock = Date.now) {
     minutes = new Map(),
     rankings = new Map()
   const folder = dir && join(dir, 'statistics')
-  const file = folder && storage(folder, undefined, 'statistics')
-  const bucket = (key, kind) => storage(folder, undefined, kind + '-' + key, 'statistics')
+  let file
   const dirty = new Set(),
     saved = new Map()
   let firstMinute = Math.floor(clock() / 60000)
@@ -82,7 +80,7 @@ export function historyStore(settings, dir, clock = Date.now) {
       for (const kind of categories) if (key < limit[kind] || key > limit.now) row[kind].clear()
       if (key < limit.now - 95) {
         rankings.delete(key)
-        dirty.delete(key)
+        if (!history.has(key)) dirty.delete(key)
       }
     }
     return limit
@@ -91,32 +89,32 @@ export function historyStore(settings, dir, clock = Date.now) {
     const limit = prune()
     if (!file) return
     try {
-      for (const [key, kinds] of saved) {
-        for (const kind of kinds) {
-          if (!clear && key >= limit[kind] && key <= limit.now) continue
-          bucket(key, kind).remove()
-          kinds.delete(kind)
+      const expired = []
+      for (const [key, kinds] of saved)
+        for (const kind of kinds) if (clear || key < limit[kind] || key > limit.now) expired.push([key, kind])
+      if (!changed && !expired.length) return
+      const written = []
+      file.checkpoint(limit, history, dirty, minutes, firstMinute, () => {
+        for (const [key, kind] of expired) file.remove(key, kind)
+        for (const key of dirty) {
+          const row = rankings.get(key)
+          if (!row) continue
+          for (const kind of categories) {
+            if (!row[kind].size) continue
+            saveRank(key, kind, row[kind])
+            written.push([key, kind])
+          }
         }
+      })
+      for (const [key, kind] of expired) {
+        const kinds = saved.get(key)
+        kinds.delete(kind)
         if (!kinds.size) saved.delete(key)
       }
-      if (!changed) return
-      for (const key of dirty) {
-        const row = rankings.get(key)
-        if (!row) continue
-        for (const kind of categories) {
-          if (!row[kind].size) continue
-          saveRank(key, kind, row[kind])
-          if (!saved.has(key)) saved.set(key, new Set())
-          saved.get(key).add(kind)
-        }
+      for (const [key, kind] of written) {
+        if (!saved.has(key)) saved.set(key, new Set())
+        saved.get(key).add(kind)
       }
-      file.save({
-        version: 1,
-        history: Array.from(history, ([key, v]) => [key, ...fields.map((f) => v[f])]),
-        profiles: Array.from(history, ([k, v]) => [k, v.profiles]).filter(([, v]) => v),
-        minutes: [...minutes],
-        firstMinute,
-      })
       dirty.clear()
       changed = failed = false
     } catch {
@@ -124,47 +122,24 @@ export function historyStore(settings, dir, clock = Date.now) {
     }
   }
   function saveRank(key, kind, values) {
-    bucket(key, kind).save({
+    file.saveRank(
       key,
-      kind, // Older versions read the first two fields as a Map entry.
-      values: Array.from(values, ([label, value]) =>
-        Array.isArray(value) ? [label, ...value] : [label, value],
-      ),
-    })
+      kind,
+      Array.from(values, ([label, value]) => (Array.isArray(value) ? [label, ...value] : [label, value])),
+    )
   }
   function loadRank(key, kind) {
-    const row = bucket(key, kind).load()
-    if (row?.key !== key || row.kind !== kind || row.values.length > 1000) throw Error()
-    return new Map(row.values.map(([label, ...values]) => [label, values.length === 1 ? values[0] : values]))
+    const rows = file.rank(key, kind)
+    if (rows.length > 1000) throw Error()
+    return new Map(rows.map(([label, ...values]) => [label, values.length === 1 ? values[0] : values]))
   }
-  if (file) {
+  if (folder) {
     try {
-      mkdirSync(folder, { recursive: true, mode: 0o700 })
-      let data
-      try {
-        data = file.load()
-      } catch {
-        // A damaged counter file must not disable expiry of older rankings.
-        warn()
-      }
-      if (data?.version === 1) {
-        for (const [key, ...values] of data.history)
-          history.set(key, Object.fromEntries(fields.map((field, i) => [field, values[i] ?? 0])))
-        for (const [k, v] of data.profiles ?? []) if (history.has(k)) history.get(k).profiles = v
+      file = archiveStore(folder, fields)
+      const data = file.load(history, saved)
+      if (data) {
         for (const [key, value] of data.minutes) minutes.set(key, value)
-        // Older versions retained a single hour. Don't invent older zero counts.
         firstMinute = data.firstMinute ?? Math.min(firstMinute, ...minutes.keys())
-      }
-      for (const name of readdirSync(folder)) {
-        if (/^(statistics|(?:clients|domains|upstreams)-\d+)\.enc\.tmp$/.test(name)) {
-          unlinkSync(join(folder, name))
-          continue
-        }
-        const match = /^(clients|domains|upstreams)-(\d+)\.enc$/.exec(name)
-        if (!match) continue
-        const key = Number(match[2])
-        if (!saved.has(key)) saved.set(key, new Set())
-        saved.get(key).add(match[1])
       }
       checkpoint()
       const { now } = limits()
@@ -188,6 +163,7 @@ export function historyStore(settings, dir, clock = Date.now) {
     const key = Math.floor(time / interval)
     if (!history.has(key)) history.set(key, empty())
     changed = true
+    if (file) dirty.add(key)
     return history.get(key)
   }
   function record(event, eligible) {
@@ -208,7 +184,6 @@ export function historyStore(settings, dir, clock = Date.now) {
     const minute = Math.floor(event.time / 60000)
     minutes.set(minute, (minutes.get(minute) ?? 0) + 1)
     if (!settings.value.logging) return
-    if (file) dirty.add(key)
     if (!rankings.has(key)) rankings.set(key, groups())
     return rankings.get(key)
   }
@@ -396,7 +371,7 @@ export function historyStore(settings, dir, clock = Date.now) {
           const values = rankings.get(key)?.clients ?? rows
           if (values.size) saveRank(key, 'clients', values)
           else {
-            bucket(key, 'clients').remove()
+            file.remove(key, 'clients')
             kinds.delete('clients')
             if (!kinds.size) saved.delete(key)
           }
@@ -416,6 +391,7 @@ export function historyStore(settings, dir, clock = Date.now) {
     checkpoint(true)
   }
   return {
+    close: () => file?.close(),
     history,
     minutes,
     get firstMinute() {

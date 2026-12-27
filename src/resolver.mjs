@@ -128,7 +128,6 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     hot.clear()
     generation++
     latestHit = undefined
-    transfer?.discard()
     const before = cache.size
     if (name === undefined) {
       cache.clear()
@@ -136,6 +135,8 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       workers.clear()
     } else for (const [key, item] of cache) if (item.name === name) cache.delete(key)
     upstreams = scope()
+    if (name === undefined) transfer?.discard()
+    else transfer?.save()
     return before - cache.size
   }
   function reconcile() {
@@ -468,6 +469,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       if (age < hit.ttl && (!hit.expires || hit.expires > Date.now())) {
         dnssec = hit.dnssec
         hit.hits++
+        cache.changed?.(key)
         if (
           hit.hits >= 3 &&
           !profile &&
@@ -821,12 +823,16 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       closePool()
       transport?.close()
     },
-    closeQueries: queries.close,
+    closeQueries() {
+      queries.close()
+      stats.close()
+      transfer?.close()
+    },
     dayRanks: stats.dayRanks,
     checkpoint(includeCache = true) {
-      if (includeCache && transfer) {
+      if (transfer) {
         prune()
-        transfer.save()
+        transfer.save(!includeCache)
       }
       queries.checkpoint()
       stats.checkpoint()

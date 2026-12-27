@@ -266,9 +266,11 @@ export function queryLog(settings, dir, clock = Date.now) {
     let id = serial
     readers++
     try {
-      if (filter.clientStats && index) {
+      if ((filter.clientStats || filter.field === 'domain') && index) {
         if (erasing) throw Error('Client wird gelöscht.')
-        const data = await report(filter, max)
+        const data = filter.clientStats
+          ? await report(filter, max)
+          : await index.read(filter, first, max, Number.isFinite(end) ? end : Number.MAX_SAFE_INTEGER)
         if (version !== epoch || config !== settings.value || !db)
           throw Error('Protokoll geändert. Bitte erneut suchen.')
         if (data) return data
@@ -393,6 +395,7 @@ export function queryLog(settings, dir, clock = Date.now) {
     status: () => ({
       ...writer?.status(),
       clientPartsPending: index?.status(),
+      domainBatchesPending: index?.domains(),
       pending: pending.length,
       failed,
     }),

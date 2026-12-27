@@ -143,7 +143,9 @@ try {
   }
   console.log('Während des Aufbaus')
   await run('*')
-  await ready(() => logs.every((log) => log.status().clientPartsPending === 0))
+  await ready(() =>
+    logs.every((log) => log.status().clientPartsPending === 0 && log.status().domainBatchesPending === 0),
+  )
   console.log('Import und Index', Math.round(performance.now() - start), 'ms')
   const hour = { from: end - 3600000, to: end }
   for (let i = 0; i < 3; i++) {

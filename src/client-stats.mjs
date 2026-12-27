@@ -26,8 +26,33 @@ function install(db) {
       ${mark('old')} END;
     COMMIT;`)
 }
+// Index only opaque domain tags and batch numbers. Keep the queue separate
+// from client_parts so upgrading does not rebuild existing client summaries.
+function installDomains(db) {
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='domain_refs'").get()) return
+  db.exec(`BEGIN IMMEDIATE;
+  CREATE TABLE domain_refs(tag BLOB,batch INTEGER,PRIMARY KEY(tag,batch)) WITHOUT ROWID;
+  CREATE INDEX domain_batch ON domain_refs(batch);
+  CREATE TABLE domain_dirty(batch INTEGER PRIMARY KEY,revision BLOB NOT NULL);
+  INSERT INTO domain_dirty SELECT id,randomblob(16) FROM batches;
+  CREATE TRIGGER domain_insert AFTER INSERT ON batches BEGIN
+    INSERT INTO domain_dirty VALUES(new.id,randomblob(16))
+      ON CONFLICT(batch) DO UPDATE SET revision=excluded.revision;
+  END;
+  CREATE TRIGGER domain_update AFTER UPDATE ON batches BEGIN
+    DELETE FROM domain_refs WHERE batch=old.id;
+    INSERT INTO domain_dirty VALUES(new.id,randomblob(16))
+      ON CONFLICT(batch) DO UPDATE SET revision=excluded.revision;
+  END;
+  CREATE TRIGGER domain_delete AFTER DELETE ON batches BEGIN
+    DELETE FROM domain_refs WHERE batch=old.id;
+    DELETE FROM domain_dirty WHERE batch=old.id;
+  END;
+  COMMIT;`)
+}
 export function clientIndex(db, path, key) {
   install(db)
+  installDomains(db)
   const worker = new Worker(new URL('./client-stats.mjs', import.meta.url), {
     workerData: { job: 'client-stats', path, key },
     execArgv: [],
@@ -49,15 +74,17 @@ export function clientIndex(db, path, key) {
       if (!requests.size) worker.unref()
     })
   worker.unref()
+  const domainCount = db.prepare('SELECT count(*) AS n FROM domain_dirty')
   const count = db.prepare('SELECT count(*) AS n FROM client_dirty')
   return {
+    domains: () => (stopped ? null : domainCount.get().n),
     status: () => (stopped ? null : count.get().n),
-    read(filter, cutoff, max) {
+    read(filter, cutoff, max, end) {
       if (stopped) return null
       return new Promise((resolve) => {
         requests.set(++id, resolve)
         worker.ref()
-        worker.postMessage({ id, filter, cutoff, max })
+        worker.postMessage({ id, filter, cutoff, max, end })
       })
     },
     close() {
@@ -132,7 +159,39 @@ if (parentPort && workerData?.job === 'client-stats') {
     db.exec('COMMIT')
     return valid
   }
-  function read({ filter, cutoff, max }) {
+  const domainTag = (name) => derive('domain/' + name).subarray(0, 16)
+  const nextDomains = db.prepare(
+    'SELECT d.batch,d.revision,b.data FROM domain_dirty d JOIN batches b ON b.id=d.batch ORDER BY d.batch LIMIT 8',
+  )
+  const complete = db.prepare('DELETE FROM domain_dirty WHERE batch=? AND revision=?')
+  const addDomain = db.prepare('INSERT INTO domain_refs VALUES(?,?)')
+  const matches = db.prepare(`SELECT data FROM batches WHERE id IN
+    (SELECT batch FROM domain_refs WHERE tag=? UNION ALL SELECT batch FROM domain_dirty)
+    AND last>=? AND first<? ORDER BY id DESC`)
+  function buildDomains() {
+    const rows = nextDomains.all()
+    if (!rows.length) return false
+    const tags = rows.map(({ data }) =>
+      Array.from(new Set(unpack(data, key).map((e) => e.domain)), domainTag),
+    )
+    db.exec('BEGIN IMMEDIATE')
+    rows.forEach(({ batch, revision }, i) => {
+      if (complete.run(batch, revision).changes) for (const tag of tags[i]) addDomain.run(tag, batch)
+    })
+    db.exec('COMMIT')
+    return true
+  }
+  function read({ filter, cutoff, max, end }) {
+    if (filter.field === 'domain') {
+      const summary = relationRows(filter)
+      // One SQLite snapshot includes unfinished batches. Always check the
+      // original name, outcome and timestamps inside the authenticated data.
+      for (const row of matches.iterate(domainTag(filter.name), cutoff, end)) {
+        for (const event of unpack(row.data, key))
+          if (event.time >= cutoff && event.time < end) summary.record(event, filter)
+      }
+      return summary.result(max)
+    }
     const summary = relationRows(filter, cutoff)
     const from = Math.max(filter.period.from, cutoff),
       to = filter.period.to
@@ -166,7 +225,8 @@ if (parentPort && workerData?.job === 'client-stats') {
   })
   function step() {
     try {
-      if (build()) return setImmediate(step)
+      const more = buildDomains()
+      if (build() || more) return setImmediate(step)
     } catch {
       rollback()
     }

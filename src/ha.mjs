@@ -1,3 +1,4 @@
+import { readSnapshot, writeSnapshot, removeLists } from './list-store.mjs'
 import { statsTransport } from './stat-channel.mjs'
 import { randomBytes } from 'node:crypto'
 import { readdirSync } from 'node:fs'
@@ -6,7 +7,7 @@ import { address, deviceKey } from './cluster-admin.mjs'
 import { credential, authorized, mesh } from './mesh.mjs'
 import { election } from './election.mjs'
 import { normalizeZones } from './zones.mjs'
-import { settings } from './settings.mjs'
+import { settings, migrateLocalPolicies } from './settings.mjs'
 import { snapshotLimit } from './blocklists.mjs'
 import { httpsData, endpoint } from './upstream.mjs'
 import { probeNode, probeSignature } from './failover.mjs'
@@ -27,6 +28,15 @@ export function tally(addresses, results, required) {
 
 // Restore the committed policy before the resolver opens cache and history.
 // A pending proposal may still be replaced by the next elected leader.
+function committed(dir, secret, id) {
+  const owner = 'quorum-' + id
+  const file = storage(dir, secret, owner, 'quorum')
+  const data = file.load()
+  return {
+    ...data,
+    snapshot: readSnapshot(dir, owner, data.snapshot, (snapshot) => file.save({ ...data, snapshot })),
+  }
+}
 export function restoredSettings(env, stored) {
   const dir = env.DATA_DIR || 'data'
   const hard = storage(dir, env.CLUSTER_STORAGE_SECRET, 'quorum').load()
@@ -35,8 +45,9 @@ export function restoredSettings(env, stored) {
   if (!stored.saved || stored.saved.name !== hard.name || !valid(hard.commit.id))
     throw Error('Clusteridentität prüfen.')
   const config = settings(null, allowPrivate)
-  const data = storage(dir, env.CLUSTER_STORAGE_SECRET, 'quorum-' + hard.commit.id, 'quorum').load()
+  const data = committed(dir, env.CLUSTER_STORAGE_SECRET, hard.commit.id)
   config.install(data.snapshot)
+  migrateLocalPolicies(dir, true)
   stored.quorum = true
   return config
 }
@@ -104,12 +115,17 @@ export async function highAvailability({
     // Keep the committed and any pending file until the hard state points at the new one.
     for (const name of readdirSync(dir)) {
       const old = name.match(/^quorum-([\w-]{43})\.enc$/)?.[1]
-      if (old && !keep.includes(old)) file('quorum-' + old).remove()
+      if (old && !keep.includes(old)) {
+        file('quorum-' + old).remove()
+        removeLists(dir, 'quorum-' + old)
+      }
     }
-    file('quorum-' + id).save(value)
+    writeSnapshot(dir, 'quorum-' + id, value.snapshot, (snapshot) =>
+      file('quorum-' + id).save({ ...value, snapshot }),
+    )
     return id
   }
-  const read = (id) => file('quorum-' + id).load()
+  const read = (id) => committed(dir, env.CLUSTER_STORAGE_SECRET, id)
   async function apply(data) {
     if (shared !== data) {
       await protocols.inherit(data.snapshot.protocols, () => config.install(data.snapshot, undefined, false))

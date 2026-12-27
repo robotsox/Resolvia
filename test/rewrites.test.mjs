@@ -21,7 +21,7 @@ const rule = (name, value, type = 'A', ttl = 120) => ({
 })
 function folder(t) {
   const dir = mkdtempSync(join(tmpdir(), 'resolvia-rewrite-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }))
   return dir
 }
 async function ask(dns, name, type = 1, protocol = 'DoH') {
@@ -39,6 +39,8 @@ function addressReply(packet, q) {
 }
 
 test('Lokale DNS-Antworten, IDN, TTL, mehrere Ziele und getrennte Familien ohne Weiterleitung', async (t) => {
+  let restored
+  t.after(() => restored?.closeQueries())
   const dir = folder(t)
   const cfg = settings(dir)
   await cfg.update(rule('Bücher.home.arpa.', '10.42.42.53'))
@@ -70,8 +72,7 @@ test('Lokale DNS-Antworten, IDN, TTL, mehrere Ziele und getrennte Familien ohne 
   assert.equal(report({ ...snapshot, cacheLimit: 2048 }).daily[0].rewritten, 3)
   dns.checkpoint()
   dns.closeQueries()
-  const restored = resolver(settings(dir), undefined, undefined, dir)
-  t.after(() => restored.closeQueries())
+  restored = resolver(settings(dir), undefined, undefined, dir)
   assert.equal(restored.snapshot().daily[0].rewritten, 3)
   assert.equal((await restored.queryPage({ kind: 'rewritten' })).rows.length, 3)
 })
@@ -356,6 +357,8 @@ test('EDNS(0) überträgt EDE 15 ohne Listennamen und 22 bei fehlendem Upstream'
 })
 
 test('Getrennte Domain-Ranglisten zählen Erfolge und Sperren vor dem Limit und nach Neustart', async (t) => {
+  let restored
+  t.after(() => restored?.closeQueries())
   const dir = folder(t)
   const cfg = settings(dir)
   const dns = resolver(
@@ -390,8 +393,7 @@ test('Getrennte Domain-Ranglisten zählen Erfolge und Sperren vor dem Limit und 
   )
   dns.checkpoint()
   dns.closeQueries()
-  const restored = resolver(settings(dir), undefined, undefined, dir)
-  t.after(() => restored.closeQueries())
+  restored = resolver(settings(dir), undefined, undefined, dir)
   assert.deepEqual(restored.snapshot(1).domainRanks, ranks)
   const get = (outcome) => restored.relations({ field: 'domain', name: 'mixed.test', outcome })
   assert.deepEqual(

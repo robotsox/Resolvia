@@ -2,11 +2,51 @@
 
 DNS-Forwarder und Filter mit deutscher Adminoberfläche auf Basis von [Tabler](https://tabler.io/). Resolvia fragt konfigurierbare Resolver ab. Die lokale DNSSEC-Validierung ist optional. Resolvia betreibt keine autoritativen Zonen und führt keine eigene Rekursion ab den Root-Servern durch.
 
+## Änderungen in 0.8.0
+
+**Vor dem Update auf 0.8.0** solltest du jeden Knoten einzeln stoppen und sein vollständiges Datenverzeichnis samt Schlüsseln sowie die `.env` sichern. Bewahre die Sicherung außerhalb von `DATA_DIR` auf. Plane freien Platz für die neuen Datenbanken und den Domainindex ein. Beim ersten Start übernimmt Resolvia die Daten und entfernt alte Dateien automatisch. Für eine Rückkehr zu 0.7.9 brauchst du die passende Sicherung.
+
+Jeder Knoten speichert seine Daten lokal. Der DNS-Server beantwortet Cache-Treffer und prüft Blocklisten weiterhin im Arbeitsspeicher.
+
+| Datei in `DATA_DIR` | Inhalt |
+| --- | --- |
+| `statistics/archive.sqlite` | Minutenwerte, Viertelstundenwerte und Ranglisten für das Dashboard |
+| `statistics/queries.sqlite` | Abfrageprotokoll, Clientstatistik und neuer Index für die Suche nach Clients je Domain |
+| `blocklists.sqlite` | Verschlüsselte Listeninhalte mit getrennten Verweisen für lokale Einstellungen, Replikate und Quorum |
+| `cache/answers.sqlite` | Verschlüsselte DNS-Antworten mit Restlaufzeit und Trefferzahl |
+
+Jede Datenbank braucht die gleichnamige `.key`-Datei. Lass auch die von SQLite verwalteten Dateien mit den Endungen `-wal` und `-shm` im Verzeichnis. Die Domainindizierung läuft im Hintergrund. Bis sie fertig ist, durchsucht Resolvia die noch fehlenden Abschnitte im Abfrageprotokoll.
+
+### Automatische Bereinigung
+
+Nach dem Speichern und Prüfen entfernt Resolvia die bisherigen Statistik- und Cache-Dateien samt erkannten temporären Kopien. Die alten Schlüssel `statistics/statistics.key` und `cache/responses.key` entfallen erst, wenn keine zugehörigen Dateien mehr vorhanden sind. Bei einem Abbruch setzt Resolvia die Bereinigung beim nächsten Start fort. Dateien mit geändertem Inhalt lässt es stehen.
+
+Für Blocklisten vergleicht Resolvia die bisherigen JSON-Dateien mit dem übernommenen Listenstand. Es entfernt nur übereinstimmende Dateien mit einer bekannten Listen-ID. Benötigen mehrere Konfigurationen dieselbe Liste, bleibt der Inhalt erhalten, bis der letzte Verweis entfällt. Eigene Dateien und Sicherungen bleiben erhalten. Es gibt keinen pauschalen Löschlauf über das Datenverzeichnis.
+
+### Ladezeiten im lokalen Vergleich
+
+Die Tabelle zeigt den Median aus je drei Läufen mit Beispieldaten auf demselben Rechner. Die Zeiten erfassen die Arbeit des Servers. Die Darstellung im Browser und die Internetverbindung kommen hinzu.
+
+| Messung | 0.7.9 | 0.8.0 |
+| --- | ---: | ---: |
+| Dashboard für 7 Tage | 70,48 ms | 18,97 ms |
+| Dashboard für 30 Tage | 333,78 ms | 80,18 ms |
+| Dashboard für 90 Tage | 1 368,23 ms | 241,75 ms |
+| Clients zu einer Domain | 61,44 ms | 3,31 ms |
+| Speichern nach einem Cache-Treffer | 30,89 ms | 0,72 ms |
+| Clientstatistik für 24 Stunden auf einem Knoten | 2,81 ms | 2,85 ms |
+| Clientstatistik für 24 Stunden auf drei Knoten | 8,73 ms | 9,20 ms |
+| Direkter Folgeabruf auf drei Knoten | 6,51 ms | 6,25 ms |
+
+`node scripts/benchmark-storage.mjs` prüft 8 640 Viertelstunden mit je einer Anfrage, eine Domainsuche mit 49 Treffern in 100 000 Abfragen und das Speichern bei 1 000 Cache-Einträgen. Der letzte Wert misst den Schreibvorgang. Die DNS-Antwort hat der Client zu diesem Zeitpunkt bereits erhalten.
+
+`node scripts/benchmark-clients.mjs` misst drei lokale Knoten mit je 100 000 Abfragen über HTTPS. Der Import mit Indexaufbau dauerte einmalig 2,87 s gegenüber 2,09 s in 0.7.9. Bei umfangreichen Protokollen kann der erste Aufbau länger dauern.
+
 ## Änderungen in 0.7.9
 
 Die **Clientstatistik** fragt alle gewählten Knoten gleichzeitig ab. Wenn noch Antworten fehlen, zeigt Resolvia einen Zwischenstand mit den Namen der ausstehenden Knoten. Sobald die Antworten eintreffen, aktualisieren sich die Diagramme. Nach spätestens 25 Sekunden markiert der Hauptserver fehlende Berichte.
 
-Aktualisiere alle Knoten auf 0.7.9. Jedes Replikat öffnet zum Hauptserver eine dauerhafte HTTPS-Verbindung über `POST /cluster/v1/stats?operation=stream` mit seinem bisherigen Zugang. Dafür brauchst du keinen zusätzlichen Port. Wenn ein Proxy die Antworten puffert, deaktiviere die Pufferung für diesen Pfad und für `/api/relations`. Bei einem Verbindungsabbruch versucht Resolvia, den Kanal wieder zu öffnen. Der reguläre Statistikabgleich bleibt auch mit älteren Knoten verfügbar.
+Aktualisiere alle Knoten auf mindestens 0.7.9. Jedes Replikat öffnet zum Hauptserver eine dauerhafte HTTPS-Verbindung über `POST /cluster/v1/stats?operation=stream` mit seinem bisherigen Zugang. Dafür brauchst du keinen zusätzlichen Port. Wenn ein Proxy die Antworten puffert, deaktiviere die Pufferung für diesen Pfad und für `/api/relations`. Bei einem Verbindungsabbruch versucht Resolvia, den Kanal wieder zu öffnen. Der reguläre Statistikabgleich bleibt auch mit älteren Knoten verfügbar.
 
 Beim ersten Start berechnet ein eigener Worker aus dem vorhandenen Abfrageprotokoll die Viertelstundenwerte je Client. Der verschlüsselte Index braucht zusätzlichen Platz im Datenvolume. Bis der Aufbau abgeschlossen ist, liest Resolvia fehlende Abschnitte direkt aus dem Protokoll. Solche Abrufe können länger dauern. Jeder Knoten hält bis zu 24 Berichte für höchstens 15 Sekunden im Arbeitsspeicher. Eine neue Anfrage des Clients macht seinen Bericht sofort ungültig. Löschungen und kürzere Aufbewahrungsfristen gelten auch für Index und Zwischenspeicher.
 
@@ -271,7 +311,7 @@ Ab 0.4.3 speichert jeder Server die eigenen Statistikdaten verschlüsselt in `DA
 
 Unter **Aufbewahrung** und im **Abfrageprotokoll** stehen ab 0.4.7 Auswahllisten für die vier Fristen bereit. Die Vorschau zeigt sofort, wie lange einzelne Abfragen gespeichert bleiben. Die Änderungen werden erst beim Speichern wirksam. Abweichende bisherige Werte bleiben bis zur Änderung in der Auswahl erhalten. Für Zähler und Upstreams, Clients und IP-Adressen, Domains und einzelne Abfragen gelten jeweils 1 bis 2160 ganze Stunden (90 Tage), standardmäßig 24 Stunden. Einzelabfragen enthalten Client und Domain und laufen daher spätestens mit der jeweils kürzeren dieser beiden Fristen ab. Registrierte Geräte und deren Zugangsschlüssel bleiben von der Löschung der Ranglisten unberührt.
 
-Bei aktivierter Protokollierung speichert Resolvia ab 0.4.4 vollständige Abfrageeinträge lokal. Der Inhalt wird komprimiert und verschlüsselt in `statistics/queries.sqlite` gespeichert. Die Indizes enthalten Zeiten, laufende Nummern und schlüsselabhängige Prüfwerte für die Clientzuordnung. Gleichnamige öffentliche Pfade und Geräte haben unterschiedliche Prüfwerte. Den Ordner samt `queries.key` bei gestopptem Dienst sichern. Die Datenbank benötigt einen beschreibbaren lokalen Datenträger und Node.js 24 mit dem eingebauten SQLite-Modul. Die Einträge werden spätestens jede Sekunde, nach bis zu 128 Abfragen und beim regulären Stoppen geschrieben. Bei hartem Abbruch können noch nicht geschriebene Einträge fehlen. Je nach Verkehr und Frist ausreichend freien Speicher einplanen.
+Bei aktivierter Protokollierung speichert Resolvia ab 0.4.4 vollständige Abfrageeinträge lokal. Der Inhalt wird komprimiert und verschlüsselt in `statistics/queries.sqlite` gespeichert. Die Indizes enthalten Zeiten, laufende Nummern und schlüsselabhängige Prüfwerte für die Zuordnung von Clients und Domains. Gleichnamige öffentliche Pfade und Geräte haben unterschiedliche Prüfwerte. Den Ordner samt `queries.key` bei gestopptem Dienst sichern. Die Datenbank benötigt einen beschreibbaren lokalen Datenträger und Node.js 24 mit dem eingebauten SQLite-Modul. Die Einträge werden spätestens jede Sekunde, nach bis zu 128 Abfragen und beim regulären Stoppen geschrieben. Bei hartem Abbruch können noch nicht geschriebene Einträge fehlen. Je nach Verkehr und Frist ausreichend freien Speicher einplanen.
 
 **Abfragen pro Seite** bestimmt die Anzahl angezeigter Einträge (1 bis 1000, Standard 250). Das Limit beeinflusst die Speicherung nicht. Ältere Einträge sind mit **Weiter** erreichbar. Die Suche findet Domains und Clients, der Statusfilter grenzt die Ergebnisse ein. Bei großen Datenmengen durchsucht jede Seite bis zu etwa 25.000 Einträge. Die Protokolle bleiben auf dem jeweiligen Server, nur Einstellungen und zusammengefasste Statistiken werden ausgetauscht.
 
@@ -283,7 +323,7 @@ Das Dashboard zeigt den Verlauf und die UTC-Tagesübersicht im ausgewählten Zei
 
 **DNS-Cache** zeigt die gültigen Antworten dieses Knotens. Die Suche prüft den exakten Namen einschließlich aller Fragetypen und löst keine externe DNS-Anfrage aus. Angezeigt werden IPs, Aliase, Quelle, Restlaufzeit und Treffer. Entfernen löscht alle Varianten dieses Namens. Andere Subdomains bleiben unberührt. Die angezeigte Datenmenge zählt die DNS-Pakete ohne Verwaltungsdaten. Auch bei deaktivierten Protokollen sind gültige Cache-Einträge für angemeldete Administratoren sichtbar.
 
-**Cache bei Updates** wird ab 0.4.9 beim regulären Beenden eines Knotens verschlüsselt in `DATA_DIR/cache/` übergeben. Dasselbe Datenverzeichnis bzw. Docker-Volume weiterverwenden. Der nächste Start prüft DNS-Antworten, Regeln, Upstreams und Restlaufzeit und entfernt die Übergabedateien. Die Ausfallzeit wird von der TTL abgezogen. Die lokale Uhr muss stimmen. Die Übergabe enthält Domains und Antworten auch bei ausgeschaltetem Abfrageprotokoll, jedoch keine Clientnamen. Das Datenverzeichnis samt Schlüssel schützen. Bei einem harten Abbruch und beim erstmaligen Wechsel von 0.4.8 fehlt die Übergabe.
+**Cache bei Updates** bleibt im bisherigen Datenverzeichnis oder Docker-Volume erhalten. Resolvia sichert Änderungen alle 30 Sekunden und beim regulären Beenden. Nach einem harten Abbruch können die letzten Änderungen fehlen. Beim Start prüft Resolvia DNS-Antworten, Regeln, Upstreams und Restlaufzeit. Die Ausfallzeit wird von der TTL abgezogen. Die lokale Uhr muss stimmen. Der Cache enthält Domains und Antworten auch bei ausgeschaltetem Abfrageprotokoll. Schütze das Datenverzeichnis samt Schlüsseln.
 
 Die Größe wird in Einträgen festgelegt. Standard sind 2.048, möglich sind 0 bis 65.536. Null deaktiviert den Cache. Bis zu 75 % der Plätze sind für mehrfach genutzte positive Antworten geschützt. Seltener genutzte Einträge entfallen zuerst. Der Hauptserver synchronisiert die Obergrenze und die Upstream-Konfiguration. Replikate prüfen bei der Synchronisierung die gespeicherten Namen und Aliase gegen die aktuellen Regeln. Ein Wechsel der Upstream-Liste verwirft die bisherigen Antworten. DNS-Antworten und manuelle Löschungen bleiben lokal.
 
@@ -427,7 +467,7 @@ Das integrierte DNS-Failover braucht einen über die Weboberfläche eingerichtet
 4. Unter **Cluster** auf jedem Knoten Master, Amtszeit, bestätigte Stimmen, Erreichbarkeit, Version und Konfigurationsstand prüfen. Am gewählten Master unter **DNS-Failover** die Vorschau einrichten, Ergebnisse prüfen und erst dann **Automatik** bestätigen. Ein bisher lokal gespeichertes Failover des Hauptservers wird pausiert übernommen.
 5. Die Mitgliedschaft bleibt nach Aktivierung fest. Einladungen, Austritt, Widerruf und Auflösung sind in diesem Modus gesperrt. Pro Datenverzeichnis nur eine Instanz starten. Einen ausgefallenen Knoten mit seinem aktuellen persistenten Speicher und derselben Adresse zurückbringen. Bei dauerhaftem Verlust den restlichen Verbund vor einem Neuaufbau vollständig stoppen und isolieren. Keine ältere Sicherung eines einzelnen Wahlknotens in einen laufenden Verbund einspielen. Der Rückweg zum gesicherten klassischen Cluster setzt einen koordinierten Stopp aller Wahlknoten voraus und verliert spätere Änderungen.
 
-Jedes Mitglied ist vertrauenswürdig zu betreiben. Der DoH-Hauptschlüssel des ursprünglichen Hauptservers, der Prüfschlüssel und die Hetzner-Zugangsdaten werden für die Übernahme verschlüsselt an alle Mitglieder übertragen. Passkeys, Admin-Passwörter, Listener, Zertifikate, DNS_CLIENTS, Cache-Inhalte und Protokolldaten bleiben lokal. Die Wahl speichert Amtszeit, Stimme und gemeinsame Stände in `DATA_DIR/quorum*.enc` mit `CLUSTER_STORAGE_SECRET` oder dem lokalen `quorum.key`. Wer Schlüssel und Daten besitzt, kann sie lesen. Alte lokale Dateien des klassischen Betriebs bleiben erhalten. Bei einem Sicherheitsvorfall Zugangsdaten rotieren.
+Jedes Mitglied ist vertrauenswürdig zu betreiben. Der DoH-Hauptschlüssel des ursprünglichen Hauptservers, der Prüfschlüssel und die Hetzner-Zugangsdaten werden für die Übernahme verschlüsselt an alle Mitglieder übertragen. Passkeys, Admin-Passwörter, Listener, Zertifikate, DNS_CLIENTS, Cache-Inhalte und Protokolldaten bleiben lokal. Die Wahl speichert Amtszeit, Stimme und gemeinsame Stände in `DATA_DIR/quorum*.enc` mit `CLUSTER_STORAGE_SECRET` oder dem lokalen `quorum.key`. Die Listeninhalte liegen ab 0.8.0 in `blocklists.sqlite`. Sichere dazu auch `blocklists.key`. Wer Schlüssel und Daten besitzt, kann sie lesen. Alte lokale Dateien des klassischen Betriebs bleiben erhalten. Bei einem Sicherheitsvorfall Zugangsdaten rotieren.
 
 ### Mehrheitsentscheidungen und Hetzner Console
 
@@ -479,7 +519,7 @@ Alternativ `npm run edge` mit den HTTPS-Einstellungen aus dem Abschnitt Betrieb 
 
 Der Verteiler verteilt DoH im Rundlauf und versucht bei Verbindungsfehlern, HTTP 429, Serverfehlern und SERVFAIL den nächsten Knoten. Die Verwaltung geht immer an den ersten Knoten. Im Dashboard ist zunächst dieser Host ausgewählt. Bei einem Ausfall des Hauptservers können die Replikate weiter auflösen, Änderungen müssen bis zur Wiederherstellung warten. Es gibt keine automatische Wahl eines neuen Hauptservers. Der einzelne Verteiler bleibt ein möglicher Ausfallpunkt.
 
-Replikate prüfen über HTTPS alle 30 Sekunden den Konfigurationsstand. Bei Änderungen übernehmen sie auch im Cluster über Umgebungsvariablen die DNS-Einstellungen einschließlich Protokollmodi, Filter, Geräte, Zeitpläne und Speichergrenzen. Der erste Start benötigt einen erfolgreichen Abgleich. Danach steht die letzte gültige Kopie in data/replica.json zur Verfügung. Beim Widerruf eines Schlüssels den Abgleich auf allen Knoten prüfen. Offline-Replikate können veraltete Regeln haben. Zugangsgeheimnisse, Zertifikate, Listener, Cache und Einzelprotokolle bleiben lokal.
+Replikate prüfen über HTTPS alle 30 Sekunden den Konfigurationsstand. Bei Änderungen übernehmen sie auch im Cluster über Umgebungsvariablen die DNS-Einstellungen einschließlich Protokollmodi, Filter, Geräte, Zeitpläne und Speichergrenzen. Der erste Start benötigt einen erfolgreichen Abgleich. Danach liest der Knoten den letzten gültigen Stand aus `replica.json` und die zugehörigen Listen aus `blocklists.sqlite`. Beim Widerruf eines Schlüssels den Abgleich auf allen Knoten prüfen. Offline-Replikate können veraltete Regeln haben. Zugangsgeheimnisse, Zertifikate, Listener, Cache und Einzelprotokolle bleiben lokal.
 
 ## Filter und Auswertungen
 
