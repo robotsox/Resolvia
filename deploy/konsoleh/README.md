@@ -1,4 +1,4 @@
-# Resolvia 0.8.1 auf einem Hetzner Managed Server
+# Resolvia 0.8.2 auf einem Hetzner Managed Server
 
 **Vor dem Update auf 0.8.0** solltest du jeden Knoten einzeln stoppen und sein vollständiges Datenverzeichnis samt Schlüsseln sowie die `.env` sichern. Bewahre die Sicherung außerhalb von `DATA_DIR` auf. Plane freien Platz für die neuen Datenbanken und den Domainindex ein. Beim ersten Start übernimmt Resolvia die Daten und entfernt alte Dateien automatisch. Für eine Rückkehr zu 0.7.9 brauchst du die passende Sicherung.
 
@@ -109,6 +109,16 @@ Jedes Mitglied ist vertrauenswürdig zu betreiben. Der DoH-Hauptschlüssel des u
 Ab 0.5.2 gelten bestehende und neue Umschreibungen standardmäßig für private Netze. Für öffentliche Regeln ausdrücklich **Alle Clients** wählen. DNS-Regeln und LAN-Anzeigenamen werden im Cluster verteilt. Aktualisiere erst alle Knoten, bevor du dich auf die Einschränkungen verlässt.
 
 Ohne `DOH_CLIENT_IP` bleiben netzbeschränkte Umschreibungen für DoH gesperrt. Auf einem direkt erreichbaren Node ohne Proxy und mit unveränderter Quelladresse kannst du `DOH_CLIENT_IP=direct` setzen. Hinter konsoleH, Pangolin oder anderen Proxys diesen Wert vermeiden. Wenn du der Quelle von X-Forwarded-For nicht sicher vertrauen kannst, lasse die Variable leer.
+
+### Öffentliche Client-IP ab 0.8.2
+
+Öffne die eigene Adresse des Knotens und wähle **Clients & Geräte → Geräte verbinden → Client-IP prüfen**. Vergleiche die erkannte IP mit der öffentlichen IP deines Geräts. Prüfe danach eine neue DoH-Abfrage im Abfrageprotokoll des Knotens. Browser und DNS-App können unterschiedliche Internetzugänge verwenden.
+
+Bei `KONSOLEH=1` und einer Verbindung über einen Unix-Socket kannst du `DOH_CLIENT_IP=konsoleh` setzen. Eine bereits eingetragene einzelne Loopback-Adresse wie `127.0.0.1/32` aktiviert dieselbe Prüfung am Unix-Socket. Bei TCP gilt weiterhin die konfigurierte Liste vertrauenswürdiger Proxys. Nach Änderungen an Umgebungsvariablen starte die Node.js-Anwendung in konsoleH neu. Mit einer leeren Variable bleibt die Erkennung ausgeschaltet.
+
+Der Node.js-Wrapper übergibt die Anfrage an Resolvia. Bei Passenger verwendet Resolvia das geschützte Adressfeld, sofern vorhanden. Andernfalls prüft es mit zwei eigenen Anfragen an `PUBLIC_ORIGIN/dns-query`, ob der Proxy den letzten Eintrag in `X-Forwarded-For` oder `X-Real-IP` selbst setzt. Verwende als `PUBLIC_ORIGIN` die individuelle Adresse dieses Knotens. Die Prüfung speichert das Ergebnis für 15 Minuten. Bis eine Quelle bestätigt ist, können Abfragen ohne IP erscheinen. Bei fehlender oder ungültiger Adresse bleibt die öffentliche IP unbekannt.
+
+Die über den Unix-Socket erkannte IP dient ausschließlich der Statistik. Für interne DNS-Umschreibungen kannst du weiter Geräteschlüssel verwenden.
 
 ## Optionale DNS-Zonen ab 0.5.3
 

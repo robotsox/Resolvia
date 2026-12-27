@@ -10,6 +10,7 @@ export function archiveStore(folder, fields) {
     `
     CREATE TABLE IF NOT EXISTS quarters(slot INTEGER PRIMARY KEY,data BLOB NOT NULL);
     CREATE TABLE IF NOT EXISTS ranks(kind TEXT,slot INTEGER,data BLOB NOT NULL,PRIMARY KEY(kind,slot)) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS upstream_timings(id INTEGER PRIMARY KEY,data BLOB NOT NULL);
     CREATE TABLE IF NOT EXISTS minutes(id INTEGER PRIMARY KEY,data BLOB NOT NULL);`,
   )
   const put = db.prepare('INSERT OR REPLACE INTO quarters VALUES(?,?)')
@@ -74,6 +75,26 @@ export function archiveStore(folder, fields) {
     throw error
   }
   return {
+    measurements() {
+      const row = db.prepare('SELECT data FROM upstream_timings WHERE id=1').get()
+      return row ? open('upstream_timings', row.data) : []
+    },
+    saveMeasurements(rows) {
+      if (rows.length)
+        db.prepare('INSERT OR REPLACE INTO upstream_timings VALUES(1,?)').run(seal('upstream_timings', rows))
+      else db.exec('DELETE FROM upstream_timings')
+    },
+    erase(parts, slot, rows, firstMinute, measurements) {
+      transaction(db, () => {
+        if (parts.includes('history')) {
+          db.prepare('DELETE FROM quarters WHERE slot>=?').run(slot)
+          minutes(rows, firstMinute)
+        }
+        if (parts.includes('upstreams')) this.saveMeasurements(measurements)
+        const del = db.prepare('DELETE FROM ranks WHERE kind=? AND slot>=?')
+        for (const kind of parts) del.run(kind, slot)
+      })
+    },
     load(history, saved) {
       for (const { slot, data } of db.prepare('SELECT slot,data FROM quarters ORDER BY slot').iterate())
         history.set(slot, open('q:' + slot, data))

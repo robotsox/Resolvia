@@ -2,6 +2,18 @@
 
 DNS-Forwarder und Filter mit deutscher Adminoberfläche auf Basis von [Tabler](https://tabler.io/). Resolvia fragt konfigurierbare Resolver ab. Die lokale DNSSEC-Validierung ist optional. Resolvia betreibt keine autoritativen Zonen und führt keine eigene Rekursion ab den Root-Servern durch.
 
+## Änderungen in 0.8.2
+
+**Abfragen → Aufbewahrung → Daten löschen …** öffnet am Hauptserver die Auswahl für einen Knoten oder den gesamten Cluster. Markiere Einzelabfragen, Top Clients, Top Domains, Upstream-Server oder Zähler und Verlauf. „Alles auswählen“ markiert alle fünf Bereiche. Die Schaltfläche „Auswahl löschen“ löscht die markierten Daten endgültig. Einstellungen, Geräte und DNS-Cache bleiben erhalten.
+
+Die Auswahl umfasst die letzte Stunde, die letzten 6 oder 24 Stunden, 7 oder 30 Tage oder alle Zeiträume. Wie im Dashboard zählt der laufende 15-Minuten-Block mit. Bei „Letzte Stunde“ um 14:37 Uhr beginnt der Zeitraum um 13:45 Uhr. Der Hauptserver gibt allen Knoten denselben Beginn vor. Neue Abfragen zählen nach dem Löschen wieder. Fehlt die Bestätigung eines Knotens, prüfe seine Erreichbarkeit und Version. Die Löschung wird auf diesem Knoten nicht automatisch nachgeholt. Alle beteiligten Knoten brauchen mindestens 0.8.2.
+
+Die Clientstatistik entsteht aus Einzelabfragen. Wenn du nur „Top Clients“ löschst, bleiben die Abfragen einschließlich der Clientnamen und IP-Adressen im Protokoll. Wähle auch „Einzelabfragen“, um diese Daten zu entfernen. Umgekehrt bleiben Ranglisten und Zähler bestehen, wenn du nur Einzelabfragen löschst.
+
+**Upstream-Server** behalten bei aktiver Protokollierung je Knoten bis zu 50 erfolgreiche Messungen pro Server, die letzte Prüfung und die Werte für die Latenzauswahl. Resolvia speichert sie alle 30 Sekunden und beim regulären Beenden verschlüsselt in `statistics/archive.sqlite`. Es gilt die Frist „Zähler und Upstreams“. Bei einem abrupten Abbruch können Messungen seit der letzten Speicherung fehlen.
+
+Unter **Clients & Geräte → Geräte verbinden → Client-IP prüfen** siehst du die Verbindung des Browsers zum Knoten und die erkannten IP-Adressen. Für [konsoleH](deploy/konsoleh/README.md) kann Resolvia die öffentliche IP auch über einen Unix-Socket für die Statistik ermitteln.
+
 ## Änderungen in 0.8.1
 
 **Öffentliche IP** erscheint in „Top Clients“, der Rangliste und der Clientstatistik. Bei einem Wechsel zeigt Resolvia die letzte bekannte öffentliche Quelladresse im gewählten Zeitraum. Im Abfrageprotokoll steht die Adresse der jeweiligen Anfrage. Bei einem gemeinsamen Internetanschluss können mehrere Geräte dieselbe öffentliche IP haben. Private Adressen werden nicht als öffentliche IP ausgewiesen.

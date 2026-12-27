@@ -67,9 +67,12 @@ export async function createApplication(env, updates, restart) {
     stats?.reset()
     await failover?.close()
     await protocols?.close()
-    dns.closePool()
     process.off('exit', flush)
-    flush()
+    try {
+      flush()
+    } finally {
+      dns.closePool()
+    }
   }
   try {
     protocols = protocolManager(env, dns.answer)
@@ -122,7 +125,11 @@ export async function createApplication(env, updates, restart) {
         return new URL(cluster.dohOrigin).origin
       },
       hosted,
-      dohClientMode: env.DOH_CLIENT_IP === 'direct' ? 'direct' : env.DOH_CLIENT_IP ? 'proxy' : 'off',
+      dohClientMode: ['direct', 'konsoleh'].includes(env.DOH_CLIENT_IP)
+        ? env.DOH_CLIENT_IP
+        : env.DOH_CLIENT_IP
+          ? 'proxy'
+          : 'off',
       h3,
       doq: env.DOQ_PORT || null,
       secure: origin.startsWith('https://'),

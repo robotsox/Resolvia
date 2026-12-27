@@ -1,3 +1,4 @@
+import { transaction } from './sqlite-store.mjs'
 import { clientNames } from './client-names.mjs'
 import { clientIdentity, relationFilter, relationRows } from './relations.mjs'
 import { DatabaseSync } from 'node:sqlite'
@@ -100,7 +101,8 @@ export function queryLog(settings, dir, clock = Date.now) {
       warn()
     }
   }
-  function clear() {
+  function clear(strict = false) {
+    if (strict && dir && !db) throw Error('Abfrageprotokoll nicht verfügbar.')
     writer?.drain()
     epoch++
     invalidateAll()
@@ -108,9 +110,30 @@ export function queryLog(settings, dir, clock = Date.now) {
     if (db)
       try {
         db.exec('DELETE FROM batches; PRAGMA wal_checkpoint(TRUNCATE)')
-      } catch {
+      } catch (error) {
         warn()
+        if (strict) throw error
       }
+  }
+  function eraseSince(from) {
+    if (from === 0) return clear(true)
+    flush()
+    if (failed || pending.length || (dir && !db)) throw Error('Abfrageprotokoll nicht verfügbar.')
+    const keep = (row) => row.time < from
+    if (db)
+      transaction(db, () => {
+        // Discard whole batches directly. Only decrypt those crossing the cutoff.
+        db.prepare('DELETE FROM batches WHERE first>=?').run(from)
+        const update = db.prepare('UPDATE batches SET last=?,data=? WHERE id=?')
+        for (const row of db.prepare('SELECT id,data FROM batches WHERE last>=?').all(from)) {
+          const kept = decode(row.data).filter(keep)
+          update.run(Math.max(...kept.map((r) => r.time)), encode(kept), row.id)
+        }
+      })
+    epoch++
+    invalidateAll()
+    trim()
+    recent.splice(0, recent.length, ...recent.filter(keep))
   }
   async function eraseClient({ name, alias }) {
     flush()
@@ -392,6 +415,7 @@ export function queryLog(settings, dir, clock = Date.now) {
     checkpoint,
     clear,
     eraseClient,
+    eraseSince,
     page,
     relations,
     async inRange({ from, to }, max) {

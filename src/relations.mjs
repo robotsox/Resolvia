@@ -252,7 +252,7 @@ export function relationRows(filter, cutoff) {
 
 // Replicas connect outbound only. Deliver one-time filters and upstream tests
 // over their authenticated statistics exchange. Never return individual queries.
-export function relationBroker(cluster, dns, hosts, available, archive, probe) {
+export function relationBroker(cluster, dns, hosts, available, archive, probe, snapshot) {
   const pending = new Map()
   const streams = new Map()
   let channel
@@ -311,7 +311,10 @@ export function relationBroker(cluster, dns, hosts, available, archive, probe) {
       if (typeof id !== 'string' || id.length !== 36 || exchange !== cluster.stats) return
       let data
       try {
-        if (filter?.eraseClient) data = await dns.eraseClient(clientIdentity(filter.eraseClient))
+        if (filter?.eraseRetention) {
+          const result = await dns.eraseRetention(filter.eraseRetention)
+          data = { ...result, report: snapshot() }
+        } else if (filter?.eraseClient) data = await dns.eraseClient(clientIdentity(filter.eraseClient))
         else
           data = filter?.probe
             ? await probe(filter.probe)

@@ -199,6 +199,7 @@ function login(automatic = true) {
   probes.clear()
   calendar.close()
   $('#stampDialog')?.close()
+  $('#eraseDialog')?.close()
   period = 96
   dates = undefined
   query = filter = ''
@@ -2425,6 +2426,124 @@ function retentionSelect(key, title, values, format) {
 function effectiveRetention(config) {
   return durationLabel(Math.min(config.queryHours ?? 24, config.clientHours ?? 24, config.domainHours ?? 24))
 }
+function showRetentionDialog(trigger) {
+  if ($('#eraseDialog') || readonly()) return
+  const dialog = document.createElement('dialog')
+  dialog.id = 'eraseDialog'
+  dialog.className = 'p-3 p-sm-4'
+  dialog.setAttribute('aria-labelledby', 'eraseTitle')
+  const nodes = state.hosts?.length ? state.hosts : [state.cluster.name]
+  const choices = [
+    ['queries', 'Einzelabfragen', 'Abfrageprotokoll und daraus berechnete Clientstatistiken'],
+    ['clients', 'Top Clients', 'Ranglisten mit Namen und öffentlichen IP-Adressen'],
+    ['domains', 'Top Domains', 'Zugelassene und blockierte Domains'],
+    ['upstreams', 'Upstream-Server', 'Ranglisten, Antwortzeiten und Messverlauf'],
+    ['history', 'Zähler und Verlauf', 'Minutenwerte, Tagesstatistiken, Gruppen und Cache-Treffer'],
+  ]
+  dialog.innerHTML = `<div class="d-flex justify-content-between align-items-center gap-2 mb-3">
+    <h2 id="eraseTitle" class="mb-0">Statistiken löschen</h2>
+    <button class="btn btn-icon" aria-label="Schließen" autofocus>${icon('close')}</button></div>
+    <div class="row g-2">
+    <div class="col-12 col-sm-6">
+    <label class="form-label" for="eraseNode">Server</label>
+    <select id="eraseNode" class="form-select mb-3" ${nodes.length === 1 ? 'disabled' : ''}>
+      ${nodes.map((n) => `<option value="${esc(n)}" ${n === state.cluster.name ? 'selected' : ''}>${esc(n)}</option>`).join('')}
+      ${nodes.length > 1 ? '<option value="*">Gesamter Cluster</option>' : ''}
+    </select></div>
+    <div class="col-12 col-sm-6">
+      <label class="form-label" for="erasePeriod">Zeitraum</label>
+      <select class="form-select mb-3" id="erasePeriod">
+        ${[...periods]
+          .filter(([key]) => typeof key === 'number')
+          .map(([key, title]) => `<option value="${key}">${title}</option>`)
+          .join('')}
+        <option value="all">Alle Zeiträume</option>
+      </select>
+    </div></div>
+    <fieldset class="border rounded">
+      <legend class="visually-hidden">Daten für alle Zeiträume</legend>
+      <label class="form-check w-100 m-0 p-2 d-flex gap-2 align-items-center bg-body-tertiary">
+        <input type="checkbox" class="form-check-input m-0 flex-shrink-0" id="eraseAll">
+        <strong>Alles auswählen</strong></label>
+      ${choices
+        .map(
+          ([part, title, hint]) => `<label class="form-check w-100 m-0 p-2 d-flex gap-2 border-top">
+        <input class="form-check-input ms-0 flex-shrink-0" type="checkbox" name="part" value="${part}">
+        <span class="form-check-label">${title}<span class="d-block text-secondary small">${hint}</span></span></label>`,
+        )
+        .join('')}
+    </fieldset>
+    <p class="small text-secondary mt-3">Die Zeiträume entsprechen den 15-Minuten-Blöcken im Dashboard. Einstellungen, Geräte und DNS-Cache bleiben erhalten.</p>
+    <p class="small" role="status"></p>
+    <div class="d-flex flex-wrap gap-2 justify-content-end">
+      <button class="btn" id="eraseCancel">Abbrechen</button>
+      <button class="btn btn-danger" id="eraseSelected" disabled>${icon('trash')}Auswahl löschen</button>
+    </div>`
+  document.body.append(dialog)
+  const target = dialog.querySelector('#eraseNode')
+  const periodField = dialog.querySelector('#erasePeriod')
+  const all = dialog.querySelector('#eraseAll')
+  const items = [...dialog.querySelectorAll('[name=part]')]
+  const selected = () => items.filter((item) => item.checked).map((item) => item.value)
+  const submit = dialog.querySelector('#eraseSelected')
+  const status = dialog.querySelector('[role=status]')
+  const cancel = dialog.querySelector('#eraseCancel')
+  let busy = false
+  dialog.onchange = (event) => {
+    if (event.target === all) for (const item of items) item.checked = all.checked
+    const parts = selected()
+    all.indeterminate = parts.length > 0 && parts.length < items.length
+    all.checked = parts.length === items.length
+    submit.disabled = !parts.length
+    status.textContent = parts.length
+      ? 'Endgültig löschen · ' +
+        target.selectedOptions[0].textContent +
+        ' · ' +
+        periodField.selectedOptions[0].textContent +
+        '.' +
+        (!parts.includes('queries') ? ' Einzelabfragen bleiben im Protokoll sichtbar.' : '')
+      : ''
+  }
+  dialog.oncancel = (e) => {
+    if (busy) e.preventDefault()
+  }
+  dialog.querySelector('button').onclick = cancel.onclick = () => dialog.close()
+  dialog.onclose = () => {
+    dialog.remove()
+    trigger.focus()
+  }
+  submit.onclick = async () => {
+    if (busy || !selected().length) return
+    busy = true
+    const view = target.value
+    const parts = selected()
+    for (const control of dialog.querySelectorAll('button,select,fieldset')) control.disabled = true
+    status.textContent = 'Resolvia löscht die ausgewählten Daten …'
+    try {
+      const { missing } = await api('erase-retention', {
+        view,
+        parts,
+        period: periodField.value === 'all' ? 'all' : Number(periodField.value),
+        confirmed: true,
+      })
+      if (missing.length)
+        status.textContent =
+          'Löschung nicht bestätigt für ' + missing.join(', ') + '. Prüfe die Knoten und ihre Version.'
+      else {
+        dialog.close()
+        notify('Ausgewählte Daten gelöscht. Neue Anfragen zählen wieder.')
+      }
+      await load()
+    } catch (error) {
+      status.textContent = 'Löschung nicht bestätigt. ' + error.message
+    } finally {
+      busy = false
+      for (const control of dialog.querySelectorAll('button,select,fieldset')) control.disabled = false
+      target.disabled = nodes.length === 1
+    }
+  }
+  dialog.showModal()
+}
 function retention() {
   const fields = Object.entries(durations)
     .map(([key, title]) => retentionSelect(key, title, retentionPresets, durationLabel))
@@ -2439,7 +2558,12 @@ function retention() {
       <small>Die Anzahl pro Seite beeinflusst die Speicherung nicht.</small>
       <p class="danger" role="alert"></p>
       ${readonly() ? '' : '<button type="submit" class="btn btn-primary primary">Speichern</button>'}
-    </form>`,
+    </form>
+    <div class="border-top mt-4 pt-3 d-flex align-items-center gap-3 flex-wrap">
+      <div class="me-auto"><h3 class="mb-1">Gespeicherte Daten</h3>
+      <div class="text-secondary">${readonly() ? 'Öffne die Aufbewahrung am Hauptserver, um Daten zu löschen.' : 'Du kannst einzelne Bereiche oder alle Statistiken und Abfragen löschen.'}</div></div>
+      ${readonly() ? '' : button('eraseRetention', 'Daten löschen …', 'trash', 'btn-outline-danger')}
+    </div>`,
   )
 }
 function logs() {
@@ -2455,7 +2579,7 @@ function logs() {
       )
         .map(([key, label]) => `<option value="${key}" ${filter === key ? 'selected' : ''}>${label}</option>`)
         .join('')}</select></div></div><div id="records" aria-live="polite">Abfragen werden geladen …</div>`,
-      button('clearLog', 'Gesamtes Protokoll leeren', 'trash', 'btn-sm'),
+      readonly() ? button('clearLog', 'Gesamtes Protokoll leeren', 'trash', 'btn-sm') : '',
     ) +
     card(
       'Protokollierung',
@@ -2732,7 +2856,11 @@ function rewrites() {
   const editing = !readonly() && !rules.length
   const doh = {
     direct: 'DoH verwendet die direkte Verbindung.',
-    proxy: 'DoH wertet die vom vertrauenswürdigen Proxy angegebene Client-IP aus.',
+    proxy: state.services.hosted
+      ? 'Bei konsoleH gilt die über den Unix-Socket erkannte Client-IP nur für die Statistik.'
+      : 'DoH wertet die vom vertrauenswürdigen Proxy angegebene Client-IP aus.',
+    konsoleh:
+      'Die öffentliche Client-IP aus konsoleH gilt nur für die Statistik. Für interne Freigaben kannst du Geräteschlüssel verwenden.',
     off: 'DoH-Regeln mit Geräteschlüssel oder öffentlichem Pfad funktionieren auch ohne Client-IP. Für IP-Regeln hinter Pangolin trage die Proxy-IP in DOH_CLIENT_IP ein.',
   }
   return (
@@ -3057,6 +3185,27 @@ function zones() {
     )
   )
 }
+function ipDiagnosis(result) {
+  if (!result)
+    return 'Prüfe, welche Adresse dieser Knoten für deinen Browser erkennt. Die Prüfung zeigt nur IP-Adressen.'
+  const peer = result.unix ? 'Unix-Socket' : (result.peer ?? 'Unbekannt')
+  const note = result.policy
+    ? 'Diese Adresse gilt auch für IP-Regeln.'
+    : result.ip
+      ? 'Die Adresse gilt nur für die Statistik. IP-Regeln bleiben gesperrt.'
+      : result.unix && !result.enabled
+        ? 'Für die Erkennung über den Unix-Socket setze DOH_CLIENT_IP=konsoleh und starte die Anwendung neu.'
+        : result.unix
+          ? 'Der Wrapper liefert keine bestätigte öffentliche Adresse. Prüfe die Weiterleitung der Client-IP.'
+          : 'Prüfe DOH_CLIENT_IP und die Weiterleitung durch deinen Proxy.'
+  const row = (key, value) =>
+    `<div class="col-12 col-md-6"><div class="text-secondary small">${esc(key)}</div><div class="text-break">${esc(value)}</div></div>`
+  return `<div class="row g-3">
+    ${row('Client-IP', result.ip ?? 'Unbekannt')}
+    ${row('Verbindung zum Server', peer)}
+    ${result.headers.map((h) => row(h.name, h.addresses.join(' → ') || (h.present ? 'Ungültig' : 'Fehlt'))).join('')}
+    </div><div class="mt-3">${badge(result.source ?? 'Keine bestätigte Quelle', result.ip ? 'forward' : 'warning')} <span class="text-secondary">${esc(note)}</span></div>`
+}
 function clients() {
   const names = (state.config.clientLabels ?? []).map((r) => r.ip + ' ' + r.name).join('\n')
   const labels = card(
@@ -3066,7 +3215,17 @@ function clients() {
     ${readonly() ? '' : '<button type="submit" class="btn btn-primary primary">Anzeigenamen speichern</button>'}<p class="danger" role="alert"></p></form>`,
   )
   return (
-    protocolSettings() + '<div id="externalStatus">' + externalStatus() + '</div>' + labels + deviceKeys()
+    protocolSettings() +
+    card(
+      'DoH · Client-IP',
+      '<div id="ipDiagnosis" role="status">' + ipDiagnosis() + '</div>',
+      button('checkIP', 'Client-IP prüfen', 'refresh', 'btn-sm'),
+    ) +
+    '<div id="externalStatus">' +
+    externalStatus() +
+    '</div>' +
+    labels +
+    deviceKeys()
   )
 }
 async function showStamps(trigger, id) {
@@ -3766,7 +3925,7 @@ function render() {
   if (locked)
     $('#content')
       .querySelectorAll(
-        'form input,textarea,form button,form select,button[data-click]:not([data-click="inspect"],[data-click="chooseScope"],[data-click="editDates"],[data-click="measure"],[data-click="checkHttp3"],[data-click="test"],[data-click="clearLog"],[data-click="clientLog"],[data-click="logLive"],[data-click="clearCache"])',
+        'form input,textarea,form button,form select,button[data-click]:not([data-click="checkIP"],[data-click="inspect"],[data-click="chooseScope"],[data-click="editDates"],[data-click="measure"],[data-click="checkHttp3"],[data-click="test"],[data-click="clearLog"],[data-click="clientLog"],[data-click="logLive"],[data-click="clearCache"])',
       )
       .forEach((el) => (el.disabled = true))
 }
@@ -3803,6 +3962,7 @@ async function load(auto = false) {
         JSON.stringify(data.cluster.peers?.map((n) => n.name)))
   ) {
     probes.clear()
+    $('#eraseDialog')?.close()
     insight.close()
     scope = data.cluster.role === 'single' ? '' : '*'
     if (scope && (!location.hash || ['#dashboard', '#profiles'].includes(location.hash)) && !data.dashboard) {
@@ -4305,6 +4465,9 @@ document.addEventListener('click', async (e) => {
           throw e
         }
         break
+      case 'eraseRetention':
+        showRetentionDialog(btn)
+        break
       case 'eraseClient': {
         if (scope !== id || page !== 'client') break
         const label =
@@ -4488,6 +4651,16 @@ document.addEventListener('click', async (e) => {
           await load()
         }
         break
+      case 'checkIP': {
+        const target = $('#ipDiagnosis')
+        target.textContent = 'Resolvia prüft die Verbindung …'
+        try {
+          target.innerHTML = ipDiagnosis(await api('client-ip', {}))
+        } catch (e) {
+          target.textContent = e.message
+        }
+        break
+      }
       case 'checkHttp3': {
         const { started, rows } = await api('http3-check', {})
         if (!state || page !== 'clients') break
@@ -4728,6 +4901,7 @@ document.addEventListener('keydown', (e) => {
 })
 window.addEventListener('hashchange', () => {
   $('#stampDialog')?.close()
+  $('#eraseDialog')?.close()
   insight.close()
   calendar.close()
   if (state?.period || !location.hash || ['#dashboard', '#profiles', '#client'].includes(location.hash))

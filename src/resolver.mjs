@@ -10,7 +10,7 @@ import { upstreamPool } from './upstream-pool.mjs'
 import { queryLog } from './query-log.mjs'
 import { historyStore, interval } from './history.mjs'
 import { outcomeOf } from './relations.mjs'
-import { domainRanks, clientKey, topRows, mergeDetails } from './statistics.mjs'
+import { domainRanks, clientKey, topRows, mergeDetails, retentionParts } from './statistics.mjs'
 import { rewriteReply, ptrReply } from './rewrites.mjs'
 import { dnsTransport, forward } from './upstream.mjs'
 import { parseQuery, makeQuery, localReply, errorReply, status, domain } from './wire.mjs'
@@ -31,7 +31,8 @@ export function resolver(settings, exchange = forward, now = () => performance.n
   const validator = dnssecValidator((source, body, q, options) =>
     exchange(source, body, q, { ...options, allowPrivate: settings.allowPrivate }),
   )
-  const stats = historyStore(settings, dir)
+  const pool = upstreamPool(settings, exchange)
+  const stats = historyStore(settings, dir, Date.now, pool)
   const { history, minutes, rankings } = stats
   const queries = queryLog(settings, dir)
   let erasing = false
@@ -212,7 +213,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
   }
   let revision = currentRevision(),
     active = 0
-  const { timings, benchmark, request, closePool, hedges } = upstreamPool(settings, exchange)
+  const { timings, benchmark, request, closePool, hedges } = pool
   const pending = new Map()
   let latestHit
   function withoutGroups(row) {
@@ -345,6 +346,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     internal = false,
     deviceId,
     refresh = false,
+    displayIP = clientIP,
   ) {
     const start = performance.now()
     const q = parseQuery(packet)
@@ -382,7 +384,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         ms: Math.round((performance.now() - start) * 10) / 10,
       }
       if (!internal && !refresh) {
-        const ip = clientIP && protocol !== 'Test' && sourceAddress(clientIP)
+        const ip = displayIP && protocol !== 'Test' && sourceAddress(displayIP)
         if (ip) {
           event.ipVersion = ip.includes(':') ? 6 : 4
           if (settings.value.logging && publicIP(ip)) event.publicIP = ip
@@ -567,7 +569,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       const result = await job.work
       if (version !== currentRevision()) {
         if (refresh) return
-        return answer(packet, protocol, client, publicName, clientIP, internal, deviceId)
+        return answer(packet, protocol, client, publicName, clientIP, internal, deviceId, false, displayIP)
       }
       if (
         hit &&
@@ -807,6 +809,16 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       ),
     snapshot,
     archive,
+    eraseRetention({ parts, from }) {
+      if (erasing) throw Error('Löschvorgang läuft bereits.')
+      retentionParts(parts)
+      if (!Number.isSafeInteger(from) || from < 0 || from % interval || from > Date.now())
+        throw Error('Ungültiger Zeitraum.')
+      if (parts.includes('queries')) queries.eraseSince(from)
+      if (parts.includes('queries') || parts.includes('domains')) hot.clear()
+      if (parts.some((part) => part !== 'queries')) stats.erase(parts, from)
+      return { erased: true }
+    },
     async eraseClient(client) {
       if (erasing) throw Error('Löschvorgang läuft bereits.')
       erasing = true

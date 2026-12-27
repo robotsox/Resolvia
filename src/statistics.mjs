@@ -1,6 +1,6 @@
 import { checkedAddress, rememberAddress } from './public-ip.mjs'
 import { clusterProbes } from './cluster-probes.mjs'
-import { grid, bounds } from './period.mjs'
+import { grid, bounds, interval } from './period.mjs'
 import { relationBroker, clientIdentity } from './relations.mjs'
 const fields = [
   'total',
@@ -18,7 +18,19 @@ const fields = [
   'ipv6',
 ]
 const maxRanks = 500
-
+const rankingKinds = ['clients', 'upstreams', 'domains']
+export function retentionParts(parts) {
+  const valid = [...rankingKinds, 'queries', 'history']
+  if (
+    !Array.isArray(parts) ||
+    !parts.length ||
+    parts.length > valid.length ||
+    new Set(parts).size !== parts.length ||
+    !parts.every((kind) => valid.includes(kind))
+  )
+    throw Error('Wähle die zu löschenden Daten aus.')
+  return parts
+}
 // Keep the two top lists independent of the overall top-N cut. One domain
 // can have both outcomes after a policy change or on different hosts.
 function leaders(rows, limit, compare) {
@@ -427,7 +439,15 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
       now() - item.seen <= 90000
     )
   }
-  const broker = relationBroker(cluster, dns, hosts, available, archived, (servers) => probes.local(servers))
+  const broker = relationBroker(
+    cluster,
+    dns,
+    hosts,
+    available,
+    archived,
+    (servers) => probes.local(servers),
+    () => local(true, 96, true),
+  )
   const probes = clusterProbes(cluster, config, dns, hosts, broker, (node) => {
     const peer = peers.get(node)
     if (!peer) return
@@ -476,7 +496,18 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
     }
   }
   async function eraseClient(input) {
-    const client = clientIdentity(input)
+    return erase(input, { eraseClient: clientIdentity(input) })
+  }
+  async function eraseRetention(input) {
+    const { view, period } = input
+    check(view !== '' && ['all', 4, 24, 96, 672, 2880].includes(period))
+    // Use the same quarters as the dashboard, even if a replica polls after a boundary.
+    const from = period === 'all' ? 0 : (Math.floor(now() / interval) + 1 - period) * interval
+    return erase(input, { eraseRetention: { parts: retentionParts(input.parts), from } })
+  }
+  async function erase(input, job) {
+    const client = job.eraseClient
+    const capability = client ? 'canErase' : 'canEraseRetention'
     const all = hosts()
     const { view } = input
     check(
@@ -487,19 +518,26 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
     const selected = view === '*' ? all : [view || all[0]]
     const remoteNodes = selected.filter((node) => node !== all[0])
     const nodes = new Set(
-      remoteNodes.filter((node) => peers.get(node)?.canErase && now() - peers.get(node).seen <= 90000),
+      remoteNodes.filter((node) => peers.get(node)?.[capability] && now() - peers.get(node).seen <= 90000),
     )
     const missing = remoteNodes.filter((node) => !nodes.has(node))
     await broker.gather(
       nodes,
       missing,
-      { eraseClient: client },
+      job,
       (node, result) => {
         check(result?.erased === true)
         // The next full report may be twenty seconds away. Remove the matching
         // row and its aligned detail tuple from each cached report immediately.
         const peer = peers.get(node)
         if (!peer) return
+        if (!client) {
+          const updated = result.report
+          peer.data = report(updated)
+          peer.windows = { 4: windowReport(updated.windows[4]), 24: windowReport(updated.windows[24]) }
+          peer.hints = []
+          return
+        }
         for (const window of [peer.data, ...Object.values(peer.windows)]) {
           const rows = window.leaders[0]
           for (let i = rows.length - 1; i >= 0; i--) {
@@ -512,7 +550,8 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
       async () => {
         if (selected.includes(all[0])) {
           try {
-            await dns.eraseClient(client)
+            if (client) await dns.eraseClient(client)
+            else await dns.eraseRetention(job.eraseRetention)
           } catch {
             missing.push(all[0])
           }
@@ -603,6 +642,7 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
       hints: config.value.warmup ? warmList(input.hints) : [],
       archive: input.archive === 1,
       probe: input.probe === 1,
+      canEraseRetention: relations && input.eraseRetention === 1,
       canErase: relations && input.eraseClient === 1,
       relations,
       windows,
@@ -627,6 +667,7 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
         relations: 1,
         ...(exchangeStats.stream && { jobStream: 1 }),
         eraseClient: 1,
+        eraseRetention: 1,
         archive: 1,
         probe: 1,
         period,
@@ -711,6 +752,7 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
     lookup: broker.lookup,
     subscribe: broker.subscribe,
     eraseClient,
+    eraseRetention,
     tasks,
     probes,
     http3,

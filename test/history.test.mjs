@@ -109,3 +109,133 @@ test('Aufbewahrung wird synchronisiert, validiert und beim Kürzen direkt angewe
   await cfg.update(input)
   assert.deepEqual(await stats.dayRanks(Math.floor((time - 7200000) / 86400000) * 86400000), [[], [], []])
 })
+
+test('Messverlauf bleibt verschlüsselt, Löschbereiche bleiben über den Neustart getrennt', async (t) => {
+  const { dir, cfg, folder } = setup(t)
+  const server = 'https://private-resolver.test/dns-query'
+  await cfg.update({ action: 'upstreams', upstreams: [server] })
+  const load = () =>
+    resolver(
+      cfg,
+      async (s, p, q) => ({
+        data: localReply(p, q, 0),
+        code: 0,
+        aliases: [],
+        addresses: ['1.2.3.4'],
+        transport: 'HTTP/2',
+        ttl: 0,
+        offsets: [],
+      }),
+      undefined,
+      dir,
+    )
+  let dns = load()
+  const restart = () => {
+    dns.checkpoint()
+    dns.closeQueries()
+    dns.closePool()
+    dns = load()
+  }
+  t.after(() => {
+    dns.closeQueries()
+    dns.closePool()
+  })
+  for (let i = 0; i < 55; i++) await dns.answer(makeQuery('history' + i + '.test'), 'DoH', 'phone')
+  const [before] = dns.snapshot().upstreamTimings
+  assert.equal(before.samples, 50)
+  restart()
+  for (const f of readdirSync(folder))
+    assert(!readFileSync(join(folder, f)).includes('private-resolver.test'))
+  assert.deepEqual(dns.snapshot().upstreamTimings[0].trace, before.trace)
+  assert.equal(dns.snapshot().upstreamTimings[0].p95, before.p95)
+  assert.equal(dns.snapshot().upstreamTimings[0].transport, 'HTTP/2')
+  for (const parts of [[], ['oops'], ['history', 'history'], 'queries', null])
+    assert.throws(() => dns.eraseRetention({ parts, from: 0 }))
+  dns.eraseRetention({ parts: ['history', 'domains'], from: 0 })
+  restart()
+  let snap = dns.snapshot()
+  assert.deepEqual(snap.daily, [])
+  assert.deepEqual(snap.leaders[2], [])
+  assert.equal(snap.leaders[0][0][1], 55)
+  assert.equal(snap.log.length, 55)
+  assert.equal(snap.upstreamTimings[0].samples, 50)
+  dns.eraseRetention({ parts: ['clients', 'queries'], from: 0 })
+  restart()
+  snap = dns.snapshot()
+  assert.deepEqual(snap.leaders[0], [])
+  assert.equal(snap.leaders[1][0][1], 55)
+  assert.equal((await dns.queryPage({})).rows.length, 0)
+  assert.equal(snap.upstreamTimings[0].samples, 50)
+  await dns.answer(makeQuery('fresh.test'), 'DoH', 'new')
+  dns.eraseRetention({ parts: ['upstreams'], from: 0 })
+  restart()
+  snap = dns.snapshot()
+  assert.deepEqual(snap.leaders[1], [])
+  assert.equal(snap.upstreamTimings[0].samples, 0)
+  assert.equal(snap.upstreamTimings[0].average, undefined)
+  assert.equal(snap.daily[0].total, 1)
+  await dns.answer(makeQuery('last.test'), 'DoH', 'new')
+  dns.eraseRetention({ parts: ['history', 'clients', 'upstreams', 'domains', 'queries'], from: 0 })
+  restart()
+  snap = dns.snapshot()
+  assert.deepEqual(snap.leaders, [[], [], []])
+  assert.deepEqual(snap.log, [])
+  assert.deepEqual(snap.daily, [])
+  assert(!snap.perMinute.some((p) => p.total))
+  assert.equal(snap.upstreamTimings[0].samples, 0)
+  assert.deepEqual(cfg.value.upstreams, [server])
+  await dns.answer(makeQuery('after.test'), 'DoH', 'after')
+  assert.equal(dns.snapshot().daily[0].total, 1)
+})
+
+test('Löschgrenze trennt auch einen gemeinsamen Abfrageblock und erhält ältere Messungen', async (t) => {
+  const { dir, cfg } = setup(t)
+  const from = Date.UTC(2026, 1, 1, 12)
+  let time = from - 1
+  t.mock.method(Date, 'now', () => time)
+  const load = () =>
+    resolver(
+      cfg,
+      async (s, p, q) => ({
+        data: localReply(p, q, 0),
+        code: 0,
+        aliases: [],
+        addresses: ['1.2.3.4'],
+        transport: 'HTTP/2',
+        ttl: 0,
+        offsets: [],
+      }),
+      undefined,
+      dir,
+    )
+  const dns = load()
+  await dns.answer(makeQuery('older.test'), 'DoH', 'Laptop')
+  time = from
+  await dns.answer(makeQuery('newer.test'), 'DoH', 'Tablet')
+  const parts = ['clients', 'domains', 'upstreams', 'queries', 'history']
+  for (const stamp of [undefined, from + 1, -1, from + 900000])
+    assert.throws(() => dns.eraseRetention({ parts, from: stamp }))
+  dns.eraseRetention({ parts, from })
+  dns.checkpoint()
+  dns.closeQueries()
+  dns.closePool()
+  const restored = load()
+  t.after(() => {
+    restored.closeQueries()
+    restored.closePool()
+  })
+  const data = restored.snapshot()
+  assert.deepEqual(
+    data.log.map((r) => r.client),
+    ['Laptop'],
+  )
+  assert.deepEqual(data.leaders[2], [['older.test', 1]])
+  assert.equal(data.daily[0].total, 1)
+  assert.equal(
+    data.perMinute.reduce((n, r) => n + r.total, 0),
+    1,
+  )
+  assert.equal(data.upstreamTimings[0].samples, 1)
+  assert.equal(data.upstreamTimings[0].trace[0][0], from - 1)
+  assert.equal((await restored.queryPage({})).rows.length, 1)
+})

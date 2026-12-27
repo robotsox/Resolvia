@@ -479,3 +479,59 @@ test('Clientdaten verschwinden auch aus Archiv und Protokoll nach Neustart', asy
   await ask('tablet')
   assert.equal((await dns.relations(filter)).rows[0].total, 1)
 })
+
+test('Aufbewahrung löscht gezielt pro Knoten und meldet fehlende Bestätigungen', async (t) => {
+  const cfg = settings(null)
+  const a = resolver(cfg, exchange),
+    b = resolver(cfg, exchange)
+  const primary = statistics(
+    { state: () => ({ name: 'one', role: 'primary', peers: [{ name: 'two' }, { name: 'offline' }] }) },
+    a,
+    cfg,
+  )
+  const replica = statistics(
+    {
+      state: () => ({ name: 'two', role: 'replica' }),
+      stats: async (data, view, detailed, operation) => {
+        if (operation === 'result') return primary.deliver('two', structuredClone(data))
+        if (operation === 'poll') return { jobs: primary.tasks('two') }
+        return primary.receive('two', structuredClone(data), view, detailed)
+      },
+    },
+    b,
+    cfg,
+  )
+  t.after(() => {
+    replica.reset()
+    primary.reset()
+    a.closePool()
+    b.closePool()
+  })
+  await a.answer(makeQuery('one.test'), 'DoH', 'phone')
+  await b.answer(makeQuery('two.test'), 'DoH', 'tablet')
+  await replica.publish()
+  const input = { view: 'two', parts: ['clients'], period: 4 }
+  for (const period of ['custom', undefined, null, 1, { from: 0, to: 10 }])
+    await assert.rejects(primary.eraseRetention({ ...input, period }))
+  await assert.rejects(replica.eraseRetention(input))
+  await assert.rejects(primary.eraseRetention({ ...input, view: 'unknown' }))
+  await assert.rejects(primary.eraseRetention({ ...input, parts: [] }))
+  let job = primary.eraseRetention(input)
+  await replica.publish()
+  assert.deepEqual(await job, { missing: [] })
+  assert.equal(b.snapshot().log.length, 1)
+  assert.equal(b.snapshot().leaders[0].length, 0)
+  assert.equal(a.snapshot().leaders[0].length, 1)
+  job = primary.eraseRetention({
+    period: 'all',
+    view: '*',
+    parts: ['clients', 'upstreams', 'queries', 'domains', 'history'],
+  })
+  await replica.publish()
+  assert.deepEqual(await job, { missing: ['offline'] })
+  const data = (await primary.view('*', true, 4)).data
+  assert.deepEqual(data.leaders, [[], [], []])
+  assert.deepEqual(data.daily, [])
+  assert.equal(data.series.at(-1).total, 0)
+  assert.equal(a.snapshot().log.length + b.snapshot().log.length, 0)
+})

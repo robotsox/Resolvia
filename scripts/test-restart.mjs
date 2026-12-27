@@ -137,4 +137,8 @@ if (before) {
 const answer = await (await call('test', { name: 'cache.test' })).json()
 assert.deepEqual(answer.addresses, ['1.2.3.4'])
 assert.equal(answer.event.kind, before ? 'forward' : 'cached')
-console.log(process.argv[2], 'restart: cache, statistics and retention verified')
+const [upstream] = (await state()).upstreamTimings
+assert.equal(upstream.samples, 1)
+assert.equal(upstream.trace.length, 1)
+assert.equal(upstream.trace[0][1], upstream.p95)
+console.log(process.argv[2], 'restart: cache, upstream timings, statistics and retention verified')

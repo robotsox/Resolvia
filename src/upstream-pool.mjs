@@ -17,13 +17,55 @@ export function upstreamPool(settings, exchange, { retryMs = 5000, hedgeMs } = {
     if (!health.has(source)) health.set(source, { active: 0, failures: 0, seq: 0, samples: [] })
     return health.get(source)
   }
+  // Keep the measurements separate from live request counts and retry timers.
+  function retained(s, from, to) {
+    const keep = (t) => t >= from && t < to
+    const sample = s.sample && keep(s.sample.checked) ? s.sample : undefined
+    if (sample === s.sample && s.samples.every((row) => keep(row.time))) return s
+    const samples = s.samples.filter((row) => keep(row.time))
+    let average, jitter
+    for (const { ms } of samples) {
+      jitter = (jitter ?? 0) * 0.8 + Math.abs(ms - (average ?? ms)) * 0.2
+      average = average === undefined ? ms : 0.8 * average + 0.2 * ms
+    }
+    return { sample, samples, average, jitter, failureRate: undefined }
+  }
+  function clearMeasurements(from = 0) {
+    for (const s of health.values()) Object.assign(s, retained(s, 0, from))
+  }
+  function pruneMeasurements() {
+    const cutoff = Date.now() - (settings.value.retentionHours ?? 24) * 3600000
+    for (const [server, s] of health) {
+      if (!settings.value.upstreams.includes(server)) {
+        clearTimeout(s.timer)
+        health.delete(server)
+        continue
+      }
+      const current = retained(s, cutoff, Infinity)
+      if (current !== s) Object.assign(s, current)
+    }
+  }
+  function measurements(before = Infinity) {
+    pruneMeasurements()
+    if (settings.value.logging === false) return []
+    const rows = []
+    for (const [server, s] of health) {
+      const { samples, sample, average, jitter, failureRate } = retained(s, 0, before)
+      if (sample || samples.length) rows.push({ server, samples, sample, average, jitter, failureRate })
+    }
+    return rows
+  }
+  function restore(rows) {
+    if (settings.value.logging === false) return
+    for (const { server, samples, sample, average, jitter, failureRate } of rows) {
+      if (!settings.value.upstreams.includes(server)) continue
+      Object.assign(state(server), { samples: samples.slice(-50), sample, average, jitter, failureRate })
+    }
+    pruneMeasurements()
+  }
   function timings(since = 0, until = Infinity) {
     const servers = settings.value.upstreams
-    for (const [key, value] of health)
-      if (!servers.includes(key)) {
-        clearTimeout(value.timer)
-        health.delete(key)
-      }
+    pruneMeasurements()
     return servers.map((server) => {
       const { sample, average, retryAt, samples } = state(server)
       // Preserve completion order for the time axis, sort a copy for percentiles.
@@ -219,5 +261,14 @@ export function upstreamPool(settings, exchange, { retryMs = 5000, hedgeMs } = {
     for (const entry of health.values()) clearTimeout(entry.timer)
     health.clear()
   }
-  return { timings, benchmark, request, closePool, hedges: () => duplicates }
+  return {
+    timings,
+    benchmark,
+    request,
+    closePool,
+    measurements,
+    restore,
+    clearMeasurements,
+    hedges: () => duplicates,
+  }
 }

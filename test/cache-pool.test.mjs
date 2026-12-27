@@ -185,3 +185,33 @@ test('Latenzvergleich begrenzt das Fenster und lässt fehlgeschlagene Messungen 
   assert.equal(after.median, before.median)
   pool.closePool()
 })
+
+test('Gespeicherte Messungen verfallen, entfernte Server und aktive Pausen werden nicht übernommen', async (t) => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const cfg = { value: { upstreams: [servers[0]], retentionHours: 1 } }
+  let fail = false
+  const load = () => upstreamPool(cfg, async (s, p, q) => response(p, q, fail ? 2 : 0))
+  const pool = load()
+  await pool.benchmark()
+  fail = true
+  await pool.benchmark()
+  assert(pool.timings()[0].retryAt)
+  const saved = pool.measurements()
+  pool.closePool()
+  const restored = load()
+  restored.restore(saved)
+  assert(!restored.timings()[0].retryAt)
+  assert.equal(restored.timings()[0].samples, 1)
+  cfg.value.upstreams = [servers[1]]
+  const changed = load()
+  changed.restore(saved)
+  assert.deepEqual(changed.measurements(), [])
+  cfg.value.upstreams = [servers[0]]
+  now += 3600001
+  assert.deepEqual(restored.measurements(), [])
+  assert.equal(restored.timings()[0].samples, 0)
+  const expired = load()
+  expired.restore(saved)
+  assert.deepEqual(expired.measurements(), [])
+})

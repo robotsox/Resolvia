@@ -3,7 +3,8 @@ import { parsePeriod } from './period.mjs'
 import { readFileSync } from 'node:fs'
 import { randomBytes, createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import { clientNames, validPublicName } from './client-names.mjs'
-import { dohClient, validAddress } from './client-networks.mjs'
+import { clientAddresses } from './hosted-ip.mjs'
+import { validAddress } from './client-networks.mjs'
 import { media, endpoint } from './upstream.mjs'
 import { probeSignature } from './failover.mjs'
 import { reverseName } from './zones.mjs'
@@ -80,7 +81,8 @@ export function web({
     throw Error(
       'ADMIN_PASSWORD (min. 16 Zeichen) und DOH_TOKEN (32–128 URL-sichere Zeichen) setzen oder npm run setup ausführen.',
     )
-  const sourceIP = dohClient(clientIPMode)
+  const source = clientAddresses(clientIPMode, services?.hosted, origin)
+  const canDiagnose = limiter(12, 60000)
   const { decorate } = clientNames(settings)
   const version = updates?.state()?.version
   const files = new Map(assets)
@@ -268,6 +270,10 @@ export function web({
         return send(200, cluster.snapshot(node, url.searchParams.get('known'), url.searchParams))
       }
       if (path === '/dns-query' || path.startsWith('/dns-query/')) {
+        if (path === '/dns-query' && req.method === 'POST' && req.headers['x-resolvia-ip-check']) {
+          if (!source.receive(req, req.headers['x-resolvia-ip-check'])) return error(403, 'Ungültige Prüfung')
+          return send(204, '')
+        }
         const membership = cluster.identity
         const protocol = req.httpVersionMajor === 3 ? 'DoH3' : 'DoH'
         const mode = protocols?.mode(protocol) ?? 'private'
@@ -294,7 +300,8 @@ export function web({
           res.setHeader('X-Resolvia-HTTP3', marker)
           return send(200, data, media)
         }
-        const clientIP = sourceIP(req)
+        const clientIP = source.policy(req)
+        const displayIP = clientIP ?? source.statistics(req)
         let client
         let publicName = false
         if (!signedProbe && key) {
@@ -313,7 +320,7 @@ export function web({
           if (!protocols.admit(peer)) return error(429, 'Zu viele Anfragen')
           const label = publicDeviceName(key)
           publicName = !!label
-          client = label || 'Öffentlich · ' + (clientIP || peer)
+          client = label || 'Öffentlich · ' + (displayIP || peer)
         } else if (!canQuery()) return error(429, 'Zu viele Anfragen')
         let packet
         if (req.method === 'POST') {
@@ -347,7 +354,17 @@ export function web({
         if (latest === 'off' || (anonymous && latest !== 'public') || membership !== cluster.identity)
           return error(403, 'Kein Zugriff')
         const deviceId = !anonymous && !signedProbe && key?.includes('.') ? key.split('.')[0] : undefined
-        const { data } = await dns.answer(packet, protocol, client, publicName, clientIP, false, deviceId)
+        const { data } = await dns.answer(
+          packet,
+          protocol,
+          client,
+          publicName,
+          clientIP,
+          false,
+          deviceId,
+          false,
+          displayIP,
+        )
         return send(200, data, media)
       }
       if (!path.startsWith('/api/')) return error(404, 'Unbekannte Adresse')
@@ -410,6 +427,13 @@ export function web({
         return error(401, 'Passkey-Anmeldung fehlgeschlagen. Bitte erneut versuchen oder Passwort verwenden.')
       }
       if (!authenticated()) return error(401, 'Bitte anmelden')
+      if (path === '/api/client-ip' && post) {
+        if (!canDiagnose()) return error(429, 'Bitte warte vor der nächsten Prüfung.')
+        await json()
+        const result = await source.diagnose(req)
+        if (!authenticated()) return error(401, 'Bitte anmelden')
+        return send(200, result)
+      }
       if (path === '/api/passkey' && post && passkeys) {
         if (!canManage()) return error(429, 'Zu viele Versuche.')
         const input = await json()
@@ -444,7 +468,7 @@ export function web({
         if (!authenticated() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
         return send(200, result)
       }
-      if (path === '/api/erase-client' && post) {
+      if (['/api/erase-client', '/api/erase-retention'].includes(path) && post) {
         if (!canManage()) return error(429, 'Bitte kurz warten.')
         const membership = cluster.identity
         const input = await json()
@@ -454,9 +478,10 @@ export function web({
           cluster.joining ||
           cluster.state().role === 'replica'
         )
-          return error(403, 'Clientstatistik am Hauptserver löschen.')
+          return error(403, 'Statistiken am Hauptserver löschen.')
         if (input.confirmed !== true) return error(400, 'Löschen bestätigen.')
-        const result = await stats.eraseClient(input)
+        const result =
+          path === '/api/erase-client' ? await stats.eraseClient(input) : await stats.eraseRetention(input)
         if (!authenticated() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
         return send(200, result)
       }

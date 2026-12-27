@@ -35,12 +35,13 @@ const groups = () => ({ clients: new Map(), upstreams: new Map(), domains: new M
 
 // Keep only the live dashboard's rankings in RAM. Older quarters are loaded
 // one day at a time, and each category expires independently.
-export function historyStore(settings, dir, clock = Date.now) {
+export function historyStore(settings, dir, clock = Date.now, pool) {
   const history = new Map(),
     minutes = new Map(),
     rankings = new Map()
   const folder = dir && join(dir, 'statistics')
-  let file
+  let file,
+    lastMeasurements = '[]'
   const dirty = new Set(),
     saved = new Map()
   let firstMinute = Math.floor(clock() / 60000)
@@ -95,9 +96,12 @@ export function historyStore(settings, dir, clock = Date.now) {
       const expired = []
       for (const [key, kinds] of saved)
         for (const kind of kinds) if (clear || key < limit[kind] || key > limit.now) expired.push([key, kind])
-      if (!changed && !expired.length) return
+      const rows = pool?.measurements() ?? []
+      const next = JSON.stringify(rows)
+      if (!changed && !expired.length && next === lastMeasurements) return
       const written = []
       file.checkpoint(limit, history, dirty, minutes, firstMinute, () => {
+        if (next !== lastMeasurements) file.saveMeasurements(rows)
         for (const [key, kind] of expired) file.remove(key, kind)
         for (const key of dirty) {
           const row = rankings.get(key)
@@ -118,6 +122,7 @@ export function historyStore(settings, dir, clock = Date.now) {
         if (!saved.has(key)) saved.set(key, new Set())
         saved.get(key).add(kind)
       }
+      lastMeasurements = next
       dirty.clear()
       changed = failed = false
     } catch {
@@ -140,6 +145,11 @@ export function historyStore(settings, dir, clock = Date.now) {
     try {
       file = archiveStore(folder, fields)
       const data = file.load(history, saved)
+      if (pool) {
+        const rows = file.measurements()
+        lastMeasurements = JSON.stringify(rows)
+        pool.restore(rows)
+      }
       for (const row of history.values()) {
         row.ipv4 ??= 0
         row.ipv6 ??= 0
@@ -397,7 +407,36 @@ export function historyStore(settings, dir, clock = Date.now) {
       generation++
     }
   }
+  function erase(parts, from) {
+    if (folder && !file) throw Error('Statistikarchiv nicht verfügbar.')
+    const slot = from / interval
+    const keptMinutes = [...minutes].filter(([key]) => key * 60000 < from)
+    const start = from ? firstMinute : Math.floor(clock() / 60000)
+    const kept = pool?.measurements(from) ?? []
+    file?.erase(parts, slot, keptMinutes, start, kept)
+    previous = undefined
+    generation++
+    if (parts.includes('history')) {
+      for (const key of history.keys()) if (key >= slot) history.delete(key)
+      for (const key of minutes.keys()) if (key * 60000 >= from) minutes.delete(key)
+      firstMinute = start
+    }
+    if (parts.includes('upstreams')) {
+      pool?.clearMeasurements(from)
+      lastMeasurements = JSON.stringify(kept)
+    }
+    for (const kind of categories) {
+      if (!parts.includes(kind)) continue
+      for (const [key, row] of rankings) if (key >= slot) row[kind].clear()
+      for (const [key, kinds] of saved) {
+        if (key < slot) continue
+        kinds.delete(kind)
+        if (!kinds.size) saved.delete(key)
+      }
+    }
+  }
   function clearNames() {
+    pool?.clearMeasurements()
     previous = undefined
     generation++
     rankings.clear()
@@ -417,6 +456,7 @@ export function historyStore(settings, dir, clock = Date.now) {
     slot,
     summary,
     clearNames,
+    erase,
     eraseClient,
     checkpoint,
     dayRanks,
