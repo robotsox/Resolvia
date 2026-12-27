@@ -480,3 +480,45 @@ test('Ungültige Auswahlen, Änderungen und Widerruf geben nie weitere Clients f
   await loaded.update({ ...restricted, id, networks: 'private', clients: null })
   assert.equal(loaded.rewrite('host.lan.test', '10.0.0.8')[0].id, id)
 })
+
+test('Öffentliche Pfade bleiben von Schlüsseln getrennt und gelten für Aliase und PTR im Cluster', async (t) => {
+  const dir = folder(t),
+    cfg = settings(dir)
+  await cfg.update({ action: 'device', name: 'iphone' })
+  const device = cfg.value.devices[0].id
+  const restricted = {
+    ...rule('nas.test', '10.0.0.7'),
+    networks: 'clients',
+    clients: { ips: [], devices: [device], paths: ['iphone', 'buero/phone'] },
+  }
+  for (const paths of [
+    'iphone',
+    [''],
+    ['a'.repeat(43)],
+    ['probe.test'],
+    ['ipad\n'],
+    [null],
+    Array(101).fill('foo'),
+  ])
+    await assert.rejects(cfg.update({ ...restricted, clients: { ...restricted.clients, paths } }))
+  await cfg.update(restricted)
+  await cfg.update(rule('alias.test', 'nas.test', 'CNAME'))
+  await cfg.update({ action: 'revoke', id: device })
+  const snap = cfg.exportData()
+  assert.equal(snap.config.rewrites[0].enabled, false)
+  assert.equal(snap.config.rewrites[0].clientEnabled, false)
+  assert.equal(snap.config.rewrites[0].pathEnabled, true)
+  const replica = settings(null)
+  replica.install(structuredClone(snap))
+  for (const conf of [settings(dir), replica]) {
+    const dns = resolver(conf, async (_, packet, q) => addressReply(packet, q))
+    const get = async (label, alias = true, name = 'alias.test', type = 1) =>
+      (await dns.answer(makeQuery(name, type), 'DoH3', label, alias)).addresses
+    assert.deepEqual(await get('iphone', false), ['1.2.3.4'])
+    assert.deepEqual(await get('iphone'), ['10.0.0.7'])
+    assert.deepEqual(await get('buero/phone'), ['10.0.0.7'])
+    assert.deepEqual(await get('buero'), ['1.2.3.4'])
+    assert.deepEqual(await get('iphone', true, '7.0.0.10.in-addr.arpa', 12), ['nas.test'])
+    assert.deepEqual(await get('iphone', false, '7.0.0.10.in-addr.arpa', 12), [])
+  }
+})

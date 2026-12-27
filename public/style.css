@@ -2613,8 +2613,10 @@ form#rewriteForm.manage:not(#auth) {
 .net-options:has([data-net='clients']:not([hidden])) {
   align-items: start;
 }
-.net-options .choices {
-  max-height: 12rem;
+.net-options .combobox-toggle,
+.net-options .dropdown-item-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .net-options textarea {
   min-height: 68px;

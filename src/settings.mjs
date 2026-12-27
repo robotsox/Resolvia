@@ -43,13 +43,12 @@ const validLimit = (n) => Number.isInteger(n) && n >= 0 && n <= 65536
 function serialized(config) {
   return {
     ...config,
-    rewrites: config.rewrites.map((r) =>
-      r.clients
-        ? { ...r, networks: 'private', enabled: false, clientEnabled: r.enabled }
-        : r.networks === 'all'
-          ? r
-          : { ...r, enabled: false, networkEnabled: r.enabled },
-    ),
+    rewrites: config.rewrites.map((r) => {
+      if (!r.clients) return r.networks === 'all' ? r : { ...r, enabled: false, networkEnabled: r.enabled }
+      const saved = { ...r, networks: 'private', enabled: false, clientEnabled: r.enabled }
+      // 0.7.2 understands keys and IPs only. Keep the whole rule paused there.
+      return r.clients.paths.length ? { ...saved, clientEnabled: false, pathEnabled: r.enabled } : saved
+    }),
   }
 }
 
@@ -417,7 +416,7 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
             return {
               ...r,
               clients: { ...r.clients, devices },
-              enabled: r.enabled && devices.length + r.clients.ips.length > 0,
+              enabled: r.enabled && devices.length + r.clients.ips.length + r.clients.paths.length > 0,
             }
           }),
           profiles: config.profiles.map((p) => ({ ...p, devices: p.devices.filter((k) => k !== id) })),
@@ -536,8 +535,9 @@ export function settings(dir, allowPrivate = false, download = httpsData, replic
     blocked: (name) => matches(name) !== 0,
     blockReason,
     profile: (ip, id) => (config.profiles.length ? selectProfile(ip, id) : undefined),
-    reverse: (name, clientIP, zone, deviceId) => policy.reverse(name, clientIP, zone, deviceId),
-    rewrite: (name, clientIP, allScopes, deviceId) => policy.lookup(name, clientIP, allScopes, deviceId),
+    reverse: (name, clientIP, zone, deviceId, path) => policy.reverse(name, clientIP, zone, deviceId, path),
+    rewrite: (name, clientIP, allScopes, deviceId, path) =>
+      policy.lookup(name, clientIP, allScopes, deviceId, path),
     update,
     install,
     restoreLocal,

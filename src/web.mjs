@@ -2,7 +2,7 @@ import { services as serviceCatalog } from './profiles.mjs'
 import { parsePeriod } from './period.mjs'
 import { readFileSync } from 'node:fs'
 import { randomBytes, createHash, createHmac, timingSafeEqual } from 'node:crypto'
-import { clientNames } from './client-names.mjs'
+import { clientNames, validPublicName } from './client-names.mjs'
 import { dohClient, validAddress } from './client-networks.mjs'
 import { media, endpoint } from './upstream.mjs'
 import { probeSignature } from './failover.mjs'
@@ -32,9 +32,7 @@ function publicDeviceName(suffix) {
   if (!suffix || suffix.length > 576) return
   try {
     const name = decodeURIComponent(suffix).normalize('NFC').trim()
-    // Keep stale master keys, device signatures and probes out of logs and cluster reports.
-    if (!name || name.length > 64 || /[\p{C}\p{Zl}\p{Zp}]|[\w-]{32,}|(?:^|\/)probe\./iu.test(name)) return
-    return name
+    if (validPublicName(name)) return name
   } catch {
     // A malformed escape should not interrupt an otherwise valid public DNS query.
     return
@@ -455,6 +453,12 @@ export function web({
         if (!authenticated() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
 
         if (!data) return error(503, 'Kein aktueller Bericht verfügbar.')
+        if (url.searchParams.get('only') === 'publicNames') {
+          const names = data.leaders[0]
+            .filter(([name, , alias]) => alias === true && validPublicName(name))
+            .map(([name]) => name)
+          return send(200, { names, missing: view?.missing })
+        }
         return send(
           200,
           decorate({

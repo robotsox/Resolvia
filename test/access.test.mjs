@@ -224,6 +224,11 @@ test('Öffentliches DoH mit beliebigen Unterpfaden, private Zugänge und Admin b
       ['Mobile', 1],
     ],
   )
+  const suggestions = (cookie = '') =>
+    fetch(base + '/api/rankings?only=publicNames', { headers: { cookie, 'x-resolvia': '1' } })
+  assert.equal((await suggestions()).status, 401)
+  const { names } = await (await suggestions(session)).json()
+  assert.deepEqual(names.sort(), ['Büro', 'Mobile', 'iphone', 'test/a b', 'test/phone'])
   await cfg.update({ action: 'revoke', id: cfg.value.devices[0].id })
   assert.equal((await get(devicePath)).status, 200)
   assert.match(dns.snapshot().log[0].client, /^Öffentlich/)
@@ -420,6 +425,16 @@ test('Öffentliches DoH verwendet die bestätigte Quell-IP, nie Gerätenamen, To
   assert.equal(await check(secret), '10.0.0.7')
   for (const suffix of ['Tablet', device, device + '.bogus', token])
     assert.equal(await check(suffix, '10.0.0.7'), '192.0.2.1')
+  const entry = cfg.value.rewrites.find((r) => r.name === 'tablet.lab.test')
+  await cfg.update({
+    ...entry,
+    action: 'rewrite',
+    clients: { ips: [], devices: [], paths: ['Tablet', 'test/Büro'] },
+  })
+  assert.equal(await check('Tablet'), '10.0.0.7')
+  assert.equal(await check('test/Bu%CC%88ro'), '10.0.0.7')
+  for (const suffix of ['tablet', 'Tablet/other', 'test', secret, token, ''])
+    assert.equal(await check(suffix), '192.0.2.1')
   await cfg.update({ action: 'revoke', id: device })
   assert.equal(await check(secret), '192.0.2.1')
   const packet = makeQuery('host.lab.test')

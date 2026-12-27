@@ -168,6 +168,7 @@ function login(automatic = true) {
   state = null
   generation++
   $('#shell').hidden = true
+  closeClientPicker()
   $('#content').replaceChildren()
   $('#login').hidden = false
   insight.close()
@@ -2107,34 +2108,115 @@ function rewriteClients() {
 }
 function clientSelection(rule) {
   const { ips, devices } = rewriteClients()
-  const selected = rule.clients ?? { ips: [], devices: [] }
-  const choices = (
-    name,
-    title,
-    entries,
-    ids,
-    fallback = '',
-  ) => `<fieldset class="mb-2"><legend class="form-label">${title}</legend>
-    <div class="choices overflow-auto text-break mt-2">${
-      [...entries]
-        .map(([key, label]) =>
-          checkField(name, name === 'clientIP' ? label + ' · ' + key : label, ids.includes(key), key),
-        )
-        .join('') || fallback
-    }</div></fieldset>`
+  const selected = rule.clients ?? { ips: [], devices: [], paths: [] }
+  const group = (title, kind, entries, values) =>
+    !entries.length && kind !== 'path'
+      ? ''
+      : `<optgroup label="${title}" data-kind="${kind}">${[...entries]
+          .map(
+            ([value, label]) =>
+              `<option value="${kind}:${esc(value)}" ${values.includes(value) ? 'selected' : ''}>${esc(label)}</option>`,
+          )
+          .join('')}</optgroup>`
   return `<div data-net="clients" ${rule.clients ? '' : 'hidden'}>
-    ${choices('clientKey', 'Geräte mit DoH-Schlüssel', devices, selected.devices, '<a href="#clients">Gerät verbinden</a>')}
-    ${ips.size ? choices('clientIP', 'Bekannte IP-Adressen', ips, selected.ips) : ''}
+    <label class="form-label" for="clientPicker">Clients auswählen</label>
+    <div class="mb-2">
+      <select class="form-select" id="clientPicker" name="selection" multiple data-bs-toggle="combobox" data-placeholder="Gerät, IP-Adresse oder DoH-Pfad auswählen …" data-bs-search-placeholder="Clients suchen …" data-bs-no-results-text="Keine passenden Clients" data-bs-tags-overflow="wrap">
+      ${group(
+        'Geräte mit DoH-Schlüssel',
+        'device',
+        [...devices].map(([id, name]) => [id, 'Schlüssel · ' + name]),
+        selected.devices,
+      )}
+      ${group(
+        'Bekannte IP-Adressen',
+        'ip',
+        [...ips].map(([ip, name]) => [ip, name + ' · ' + ip]),
+        selected.ips,
+      )}
+      ${group(
+        'Öffentliche DoH-Pfade ohne Schlüssel',
+        'path',
+        selected.paths.map((name) => [name, '/dns-query/' + name]),
+        selected.paths,
+      )}
+      </select>
+      <div class="form-hint mt-2" id="suggestionStatus" role="status"></div>
+    </div>
     ${textLines(
       'extraIPs',
-      ips.size ? 'Weitere IP-Adressen' : 'Einzelne IP-Adressen',
+      'Weitere IP-Adressen oder DoH-Pfade',
       selected.ips.filter((ip) => !ips.has(ip)),
-      '192.0.2.10\n2001:db8::12',
+      '192.0.2.10\n/dns-query/tablet',
       2,
     )}
-    <div class="form-hint mt-2">Eine IP-Adresse pro Zeile. Ein passender DoH-Schlüssel oder eine passende Quell-IP genügt. Teilen sich mehrere Geräte eine IP, wähle nur die gewünschten Schlüssel aus.</div>
+    <div class="form-hint mt-2">Ein Eintrag pro Zeile. Ein passender Schlüssel, eine IP-Adresse oder ein Pfad genügt.</div>
+    <div id="publicPathWarning" class="alert alert-warning mt-2 mb-0" role="status" hidden>Jeder, der denselben öffentlichen Pfad verwendet, erhält diese Antwort. Für private Ziele wähle nur Geräteschlüssel oder vertrauenswürdige IP-Adressen.</div>
   </div>`
 }
+
+function selectedClients(form) {
+  const clients = { devices: [], ips: [], paths: [] }
+  for (const { value } of form.elements.selection.selectedOptions) {
+    if (value.startsWith('device:')) clients.devices.push(value.slice(7))
+    if (value.startsWith('ip:')) clients.ips.push(value.slice(3))
+    if (value.startsWith('path:')) clients.paths.push(value.slice(5))
+  }
+  for (const entry of lines(form.elements.extraIPs.value)) {
+    if (entry.startsWith('/dns-query/')) clients.paths.push(entry.slice(11).normalize('NFC').trim())
+    else
+      clients.ips.push(
+        ...entry
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+      )
+  }
+  return clients
+}
+
+function closeClientPicker() {
+  const select = $('#clientPicker')
+  if (select) tabler.Combobox.getInstance(select)?.dispose()
+}
+
+async function suggestClients() {
+  const select = $('#clientPicker')
+  if (!select || select.closest('[hidden]') || select.dataset.ready) return
+  select.dataset.ready = 'true'
+  const form = select.form
+  const picker = tabler.Combobox.getOrCreateInstance(select)
+  const warning = $('#publicPathWarning'),
+    status = $('#suggestionStatus')
+  const updateWarning = () => {
+    warning.hidden = !selectedClients(form).paths.length
+    form.querySelector('[role=alert]').textContent = ''
+  }
+  select.addEventListener('change', updateWarning)
+  form.elements.extraIPs.addEventListener('input', updateWarning)
+  updateWarning()
+  status.textContent = 'Öffentliche DoH-Pfade werden geladen …'
+  try {
+    const { names, missing } = await api(
+      'rankings?only=publicNames' + (state.cluster.role === 'single' ? '' : '&view=*'),
+    )
+    if (!select.isConnected) return
+    const paths = select.querySelector('[data-kind="path"]')
+    const known = new Set([...paths.children].map((option) => option.value))
+    for (const name of names)
+      if (!known.has('path:' + name)) paths.append(new Option('/dns-query/' + name, 'path:' + name))
+    if (!paths.childElementCount) paths.remove()
+    picker.refresh()
+    status.textContent = missing?.length
+      ? 'Von einigen Knoten fehlen aktuelle Berichte.'
+      : names.length
+        ? 'Öffentliche Pfade stammen aus den Top-Clients der letzten 24 Stunden.'
+        : 'In den Top-Clients der letzten 24 Stunden gibt es keine öffentlichen Pfade.'
+  } catch {
+    status.textContent = 'DoH-Pfade konnten nicht geladen werden. Du kannst sie unten eintragen.'
+  }
+}
+
 function rewriteEditor(rule = {}, removing = false) {
   const title = removing ? 'Regel löschen' : rule.id ? 'Regel bearbeiten' : 'Neue Regel'
   const mode = networkMode(rule)
@@ -2177,7 +2259,8 @@ function rewriteRows(term = '', filter = '') {
   const targets = (r) =>
     r.clients
       ? [
-          ...r.clients.devices.map((id) => 'DoH · ' + devices.get(id)),
+          ...r.clients.paths.map((name) => 'Öffentlich · /dns-query/' + name),
+          ...r.clients.devices.map((id) => 'Schlüssel · ' + devices.get(id)),
           ...r.clients.ips.map((ip) => (ips.has(ip) ? ips.get(ip) + ' · ' + ip : ip)),
         ]
       : Array.isArray(r.networks)
@@ -2223,7 +2306,7 @@ function rewrites() {
   const doh = {
     direct: 'DoH verwendet die direkte Verbindung.',
     proxy: 'DoH wertet die vom vertrauenswürdigen Proxy angegebene Client-IP aus.',
-    off: 'Für DoH gelten hier Freigaben per Geräteschlüssel und „Alle Clients“. Für IP-Regeln hinter Pangolin trage die Proxy-IP in DOH_CLIENT_IP ein.',
+    off: 'DoH-Regeln mit Geräteschlüssel oder öffentlichem Pfad funktionieren auch ohne Client-IP. Für IP-Regeln hinter Pangolin trage die Proxy-IP in DOH_CLIENT_IP ein.',
   }
   return (
     `<div id="rewriteEditor" ${editing ? '' : 'hidden'}>${editing ? rewriteEditor() : ''}</div>` +
@@ -3077,6 +3160,7 @@ async function submitManagement(form, data) {
 }
 function render() {
   if (!state) return
+  closeClientPicker()
   const latencyScroll = page === 'dashboard' ? $('.latency-range')?.scrollTop : 0
   hideTip()
   const hash = location.hash.slice(1)
@@ -3343,11 +3427,9 @@ document.addEventListener('submit', async (e) => {
       const { networkMode, ranges, name, type, value } = data
       let clients = null
       if (networkMode === 'clients') {
-        const choices = new FormData(form)
-        const ips = [...choices.getAll('clientIP'), ...lines(data.extraIPs.replaceAll(',', '\n'))]
-        clients = { ips, devices: choices.getAll('clientKey') }
-        if (!ips.length && !clients.devices.length)
-          throw Error('Wähle mindestens einen Client aus oder gib eine IP-Adresse ein.')
+        clients = selectedClients(form)
+        if (!clients.ips.length && !clients.devices.length && !clients.paths.length)
+          throw Error('Wähle einen Client aus oder trage eine IP-Adresse oder einen DoH-Pfad ein.')
       }
       const networks =
         networkMode === 'custom'
@@ -3603,13 +3685,16 @@ document.addEventListener('click', async (e) => {
         const panel = $('#rewriteEditor')
         const rule = state.config.rewrites.find((r) => r.id === id)
         if (id && !rule) return notify('Regel nicht mehr vorhanden. Bitte neu laden.')
+        closeClientPicker()
         panel.innerHTML = rewriteEditor(rule, action === 'deleteRewrite')
         panel.hidden = false
+        void suggestClients()
         scrollTo(0, 0)
         panel.querySelector('input:enabled,select:enabled')?.focus({ preventScroll: true })
         break
       }
       case 'closeRewrite':
+        closeClientPicker()
         $('#rewriteEditor').replaceChildren()
         $('#rewriteEditor').hidden = true
         break
@@ -3875,6 +3960,7 @@ document.addEventListener('change', (e) => {
     for (const hint of form.querySelectorAll('[data-net]')) hint.hidden = hint.dataset.net !== e.target.value
     form.elements.ranges.disabled = e.target.value !== 'custom'
     form.elements.ranges.required = !form.elements.ranges.disabled
+    if (e.target.value === 'clients') void suggestClients()
   }
   if (e.target.id === 'rewriteFilter')
     $('#rewriteRows').innerHTML = rewriteRows($('#rewriteSearch').value, e.target.value)

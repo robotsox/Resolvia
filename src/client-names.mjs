@@ -2,6 +2,17 @@ import { reverseLabels } from './zones.mjs'
 import { isIP } from 'node:net'
 import { privateClients } from './client-networks.mjs'
 
+// Public DoH labels may be shared in reports. Never retain credentials or probes as names.
+export function validPublicName(name) {
+  return (
+    typeof name === 'string' &&
+    name.length > 0 &&
+    name.length <= 64 &&
+    name === name.normalize('NFC').trim() &&
+    !/[\p{C}\p{Zl}\p{Zp}]|[\w-]{32,}|(?:^|\/)probe\./iu.test(name)
+  )
+}
+
 export function canonical(ip) {
   if (isIP(ip) !== 6) return ip
   const address = new URL('http://[' + ip + ']').hostname.slice(1, -1)

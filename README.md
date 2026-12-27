@@ -2,13 +2,21 @@
 
 DNS-Forwarder und Filter mit deutscher Adminoberfläche auf Basis von [Tabler](https://tabler.io/). Resolvia fragt konfigurierbare Resolver ab. Die lokale DNSSEC-Validierung ist optional. Resolvia betreibt keine autoritativen Zonen und führt keine eigene Rekursion ab den Root-Servern durch.
 
+## Änderungen in 0.7.3
+
+Unter **DNS-Umschreibungen → Freigabe → Einzelne Clients** kannst du mehrere Geräte im Suchfeld auswählen. Das Dropdown zeigt Geräte mit DoH-Schlüssel, bekannte IP-Adressen und öffentliche DoH-Pfade aus den Top-Clients der letzten 24 Stunden. Im Cluster nutzt Resolvia dazu die aktuellen Berichte der Knoten. Fehlende IP-Adressen oder Pfade kannst du zeilenweise ergänzen.
+
+**Öffentliche Pfade sind frei wählbar.** Wählst du `/dns-query/iphone`, erhält jeder mit diesem Pfad die Umschreibung. `/dns-query/iphone/test` und `/dns-query/iPhone` bleiben davon unberührt. Ein Gerät mit eigenem Schlüssel und dem Namen „iphone“ hat einen separaten Eintrag.
+
+Ein Treffer genügt. Wähle für private Ziele nur Geräteschlüssel oder vertrauenswürdige Quelladressen. Die Auswahl bleibt in der Regel gespeichert, wenn der Name aus der Statistik verschwindet. Aktualisiere vor dem Einsatz alle Knoten. Ältere Versionen lassen Regeln mit öffentlichen Pfaden pausiert.
+
 ## Änderungen in 0.7.2
 
 Unter **DNS-Umschreibungen → Neue Regel → Freigabe → Einzelne Clients** kannst du Geräte mit eigenem DoH-Schlüssel und einzelne IPv4- oder IPv6-Adressen auswählen. Du kannst auch bestehende Regeln bearbeiten. Aktualisiere vorher alle Knoten. Ältere Versionen sehen die neuen Regeln als pausiert.
 
 Resolvia übernimmt bekannte IP-Adressen aus **Clients & Gruppen** und **LAN-Anzeigenamen**. Weitere Adressen kannst du direkt eintragen. Die Regel speichert die ausgewählten IP-Adressen und Geräte-IDs. Wenn du eine IP später einem anderen Gerät zuweist, gilt die Freigabe für dieses Gerät.
 
-Die Regel greift, sobald **eine** ausgewählte IP oder **ein** ausgewählter Geräteschlüssel passt. Teilen sich Geräte eine IP-Adresse, wähle nur die gewünschten DoH-Schlüssel. Ein frei gewählter Name im öffentlichen DoH-Link genügt dafür nicht. Widerrufst du den letzten Schlüssel einer Regel ohne IP-Adressen, pausiert Resolvia die Regel.
+Die Regel greift, sobald **eine** ausgewählte IP oder **ein** ausgewählter Geräteschlüssel passt. Teilen sich Geräte eine IP-Adresse, wähle nur die gewünschten DoH-Schlüssel. Ein frei gewählter Name im öffentlichen DoH-Link genügt dafür nicht. Widerrufst du den letzten Schlüssel und bleibt kein anderer Client ausgewählt, pausiert Resolvia die Regel.
 
 ## Änderungen in 0.7.1
 
@@ -47,7 +55,7 @@ Aktualisiere zuerst alle Knoten. Ältere Versionen kennen weder Gruppen noch Ers
 
 Öffne **Clients & Gruppen** auf dem Hauptserver und wähle **Neue Gruppe**. Pro Gruppe kannst du Geräte mit DoH-Schlüssel, einzelne IP-Adressen und Netze eintragen. Gib benannte Geräte als `192.0.2.10 Tablet` an. Auch IPv6 und VPN-Netze sind möglich. Hinter einem Proxy muss Resolvia die tatsächliche Client-IP aus einer vertrauenswürdigen Proxykette kennen. Ohne diese Angabe funktionieren bei DoH nur Geräteschlüssel für die Zuordnung.
 
-Ein gültiger Geräteschlüssel hat Vorrang. Danach gilt das längste passende Netz. Bei Gleichstand gewinnt das benannte Gerät, danach die erste Gruppe. Ein frei gewählter Name im öffentlichen DoH-Pfad verleiht keine Rechte. Für eine individuelle Richtlinie legst du eine Gruppe mit einem Gerät an. Bis zu 32 Gruppen sind möglich.
+Ein gültiger Geräteschlüssel hat Vorrang. Danach gilt das längste passende Netz. Bei Gleichstand gewinnt das benannte Gerät, danach die erste Gruppe. Ein frei gewählter Name im öffentlichen DoH-Pfad bestimmt keine Gruppenzugehörigkeit. Für eine individuelle Richtlinie legst du eine Gruppe mit einem Gerät an. Bis zu 32 Gruppen sind möglich.
 
 - Wähle aktive Blocklisten und Dienste. Für Werbung, Schadsoftware oder Jugendschutz hinterlegst du passende Quellen unter **Blocklisten**. Die Auswahl „Alle“ umfasst auch künftige Listen. Eigene Freigaben gelten vor Gruppensperren, Dienstregeln und globalen Listen. Die Regeln gelten auch für Subdomains und Aliasziele.
 - SafeSearch leitet unterstützte Google-Suchdomains, Bing und YouTube auf ihre eingeschränkten DNS-Ziele um. Die Dienstsperren nutzen feste Domainlisten. Neue Domains und externe DNS-Dienste können die Wirkung einschränken.
@@ -162,7 +170,7 @@ Direkte Zonenanfragen erfordern eine private Quell-IP. Bei DoH hinter einem Prox
 
 - **Private Netze** umfasst 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7 sowie IPv4- und IPv6-Loopback. **Benutzerdefiniert** erlaubt bis zu 64 einzelne IPs oder CIDR-Netze pro Regel. Mehrere Einträge durch Zeilenumbruch oder Komma trennen. /0 ist gesperrt. **Alle Clients** umfasst auch öffentliche und unbekannte Quellen.
 - Entscheidend ist die sichtbare Quelladresse. Hinter NAT oder einem vorgeschalteten DNS-Forwarder kann sie für mehrere Geräte gleich sein. UDP, TCP, DoT und DoQ verwenden die Transportadresse. Die Netzregeln gelten zusätzlich zu den lokal konfigurierten Zugriffsmodi. In **DNS testen** kann der interne Test eine Client-IP simulieren. Leer entspricht 127.0.0.1. Die zusätzliche DoH-Prüfung aus dem Browser nutzt die tatsächliche Verbindung.
-- Ohne vertrauenswürdige Client-IP gelten für DoH und DoH3 die Regeln für **Alle Clients** und die Freigaben per Geräteschlüssel. Ohne Reverse-Proxy bei erhaltener Quelladresse lokal `DOH_CLIENT_IP=direct` setzen. Hinter einem Proxy ausschließlich [vertrauenswürdige Proxy-IPs eintragen](deploy/vserver/PANGOLIN.md#clientnetze-für-doh). Eine frei gewählte Gerätebezeichnung oder ein Token erteilt keine Netzfreigabe. Proxy-Einstellungen sind pro Knoten lokal.
+- Ohne vertrauenswürdige Client-IP gelten für DoH und DoH3 die Regeln für **Alle Clients** und die Freigaben per Geräteschlüssel oder öffentlichem DoH-Pfad. Ohne Reverse-Proxy bei erhaltener Quelladresse lokal `DOH_CLIENT_IP=direct` setzen. Hinter einem Proxy ausschließlich [vertrauenswürdige Proxy-IPs eintragen](deploy/vserver/PANGOLIN.md#clientnetze-für-doh). Eine frei gewählte Gerätebezeichnung oder ein Token erteilt keine Netzfreigabe. Proxy-Einstellungen sind pro Knoten lokal.
 - Eine nicht passende Regel wird übersprungen. Ohne sichtbare Regel greifen der reguläre Cache und die Upstreams. Die privaten Antworten der Umschreibungen landen nie im gemeinsamen Cache. Eigene öffentliche DNS-Einträge oder private Antworten aus anderen Upstreams werden dadurch nicht unterdrückt. Die Freigaben gelten bei jedem lokalen CNAME-Schritt.
 - Aktive A- und AAAA-Regeln für private Ziele erzeugen lokale PTR-Antworten mit derselben Freigabe und TTL. Platzhalter und Aliase erzeugen keine PTR-Einträge. Bei mehreren passenden Namen gilt der erste. Ohne lokale Regel und ohne Weiterleitungszone endet eine private PTR-Abfrage lokal mit NXDOMAIN. Beispiel für 10.42.42.20 ist `20.42.42.10.in-addr.arpa`. IPv6 nutzt `ip6.arpa`.
 - Die Statistik verwendet den aktuellen Namen zur privaten IP. Unter **Geräte verbinden → LAN-Anzeigenamen** lässt sich pro Zeile eine Zuordnung wie `10.42.42.20 NAS im Büro` eintragen. Sie hat Vorrang und ändert keine DNS-Antwort. Die ursprüngliche IP bleibt der Schlüssel für ältere Abfragen, auch nach einer DHCP-Neuvergabe. Weitere Namen werden nur über ausdrücklich eingerichtete DNS-Zonen ermittelt. Anzeigenamen und Regelnetze werden mit den DNS-Einstellungen synchronisiert.
