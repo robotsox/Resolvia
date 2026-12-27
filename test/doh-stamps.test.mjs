@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { dohStamps } from '../src/doh-stamps.mjs'
+import { deviceStamps, dohStamps } from '../src/doh-stamps.mjs'
 
 function decode(stamp) {
   assert.match(stamp, /^sdns:\/\/[A-Za-z0-9_-]+$/)
@@ -10,12 +10,89 @@ function decode(stamp) {
   let offset = 9
   const field = () => {
     const n = data[offset++]
-    return data.toString('utf8', offset, (offset += n))
+    const start = offset
+    offset += n
+    return data.toString('utf8', start, offset)
   }
   const fields = [field(), field(), field(), field()]
   assert.equal(offset, data.length)
   return fields
 }
+
+test('Cluster-Stamps wechseln nur den Host und lösen Knoten erst bei Auswahl auf', async () => {
+  const calls = []
+  const resolver = {
+    async resolve4(host) {
+      calls.push(host)
+      return ['192.0.2.1']
+    },
+    async resolve6() {
+      return ['2001:db8::1']
+    },
+  }
+  const path = '/dns-query/client.device_key'
+  const url = 'https://dns.example' + path
+  const cluster = {
+    role: 'primary',
+    name: 'one',
+    origin: 'https://one.example',
+    peers: [
+      { name: 'two', origin: 'https://two.example:8443' },
+      { name: 'home', origin: 'https://home.example', online: false },
+      { name: 'same', origin: 'https://dns.example' },
+      { name: 'copy', origin: 'https://one.example' },
+    ],
+  }
+  const { stamps, nodes, missing } = await deviceStamps(url, cluster, undefined, resolver)
+  assert.deepEqual(calls, ['dns.example'])
+  assert.deepEqual(missing, [])
+  assert.deepEqual(decode(stamps[0].stamp), ['', '', 'dns.example', path])
+  assert.deepEqual(
+    nodes.map((n) => n.name),
+    ['one', 'two', 'home'],
+  )
+  assert.deepEqual(
+    nodes.map((n) => decode(n.stamp)),
+    [
+      ['', '', 'one.example', path],
+      ['', '', 'two.example:8443', path],
+      ['', '', 'home.example', path],
+    ],
+  )
+  const pins = await deviceStamps(url, cluster, 'two', resolver)
+  assert.deepEqual(calls, ['dns.example', 'two.example'])
+  assert.deepEqual(decode(pins.stamps[1].stamp), ['192.0.2.1', '', 'two.example:8443', path])
+  assert.deepEqual(decode(pins.stamps[2].stamp), ['[2001:db8::1]', '', 'two.example:8443', path])
+})
+
+test('Nur bekannte HTTPS-Knoten erhalten Stamps, Einzelserver behalten ihre bisherige Auswahl', async () => {
+  const url = 'https://192.0.2.1/dns-query/key'
+  const cluster = {
+    role: 'primary',
+    name: 'one',
+    origin: 'https://[2001:db8::1]:8443',
+    peers: [
+      undefined,
+      'http://dns.example',
+      'https://user@dns.example',
+      'https://dns.example/a',
+      'https://dns.example?x=1',
+      'https://dns.example:0',
+    ].map((origin, i) => ({ name: 'bad' + i, origin })),
+  }
+  const { nodes, missing } = await deviceStamps(url, cluster)
+  assert.equal(nodes.length, 1)
+  assert.deepEqual(decode(nodes[0].stamp), ['[2001:db8::1]', '', '[2001:db8::1]:8443', '/dns-query/key'])
+  assert.deepEqual(
+    missing,
+    cluster.peers.map((p) => p.name),
+  )
+  for (const value of ['bad1', 'https://other.example', 'unknown'])
+    await assert.rejects(deviceStamps(url, cluster, value), /Knoten nicht verfügbar/)
+  cluster.role = 'single'
+  assert.deepEqual((await deviceStamps(url, cluster)).nodes, [])
+  await assert.rejects(deviceStamps(url, cluster, 'one'), /Knoten nicht verfügbar/)
+})
 
 test('DoH-Stamps behalten Host, Port und Gerätepfad für jede IP bei', async () => {
   const calls = []

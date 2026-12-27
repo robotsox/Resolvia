@@ -211,6 +211,20 @@ test('Öffentliches DoH mit beliebigen Unterpfaden, private Zugänge und Admin b
   assert.equal(host, '192.0.2.1:8443')
   assert.equal(stamps.length, 1)
   assert(Buffer.from(stamps[0].stamp.slice(7), 'base64url').toString().endsWith(devicePath))
+  const standalone = cluster.state
+  cluster.state = () => ({
+    role: 'primary', name: 'one', origin: 'https://one.example',
+    peers: [{ name: 'two', origin: 'https://192.0.2.2' }],
+  })
+  const list = await (await post('endpoint', request, session)).json()
+  assert.deepEqual(list.nodes.map((n) => n.host), ['one.example', '192.0.2.2'])
+  const nodeRequest = { ...request, node: 'two' }
+  assert.equal((await post('endpoint', nodeRequest)).status, 401)
+  const pinned = await (await post('endpoint', nodeRequest, session)).json()
+  assert.equal(pinned.host, '192.0.2.2')
+  assert(Buffer.from(pinned.stamps[0].stamp.slice(7), 'base64url').toString().endsWith(devicePath))
+  cluster.state = standalone
+  assert.equal((await post('endpoint', nodeRequest, session)).status, 400)
   assert.equal(
     (
       await post(

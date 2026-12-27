@@ -8,8 +8,7 @@ function field(value) {
   return Buffer.concat([Buffer.of(data.length), data])
 }
 
-export async function dohStamps(url, resolver = new Resolver({ timeout: 1200, tries: 1 })) {
-  const { protocol, hostname, host, pathname } = new URL(url)
+function target({ protocol, hostname, host, pathname }) {
   if (protocol !== 'https:') throw Error('Richte zuerst eine HTTPS-Adresse für DoH ein.')
   const literal = hostname.replace(/^\[|\]$/g, '')
   // DoH, no claims about filtering, logging or DNSSEC, no certificate pins.
@@ -20,9 +19,45 @@ export async function dohStamps(url, resolver = new Resolver({ timeout: 1200, tr
     const data = Buffer.concat([header, field(address), tail])
     return { ip, stamp: 'sdns://' + data.toString('base64url') }
   }
-  if (isIP(literal)) return { host, stamps: [entry(literal)] }
+  return { host, hostname, entry, direct: entry(isIP(literal) ? literal : '') }
+}
+
+export async function dohStamps(url, resolver = new Resolver({ timeout: 1200, tries: 1 })) {
+  const { host, hostname, entry, direct } = target(new URL(url))
+  if (direct.ip) return { host, stamps: [direct] }
   // Resolve only the configured hostname. The private path never leaves Resolvia.
   const results = await Promise.allSettled([resolver.resolve4(hostname), resolver.resolve6(hostname)])
   const ips = results.flatMap((r) => (r.status === 'fulfilled' ? r.value : [])).filter((ip) => isIP(ip))
-  return { host, stamps: [entry(''), ...Array.from(new Set(ips), entry)] }
+  return { host, stamps: [direct, ...Array.from(new Set(ips), entry)] }
+}
+
+// Only use cluster membership for destinations. Never accept a URL from the browser.
+export async function deviceStamps(url, cluster, node, resolver) {
+  const base = new URL(url)
+  const seen = new Set([base.origin])
+  const nodes = []
+  const missing = []
+  if (cluster.role === 'primary') {
+    for (const { name, origin } of [cluster, ...(cluster.peers ?? [])]) {
+      const peer = URL.parse(origin)
+      if (
+        !peer ||
+        peer.protocol !== 'https:' ||
+        peer.origin !== origin ||
+        peer.port === '0' ||
+        Buffer.byteLength(peer.host) > 255
+      ) {
+        missing.push(name)
+        continue
+      }
+      if (seen.has(origin)) continue
+      seen.add(origin)
+      peer.pathname = base.pathname
+      if (node === name) return dohStamps(peer, resolver)
+      const { host, direct } = target(peer)
+      nodes.push({ name, host, ...direct })
+    }
+  }
+  if (node !== undefined) throw Error('Knoten nicht verfügbar. Öffne die DNS-Stamps erneut.')
+  return { ...(await dohStamps(base, resolver)), nodes, missing }
 }

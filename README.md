@@ -2,6 +2,12 @@
 
 DNS-Forwarder und Filter mit deutscher Adminoberfläche auf Basis von [Tabler](https://tabler.io/). Resolvia fragt konfigurierbare Resolver ab. Die lokale DNSSEC-Validierung ist optional. Resolvia betreibt keine autoritativen Zonen und führt keine eigene Rekursion ab den Root-Servern durch.
 
+## Änderungen in 0.7.6
+
+Auf dem Hauptserver findest du unter **Geräte verbinden → Geräteschlüssel → DNS-Stamps** jetzt auch die einzelnen Cluster-Knoten. Jeder Stamp verwendet die HTTPS-Adresse des Knotens aus `PUBLIC_ORIGIN` und den Schlüssel des ausgewählten Geräts. Gleiche Adressen erscheinen nur einmal. Die Liste zeigt die hinterlegten Ziele, auch wenn ein Knoten gerade offline ist.
+
+Für das DNS-Failover wählst du die gemeinsame Domain. Bei einem direkten Knoten muss dein Gateway selbst zu einem anderen Server wechseln können. Unter **Feste IP-Adressen** wählst du die Domain aus, deren IPv4- und IPv6-Adressen du brauchst. Der Stamp behält den gewählten Hostnamen für die TLS-Verbindung bei.
+
 ## Änderungen in 0.7.5
 
 Unter **Geräte verbinden → Geräteschlüssel → DNS-Stamps** kannst du für jedes registrierte Gerät einen DoH-Stamp kopieren. Im Cluster öffnest du die Ansicht auf dem Hauptserver. Füge den Wert einschließlich `sdns://` in UniFi unter **Encrypted DNS → Custom → DNS Stamp** ein.

@@ -2665,33 +2665,35 @@ async function showStamps(trigger, id) {
   const status = dialog.querySelector('[role=status]')
   const fallback = dialog.querySelector('textarea')
   const list = dialog.querySelector('.stamp-list')
+  let copied, resetCopy
   try {
-    const { host, stamps } = await api('endpoint', { id, stamps: true })
+    const { host, stamps, nodes = [], missing = [] } = await api('endpoint', { id, stamps: true })
     if (!dialog.open) return
     const domain = !stamps[0].ip
-    const hint = domain
-      ? 'Mit der Domain folgt das Gateway den DNS-Änderungen beim Failover.'
-      : 'Für diese DoH-Adresse ist eine feste IP hinterlegt.'
-    list.innerHTML = `<p class="mb-2">${hint}</p>`
-    function rows(entries) {
+    const clustered = state.cluster.role === 'primary'
+    function rows(entries, container = list) {
       const group = document.createElement('div')
       group.className = 'list-group'
-      for (const { ip, stamp } of entries) {
-        const label = ip || host
+      for (const { ip, stamp, name, host: nodeHost } of entries) {
+        const label = nodeHost || ip || host
+        const tag = name || (ip ? (ip.includes(':') ? 'IPv6' : 'IPv4') : clustered ? 'Cluster-Domain' : 'Domain')
         const row = document.createElement('div')
         row.className = 'list-group-item d-flex flex-wrap gap-2 align-items-center justify-content-between'
-        row.innerHTML = `<div class="text-break">${badge(ip ? (ip.includes(':') ? 'IPv6' : 'IPv4') : 'Domain', ip ? '' : 'cached')}
+        row.innerHTML = `<div class="text-break">${badge(tag, name ? 'rewritten' : ip ? '' : 'cached')}
           <div class="fw-semibold mt-1">${esc(label)}</div></div>
-          <button class="btn ${ip ? '' : 'btn-primary'}" aria-label="Stamp für ${esc(label)} kopieren">${icon('copy')}Kopieren</button>`
+          <button class="btn ${ip || name ? '' : 'btn-primary'}" aria-label="Stamp für ${esc(label)} kopieren">${icon('copy')}Kopieren</button>`
         const copy = row.querySelector('button')
         copy.onclick = async () => {
+          clearTimeout(resetCopy)
+          if (copied) copied.lastChild.textContent = 'Kopieren'
           fallback.hidden = true
           fallback.value = ''
           try {
             await navigator.clipboard.writeText(stamp)
             status.textContent = 'Stamp für ' + label + ' kopiert.'
+            copied = copy
             copy.lastChild.textContent = 'Kopiert'
-            setTimeout(() => (copy.lastChild.textContent = 'Kopieren'), 1800)
+            resetCopy = setTimeout(() => (copy.lastChild.textContent = 'Kopieren'), 1800)
           } catch {
             status.textContent = 'Kopiere den markierten Stamp für ' + label + ' von Hand.'
             fallback.value = stamp
@@ -2702,14 +2704,51 @@ async function showStamps(trigger, id) {
         }
         group.append(row)
       }
-      list.append(group)
+      container.append(group)
     }
+    if (domain && clustered)
+      list.innerHTML = '<p class="mb-2">Für das DNS-Failover wähle die gemeinsame Domain.</p>'
     rows(stamps.slice(0, 1))
-    if (stamps.length > 1) {
-      list.insertAdjacentHTML('beforeend', '<h3 class="mt-4 mb-1">Feste IP-Adressen</h3><p class="mb-2">Diese Stamps umgehen das DNS-Failover.</p>')
-      rows(stamps.slice(1))
-    } else if (domain) {
-      list.insertAdjacentHTML('beforeend', '<p class="mt-2">Resolvia konnte keine IP-Adressen ermitteln.</p>')
+    if (nodes.length || missing.length) {
+      list.insertAdjacentHTML('beforeend', '<h3 class="mt-3 mb-1">Einzelne Knoten</h3><p class="mb-2">Bei einem Ausfall muss dein Gerät selbst den Knoten wechseln.</p>')
+      if (nodes.length) rows(nodes)
+      if (missing.length)
+        list.insertAdjacentHTML('beforeend', `<p class="mt-2">Für ${esc(missing.join(', '))} fehlt eine gültige HTTPS-Adresse.</p>`)
+    }
+    const targets = nodes.filter((n) => !n.ip)
+    if (domain) targets.unshift({ name: '', host })
+    if (targets.length) {
+      list.insertAdjacentHTML('beforeend', '<h3 class="mt-3 mb-1">Feste IP-Adressen</h3><p class="mb-2">Diese Stamps umgehen das DNS-Failover.</p>')
+      const select = document.createElement('select')
+      select.className = 'form-select mb-2'
+      select.setAttribute('aria-label', 'IP-Adressen für Domain oder Knoten anzeigen')
+      for (const target of targets) select.add(new Option(target.host, target.name))
+      if (targets.length > 1) list.append(select)
+      const pins = document.createElement('div')
+      pins.setAttribute('role', 'status')
+      list.append(pins)
+      let sequence = 0
+      async function showAddresses() {
+        const current = ++sequence
+        const target = targets[select.selectedIndex]
+        fallback.value = status.textContent = ''
+        fallback.hidden = true
+        pins.textContent = 'Resolvia ermittelt die IP-Adressen …'
+        try {
+          const result = target.name
+            ? await api('endpoint', { id, stamps: true, node: target.name })
+            : { host, stamps }
+          if (!dialog.open || current !== sequence) return
+          if (result.host !== target.host) throw Error('Die Adresse hat sich geändert. Öffne die DNS-Stamps erneut.')
+          pins.replaceChildren()
+          if (result.stamps.length > 1) rows(result.stamps.slice(1), pins)
+          else pins.textContent = 'Resolvia konnte keine IP-Adressen ermitteln.'
+        } catch (error) {
+          if (current === sequence) pins.textContent = error.message
+        }
+      }
+      select.onchange = showAddresses
+      void showAddresses()
     }
     list.insertAdjacentHTML('beforeend', '<p class="mt-3 mb-0">Jeder Stamp enthält den Geräteschlüssel. Halte ihn geheim.</p>')
     status.textContent = ''
@@ -3287,6 +3326,14 @@ async function load(auto = false) {
     'state' + (onDashboard ? '?' + periodQuery() + '&view=' + encodeURIComponent(scope) : ''),
   )
   if (seq !== generation) return
+  const stamps = $('#stampDialog')
+  if (stamps && state) {
+    const sources = (s) => JSON.stringify([
+      s.cluster.instance, s.cluster.role, s.cluster.origin, s.services.dohOrigin,
+      s.cluster.peers?.map((p) => [p.name, p.origin]), s.config.devices,
+    ])
+    if (sources(state) !== sources(data)) stamps.close()
+  }
   if (onDashboard && isHistory() && !data.period)
     throw Error('Dieser Knoten benötigt Resolvia 0.5.5 oder neuer.')
   if (
