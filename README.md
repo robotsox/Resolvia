@@ -2,6 +2,14 @@
 
 DNS-Forwarder und Filter mit deutscher Adminoberfläche auf Basis von [Tabler](https://tabler.io/). Resolvia fragt konfigurierbare Resolver ab. Die lokale DNSSEC-Validierung ist optional. Resolvia betreibt keine autoritativen Zonen und führt keine eigene Rekursion ab den Root-Servern durch.
 
+## Änderungen in 0.8.3
+
+Im **Abfrageprotokoll** kannst du nach IPv4, IPv6 oder fehlender öffentlicher IP filtern. Die IP-Version beschreibt die Verbindung des Clients zum Resolver oder zum vertrauenswürdigen Proxy. Fragt ein Client über IPv6 einen A-Eintrag ab, erscheint die Anfrage unter IPv6. Auch private Adressen zählen zur jeweiligen IP-Version. „IP-Version unbekannt“ zeigt nur Anfragen ohne bekannte Verbindungsart.
+
+Das Protokoll liegt auf dem Knoten, der die Anfrage beantwortet hat. Die letzte öffentliche IP aus dem Clusterbericht gilt nur für die Clientstatistik. Resolvia übernimmt sie nie nachträglich in einzelne Abfragen. Bei neuen DoH-Anfragen zeigt Resolvia an, wenn etwa eine Proxyangabe fehlt oder die Proxyprüfung noch läuft. Prüfe bei wiederkehrenden Lücken die Client-IP auf dem betroffenen Knoten unter „Geräte verbinden“.
+
+**IP-Auskunft** öffnest du mit einem Klick auf die Adresse im Protokoll oder in der Clientstatistik. Bei öffentlichen Adressen fragt der Knoten dann das gekürzte Netz (IPv4 /24, IPv6 /48) bei [RIPEstat](https://stat.ripe.net/) ab. Der Dienst erhält dabei die Absenderadresse des Knotens. Clientnamen und abgefragte Domains bleiben lokal. Für private und reservierte Adressen entfällt die externe Anfrage. Netzbetreiber und Registrierungsland beziehen sich auf das Netz. Sie geben keinen sicheren Aufschluss über den Standort des Geräts.
+
 ## Änderungen in 0.8.2
 
 **Abfragen → Aufbewahrung → Daten löschen …** öffnet am Hauptserver die Auswahl für einen Knoten oder den gesamten Cluster. Markiere Einzelabfragen, Top Clients, Top Domains, Upstream-Server oder Zähler und Verlauf. „Alles auswählen“ markiert alle fünf Bereiche. Die Schaltfläche „Auswahl löschen“ löscht die markierten Daten endgültig. Einstellungen, Geräte und DNS-Cache bleiben erhalten.

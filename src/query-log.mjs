@@ -1,3 +1,4 @@
+import { sourceAddress } from './public-ip.mjs'
 import { transaction } from './sqlite-store.mjs'
 import { clientNames } from './client-names.mjs'
 import { clientIdentity, relationFilter, relationRows } from './relations.mjs'
@@ -318,13 +319,14 @@ export function queryLog(settings, dir, clock = Date.now) {
     }
   }
   const instance = randomBytes(12).toString('hex')
-  async function page({ before = 0, search = '', kind = '', client, live, watch }) {
+  async function page({ before = 0, search = '', kind = '', ipVersion = '', client, live, watch }) {
     const selected = client === undefined ? null : clientIdentity(client)
     if (
       !Number.isSafeInteger(before) ||
       before < 0 ||
       typeof search !== 'string' ||
       search.length > 255 ||
+      !['', '4', '6', 'unknown', 'missing'].includes(ipVersion) ||
       !['', 'cached', 'blocked', 'errors', 'forward', 'rewritten'].includes(kind)
     )
       throw Error('Ungültiger Suchfilter.')
@@ -333,7 +335,9 @@ export function queryLog(settings, dir, clock = Date.now) {
     const version = epoch,
       config = settings.value
     const rows = [],
-      term = search.trim().toLowerCase(),
+      raw = search.trim().toLowerCase(),
+      term = sourceAddress(raw) ?? raw,
+      family = Number(ipVersion),
       size = limit(),
       first = trim()
     let id = serial
@@ -342,9 +346,16 @@ export function queryLog(settings, dir, clock = Date.now) {
       event.time >= first &&
       (!selected || (event.client === selected.name && !!event.publicName === selected.alias)) &&
       (!kind || event.kind === kind) &&
+      (!ipVersion ||
+        (ipVersion === 'missing'
+          ? !event.publicIP
+          : ipVersion === 'unknown'
+            ? !event.ipVersion
+            : event.ipVersion === family)) &&
       (!term ||
         event.domain.toLowerCase().includes(term) ||
-        event.client.toLowerCase().includes(term) ||
+        event.client.toLowerCase().includes(raw) ||
+        (raw !== term && event.client.toLowerCase().includes(term)) ||
         event.publicIP?.includes(term) ||
         event.profile?.toLowerCase().includes(term) ||
         event.deviceLabel?.toLowerCase().includes(term) ||
@@ -357,7 +368,7 @@ export function queryLog(settings, dir, clock = Date.now) {
         (event.block?.manual && 'manuelle sperrregel'.includes(term)))
     // The browser keeps the first page until a matching entry arrives. When
     // the in-memory tail no longer covers the cursor, read the page from SQLite.
-    const stamp = live && JSON.stringify([instance, epoch, selected, term, kind, size])
+    const stamp = live && JSON.stringify([instance, epoch, selected, raw, kind, ipVersion, size])
     const watching = live === true && !before
     const cursor = { stamp, seq: serial, oldest: watch?.oldest }
     if (

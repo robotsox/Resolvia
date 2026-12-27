@@ -1559,6 +1559,27 @@ form#protocolForm.manage {
 .query-status small {
   font-variant-numeric: tabular-nums;
 }
+.query-address {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  align-items: center;
+  max-width: 100%;
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+}
+.query-address .ip-link,
+#clientDashboard .ip-link {
+  min-width: 0;
+  color: var(--tblr-primary);
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  white-space: normal;
+}
+.query-address .ip-link bdi {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
 .query-client svg {
   display: none;
 }

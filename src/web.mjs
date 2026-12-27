@@ -1,3 +1,4 @@
+import { ipInfo } from './ip-info.mjs'
 import { services as serviceCatalog } from './profiles.mjs'
 import { parsePeriod } from './period.mjs'
 import { readFileSync } from 'node:fs'
@@ -82,6 +83,7 @@ export function web({
       'ADMIN_PASSWORD (min. 16 Zeichen) und DOH_TOKEN (32–128 URL-sichere Zeichen) setzen oder npm run setup ausführen.',
     )
   const source = clientAddresses(clientIPMode, services?.hosted, origin)
+  const canLookup = limiter(30, 60000)
   const canDiagnose = limiter(12, 60000)
   const { decorate } = clientNames(settings)
   const version = updates?.state()?.version
@@ -364,6 +366,7 @@ export function web({
           deviceId,
           false,
           displayIP,
+          displayIP ? undefined : source.missing(req),
         )
         return send(200, data, media)
       }
@@ -427,6 +430,12 @@ export function web({
         return error(401, 'Passkey-Anmeldung fehlgeschlagen. Bitte erneut versuchen oder Passwort verwenden.')
       }
       if (!authenticated()) return error(401, 'Bitte anmelden')
+      if (path === '/api/ip-info' && post) {
+        if (!canLookup()) return error(429, 'Zu viele IP-Abfragen. Bitte warte eine Minute.')
+        const result = await ipInfo((await json())?.ip)
+        if (!authenticated()) return error(401, 'Bitte anmelden')
+        return send(200, result)
+      }
       if (path === '/api/client-ip' && post) {
         if (!canDiagnose()) return error(429, 'Bitte warte vor der nächsten Prüfung.')
         await json()

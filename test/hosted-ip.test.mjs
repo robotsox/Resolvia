@@ -156,8 +156,13 @@ test('Unix-Socket im Wrapper, Diagnose nur mit Anmeldung, keine IP-Regel aus der
   }
   const path = '/api/client-ip'
   assert.equal((await post(path, '{}')).code, 401)
+  const lookup = '/api/ip-info'
+  const body = JSON.stringify({ ip: 'fd00::1' })
+  assert.equal((await post(lookup, body)).code, 401)
   const login = await post('/api/login', JSON.stringify({ password }))
   const cookie = login.headers['set-cookie'][0].split(';')[0]
+  assert.deepEqual(JSON.parse((await post(lookup, body, { cookie })).bytes), { ip: 'fd00::1', public: false })
+  assert.equal((await post(lookup, '{}', { cookie })).code, 400)
   const result = await post(path, '{}', { cookie, authorization: 'Bearer hidden' })
   assert.equal(result.code, 200)
   assert.doesNotMatch(result.bytes.toString(), /untrusted-text|hidden|resolvia=|dns\.sock/)
@@ -171,4 +176,40 @@ test('Unix-Socket im Wrapper, Diagnose nur mit Anmeldung, keine IP-Regel aus der
   assert.equal(answer.code, 200)
   assert.equal(answer.bytes.subarray(-4).join('.'), '192.0.2.1')
   assert.equal((await dns.queryPage({})).rows[0].publicIP, '1.1.1.1')
+  await post('/dns-query/phone', makeQuery('local.test'), {
+    'content-type': 'application/dns-message',
+    '!~passenger-client-address': 'invalid',
+  })
+  const log = await post('/api/queries', JSON.stringify({ ipVersion: 'missing' }), { cookie })
+  const { rows } = JSON.parse(log.bytes)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].ipReason, 'invalid')
+  assert.equal(rows[0].publicIP, undefined)
+})
+
+test('konsoleH erneuert die Prüfung bei laufendem Betrieb, abgelaufene Nachweise gelten nicht', async (t) => {
+  let now = 1000000,
+    count = 0
+  t.mock.method(Date, 'now', () => now)
+  const service = clientAddresses('konsoleh', true, origin, async (url, id) => {
+    count++
+    service.receive(via('1.1.1.1'), id)
+  })
+  const req = via(ipv6)
+  assert.equal(service.statistics(req), undefined)
+  assert.equal(service.missing(req), 'verifying')
+  await service.diagnose(req)
+  assert.equal(count, 2)
+  now += 850000
+  assert.equal(service.statistics(req), ipv6)
+  await service.diagnose(req)
+  assert.equal(count, 4)
+  now += 51000
+  assert.equal(service.statistics(req), ipv6)
+  now += 900000
+  assert.equal(service.statistics(req), undefined)
+  await service.diagnose(req)
+  assert.equal(service.missing(via('10.0.0.1')), 'nonPublic')
+  assert.equal(service.missing(via(undefined)), 'absent')
+  assert.equal(clientAddresses('', false, origin).missing(req), 'disabled')
 })

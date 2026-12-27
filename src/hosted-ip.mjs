@@ -108,6 +108,8 @@ export function clientAddresses(mode, hosted, origin, sendProbe = probe) {
       void check()
       return
     }
+    // Renew before expiry without blocking DNS or trusting an expired proof.
+    if (expires - Date.now() < 60000) void check()
     return selected
   }
   function statistics(req) {
@@ -115,6 +117,18 @@ export function clientAddresses(mode, hosted, origin, sendProbe = probe) {
     if (!header) return
     const ip = addresses(req, header).at(-1)
     if (ip && publicIP(ip)) return ip
+  }
+  function missing(req) {
+    if (!mode) return 'disabled'
+    if (enabled && localSocket(req)) {
+      const header = channel(req)
+      if (!header) return running ? 'verifying' : 'unverified'
+      if (!req.headers[header]) return 'absent'
+      return addresses(req, header).length ? 'nonPublic' : 'invalid'
+    }
+    if (!req.socket?.remoteAddress || explicit) return 'unverified'
+    if (mode !== 'direct' && !req.headers[forwarded]) return 'absent'
+    return 'unverified'
   }
   async function diagnose(req) {
     const unix = localSocket(req)
@@ -136,5 +150,5 @@ export function clientAddresses(mode, hosted, origin, sendProbe = probe) {
       policy: !!trusted,
     }
   }
-  return { policy, statistics, receive, diagnose }
+  return { policy, statistics, missing, receive, diagnose }
 }

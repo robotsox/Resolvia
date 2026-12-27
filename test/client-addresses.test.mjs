@@ -114,3 +114,49 @@ test('Live-Protokoll trennt Namen und Pfade, filtert genau und erkennt Löschung
     log.close()
   }
 })
+
+test('IP-Filter trennt Verbindungsart und DNS-Typ im Live-Protokoll und nach Neustart', async (t) => {
+  const path = dir(t)
+  const cfg = settings(path)
+  await cfg.update({ action: 'rules', deny: 'block.test', allow: '' })
+  const dns = resolver(cfg, undefined, undefined, path)
+  try {
+    await dns.answer(makeQuery('block.test', 28), 'DoH', 'phone', false, '::ffff:1.1.1.1')
+    await dns.answer(makeQuery('block.test', 1), 'DoH', 'phone', false, v6)
+    await dns.answer(makeQuery('block.test', 28), 'UDP', 'fd00::1')
+    await dns.answer(makeQuery('block.test', 28), 'DoH', v6, true)
+    const page = await dns.queryPage({ live: true, ipVersion: '4' })
+    assert.deepEqual(
+      page.rows.map((e) => e.type),
+      ['AAAA'],
+    )
+    const changed = await dns.queryPage({ live: true, ipVersion: '6', watch: page.watch })
+    assert.deepEqual(
+      changed.rows.map((e) => e.protocol),
+      ['UDP', 'DoH'],
+    )
+    assert.equal((await dns.queryPage({ ipVersion: 'unknown' })).rows[0].publicName, true)
+    assert.equal((await dns.queryPage({ ipVersion: 'missing' })).rows.length, 2)
+    await assert.rejects(dns.queryPage({ ipVersion: '5' }))
+  } finally {
+    dns.closeQueries()
+    dns.closePool()
+  }
+  const log = queryLog(cfg, path)
+  try {
+    const rows = (
+      await log.page({
+        ipVersion: '6',
+        kind: 'blocked',
+        client: { name: 'phone', alias: false },
+        search: '2606:4700:4700:0000:0000:0000:0000:1111',
+      })
+    ).rows
+    assert.deepEqual(
+      rows.map((e) => e.publicIP),
+      [v6],
+    )
+  } finally {
+    log.close()
+  }
+})

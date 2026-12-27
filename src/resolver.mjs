@@ -347,6 +347,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     deviceId,
     refresh = false,
     displayIP = clientIP,
+    ipReason,
   ) {
     const start = performance.now()
     const q = parseQuery(packet)
@@ -388,7 +389,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         if (ip) {
           event.ipVersion = ip.includes(':') ? 6 : 4
           if (settings.value.logging && publicIP(ip)) event.publicIP = ip
-        }
+        } else if (ipReason) event.ipReason = ipReason
         record(event, q.cacheable && limit() > 0 && kind !== 'blocked' && kind !== 'rewritten')
       }
       if (protocol === 'UDP' && data.length > q.limit) data = localReply(packet, q, code & 15, true)
@@ -569,7 +570,18 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       const result = await job.work
       if (version !== currentRevision()) {
         if (refresh) return
-        return answer(packet, protocol, client, publicName, clientIP, internal, deviceId, false, displayIP)
+        return answer(
+          packet,
+          protocol,
+          client,
+          publicName,
+          clientIP,
+          internal,
+          deviceId,
+          false,
+          displayIP,
+          ipReason,
+        )
       }
       if (
         hit &&

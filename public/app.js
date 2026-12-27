@@ -198,11 +198,12 @@ function login(automatic = true) {
   scope = '*'
   probes.clear()
   calendar.close()
+  $('#ipDialog')?.close()
   $('#stampDialog')?.close()
   $('#eraseDialog')?.close()
   period = 96
   dates = undefined
-  query = filter = ''
+  query = filter = logFamily = ''
   logClient = logWatch = null
   logLive = true
   logSeq++
@@ -446,8 +447,8 @@ function addressLine(name, address) {
   if (!address?.ip || name === address.ip || name === 'Öffentlich · ' + address.ip) return ''
   return `<span class="d-block text-secondary small text-break" title="Öffentliche IP · ${date(address.time)}"><bdi>${esc(address.ip)}</bdi></span>`
 }
-function relationLink(field, name, alias, range, outcome) {
-  return `<button type="button" class="relation-link" ${relationAttrs(field, name, alias, range, outcome)}><bdi>${field === 'client' ? clientLabel(name, alias) : esc(name)}</bdi></button>`
+function relationLink(field, name, alias, range, outcome, label) {
+  return `<button type="button" class="relation-link" ${relationAttrs(field, name, alias, range, outcome)}><bdi>${label ? esc(label) : field === 'client' ? clientLabel(name, alias) : esc(name)}</bdi></button>`
 }
 function leaderCards(leaders, day, domainRanks) {
   const indices = domainRanks ? [0, 1, 3, 4] : [0, 1, 2]
@@ -1221,7 +1222,7 @@ async function showClient() {
         )
     target.innerHTML =
       `<div class="d-flex gap-2 align-items-center flex-wrap text-secondary">
-      <span class="text-break">Letzte öffentliche IP <strong class="text-body"><bdi>${esc(stats.publicAddress?.ip ?? 'unbekannt')}</bdi></strong>${stats.publicAddress ? ' · ' + date(stats.publicAddress.time) : ''}</span>
+      <span class="text-break">Letzte öffentliche IP ${stats.publicAddress ? ipLink(stats.publicAddress.ip) : 'unbekannt'}${stats.publicAddress ? ' · ' + date(stats.publicAddress.time) : ''}</span>
       <span class="ms-auto">${esc(periodText())} · ${intervalText()} · Gespeicherte Abfragen · Stand ${clock(Date.now())}</span>
       ${period === 'custom' ? button('editDates', 'Ändern') : ''}</div>` +
       (report.pending
@@ -2197,7 +2198,7 @@ function table(rows) {
     return empty('Keine gespeicherten Abfragen im gewählten Zeitraum.')
   if (!rows.length)
     return empty(
-      query || filter || (page === 'log' && logClient)
+      query || filter || (page === 'log' && (logClient || logFamily))
         ? 'Keine passenden Abfragen.'
         : 'Noch keine Abfragen. Starte einen DNS-Test oder verbinde dein erstes Gerät.',
     )
@@ -2246,17 +2247,96 @@ function answerDetail(event, addresses) {
     )
   return addresses.join(' · ') || event.source || event.status
 }
+function ipLink(ip) {
+  return `<button class="relation-link ip-link" type="button" data-click="ipInfo" data-id="${esc(ip)}" title="IP-Auskunft · Bei öffentlichen IPs fragt Resolvia das gekürzte Netz bei RIPEstat ab."><bdi>${esc(ip)}</bdi></button>`
+}
+const ipReasons = {
+  disabled: 'IP-Ermittlung deaktiviert',
+  verifying: 'Proxyprüfung läuft',
+  unverified: 'Proxykette nicht bestätigt',
+  invalid: 'Ungültige Proxyangabe',
+  absent: 'Proxyangabe fehlt',
+  nonPublic: 'Keine öffentliche IP',
+}
+function logClientInfo(e) {
+  const direct = !e.publicName && e.ipVersion && ['UDP', 'TCP', 'DoT', 'DoQ'].includes(e.protocol)
+  const ip = e.publicIP || (direct ? e.client : '')
+  const label =
+    !e.publicName && ip && e.client === 'Öffentlich · ' + ip
+      ? 'Öffentlich'
+      : direct
+        ? (Object.hasOwn(state.clientNames ?? {}, e.client) && state.clientNames[e.client]) ||
+          'Clientstatistik'
+        : ''
+  const link = relationLink('client', e.client, e.publicName, 'log', '', label)
+  const family = e.ipVersion ? badge('IPv' + e.ipVersion, e.ipVersion === 6 ? 'warning' : 'cached') : ''
+  const reason =
+    e.protocol === 'Test'
+      ? 'Interner Test'
+      : e.ipVersion
+        ? ipReasons.nonPublic
+        : ipReasons[e.ipReason] || 'IP nicht erfasst'
+  return `${link}${e.publicName ? publicMarker : ''}<span class="query-address small text-secondary">${family}${ip ? ipLink(ip) : esc(reason)}</span>`
+}
+async function showIP(ip, trigger) {
+  if ($('#ipDialog')) return
+  const dialog = document.createElement('dialog')
+  dialog.id = 'ipDialog'
+  dialog.className = 'p-3 p-sm-4'
+  dialog.setAttribute('aria-labelledby', 'ipTitle')
+  dialog.innerHTML = `<div class="d-flex align-items-center justify-content-between gap-2 mb-2">
+    <h2 class="mb-0" id="ipTitle">IP-Auskunft</h2>
+    <button class="btn btn-icon" autofocus aria-label="Schließen">${icon('close')}</button></div>
+    <div class="mb-3 text-break">${badge(ip.includes(':') ? 'IPv6' : 'IPv4', ip.includes(':') ? 'warning' : 'cached')} <bdi>${esc(ip)}</bdi></div>
+    <div role="status">Netz wird geprüft …</div>`
+  document.body.append(dialog)
+  dialog.querySelector('button').onclick = () => dialog.close()
+  dialog.onclose = () => {
+    dialog.remove()
+    if (trigger.isConnected) trigger.focus()
+    else $('#logFamily')?.focus()
+  }
+  dialog.showModal()
+  const status = dialog.querySelector('[role=status]')
+  try {
+    const info = await api('ip-info', { ip })
+    if (!info.public) {
+      status.textContent = 'Private oder reservierte Adresse. Resolvia hat keinen externen Dienst abgefragt.'
+      return
+    }
+    const field = (title, value) =>
+      `<div class="datagrid-item"><div class="datagrid-title">${title}</div><div class="datagrid-content text-break">${esc(value || 'Unbekannt')}</div></div>`
+    const country =
+      info.country && typeof Intl.DisplayNames === 'function'
+        ? new Intl.DisplayNames(['de'], { type: 'region' }).of(info.country)
+        : info.country
+    const operators = info.operators
+      .map(({ asn, name }) => ['AS' + asn, name].filter(Boolean).join(' · '))
+      .join(', ')
+    status.innerHTML = `<div class="datagrid">
+      ${field('Abgefragtes Netz', info.network)}
+      ${field('Netzbetreiber', operators)}
+      ${field('Registrierungsland', country)}
+      ${field('Vergabestelle', info.registry)}
+    </div>
+    ${info.incomplete ? '<div class="alert alert-warning mt-3 mb-0">RIPEstat hat die Anfrage nur teilweise oder gar nicht beantwortet.</div>' : ''}
+    <div class="text-secondary small mt-3">Resolvia fragt bei RIPEstat nur das gekürzte Netz ab. Der Standort des Geräts kann vom Registrierungsland abweichen.</div>`
+  } catch (error) {
+    status.textContent = error.message || 'Die IP-Auskunft ist derzeit nicht verfügbar.'
+  }
+}
 function queryRow(e) {
   const status = e.status === 'NXDOMAIN' && e.kind === 'forward' ? 'NXDOMAIN' : kinds[e.kind]
   return `<tr>
     <td class="query-domain">${relationLink('domain', e.domain, false, 'log')}${answerMarkup(e)}</td>
-    <td class="query-client">${icon('clients')}${relationLink('client', e.client, e.publicName, 'log')}${e.publicName ? publicMarker : ''}${addressLine(e.client, { ip: e.publicIP, time: e.time })}${e.deviceLabel ? '<small>' + esc(e.deviceLabel) + '</small>' : ''}${e.profile ? badge(e.profile, 'cached') : ''}</td>
+    <td class="query-client">${icon('clients')}${logClientInfo(e)}${e.deviceLabel ? '<small>' + esc(e.deviceLabel) + '</small>' : ''}${e.profile ? badge(e.profile, 'cached') : ''}</td>
     <td class="query-type">${esc(e.type)}<small>${esc(e.protocol)}</small></td>
     <td class="query-status">${badge(status, e.kind)}${e.stale ? badge('Abgelaufen', 'warning') : e.fallback ? badge('Ersatzserver') : e.kind === 'cached' && e.status === 'NXDOMAIN' ? badge('NXDOMAIN') : ''}<small>${num(e.ms)} ms</small></td>
     <td class="query-time">${queryTime.format(e.time)}<small>${queryDate.format(e.time)}</small></td>
   </tr>`
 }
 let logClient = null,
+  logFamily = '',
   logLive = true,
   logWatch,
   logBusy = false,
@@ -2329,6 +2409,7 @@ async function records(reset = false, poll = false) {
     before: logCursors.at(-1),
     search: query,
     kind: filter,
+    ipVersion: logFamily,
     client: logClient ?? undefined,
     live: logLive,
     watch: logWatch,
@@ -2572,13 +2653,27 @@ function logs() {
       'DNS-Abfragen',
       `<div class="d-flex gap-2 flex-wrap align-items-center mb-3">${badge(state.cluster.name, 'cached')}<span id="logStatus" class="text-secondary"></span>${button('logLive', 'Pausieren', '', 'btn-sm ms-auto')}</div>
       <div class="row g-2 mb-3">
-      <div class="col-12 col-md-4"><label class="form-label" for="logClient">Client</label><select class="form-select" id="logClient"></select></div>
-      <div class="col-12 col-md-5"><label class="form-label" for="search">Suche</label><input class="form-control" id="search" placeholder="Domain, IP, Client, Gruppe oder Liste" maxlength="255" value="${esc(query)}"></div>
-      <div class="col-12 col-md-3"><label class="form-label" for="filter">Status</label><select class="form-select" id="filter"><option value="">Alle Status</option>${Object.entries(
+      <div class="col-12 col-md-6 col-xl-3"><label class="form-label" for="logClient">Client</label><select class="form-select" id="logClient"></select></div>
+      <div class="col-12 col-md-6 col-xl-4"><label class="form-label" for="search">Suche</label><input class="form-control" id="search" placeholder="Domain, IP, Client, Gruppe oder Liste" maxlength="255" value="${esc(query)}"></div>
+      <div class="col-12 col-md-6 col-xl-3"><label class="form-label" for="logFamily">Client-IP</label><select class="form-select" id="logFamily">${[
+        ['', 'Alle Adressen'],
+        ['4', 'IPv4'],
+        ['6', 'IPv6'],
+        ['missing', 'Ohne öffentliche IP'],
+        ['unknown', 'IP-Version unbekannt'],
+      ]
+        .map(
+          ([value, label]) =>
+            `<option value="${value}" ${logFamily === value ? 'selected' : ''}>${label}</option>`,
+        )
+        .join('')}</select></div>
+      <div class="col-12 col-md-6 col-xl-2"><label class="form-label" for="filter">Status</label><select class="form-select" id="filter"><option value="">Alle Status</option>${Object.entries(
         kinds,
       )
         .map(([key, label]) => `<option value="${key}" ${filter === key ? 'selected' : ''}>${label}</option>`)
-        .join('')}</select></div></div><div id="records" aria-live="polite">Abfragen werden geladen …</div>`,
+        .join('')}</select></div></div>
+      <p class="text-secondary small">Hier siehst du die Anfragen dieses Knotens. IPv4 und IPv6 beziehen sich auf die Verbindung des Clients. Ein Klick auf eine öffentliche IP fragt das gekürzte Netz bei RIPEstat ab.</p>
+      <div id="records" aria-live="polite">Abfragen werden geladen …</div>`,
       readonly() ? button('clearLog', 'Gesamtes Protokoll leeren', 'trash', 'btn-sm') : '',
     ) +
     card(
@@ -3925,7 +4020,7 @@ function render() {
   if (locked)
     $('#content')
       .querySelectorAll(
-        'form input,textarea,form button,form select,button[data-click]:not([data-click="checkIP"],[data-click="inspect"],[data-click="chooseScope"],[data-click="editDates"],[data-click="measure"],[data-click="checkHttp3"],[data-click="test"],[data-click="clearLog"],[data-click="clientLog"],[data-click="logLive"],[data-click="clearCache"])',
+        'form input,textarea,form button,form select,button[data-click]:not([data-click="checkIP"],[data-click="ipInfo"],[data-click="inspect"],[data-click="chooseScope"],[data-click="editDates"],[data-click="measure"],[data-click="checkHttp3"],[data-click="test"],[data-click="clearLog"],[data-click="clientLog"],[data-click="logLive"],[data-click="clearCache"])',
       )
       .forEach((el) => (el.disabled = true))
 }
@@ -4508,9 +4603,12 @@ document.addEventListener('click', async (e) => {
       case 'inspect':
         await explore(id, btn.dataset.name, btn.dataset.sort)
         break
+      case 'ipInfo':
+        void showIP(id, btn)
+        break
       case 'clientLog':
         logClient = { ...activeClient }
-        query = filter = ''
+        query = filter = logFamily = ''
         logLive = true
         location.hash = 'log'
         break
@@ -4848,6 +4946,10 @@ document.addEventListener('change', (e) => {
       pickDates()
     } else void setPeriod(Number(e.target.value))
   }
+  if (e.target.id === 'logFamily') {
+    logFamily = e.target.value
+    void records(true)
+  }
   if (e.target.id === 'logClient') {
     logClient = e.target.value ? JSON.parse(e.target.value) : null
     void records(true)
@@ -4892,7 +4994,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target === $('#find')) {
     query = e.target.value
     logClient = null
-    filter = ''
+    filter = logFamily = ''
     e.target.value = ''
     e.target.blur()
     location.hash = 'log'
@@ -4900,6 +5002,7 @@ document.addEventListener('keydown', (e) => {
   }
 })
 window.addEventListener('hashchange', () => {
+  $('#ipDialog')?.close()
   $('#stampDialog')?.close()
   $('#eraseDialog')?.close()
   insight.close()
