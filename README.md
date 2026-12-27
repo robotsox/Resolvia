@@ -2,6 +2,21 @@
 
 DNS-Forwarder und Filter mit deutscher Adminoberfläche auf Basis von [Tabler](https://tabler.io/). Resolvia fragt konfigurierbare Resolver ab. Die lokale DNSSEC-Validierung ist optional. Resolvia betreibt keine autoritativen Zonen und führt keine eigene Rekursion ab den Root-Servern durch.
 
+## Änderungen in 0.7.8
+
+Die Seitenleiste hat jetzt neun Einträge. Innerhalb eines Bereichs wechselst du über die Reiter oben auf der Seite. Deine bisherigen Links bleiben gültig.
+
+| Menüpunkt | Reiter |
+| --- | --- |
+| Performance & Cache | Performance, DNS-Cache |
+| Abfragen | Abfrageprotokoll, Aufbewahrung |
+| Clients & Geräte | Clients & Gruppen, Geräte verbinden |
+| Lokales DNS | DNS-Umschreibungen, DNS-Zonen |
+| Cluster & Failover | Cluster, DNS-Failover |
+| Verwaltung | Updates, Passkeys |
+
+Dashboard, Blocklisten und Upstream-Server öffnest du direkt über die Seitenleiste.
+
 ## Änderungen in 0.7.7
 
 Unter **Clients & Gruppen** findest du die Gruppen und eine durchsuchbare Clientliste. Beim Bearbeiten einer Gruppe wechselst du zwischen **Geräte & Netze**, **Filter**, **Zeitplan** und **DNS-Auflösung**. Mit **Gruppe speichern** übernimmst du alle vier Bereiche. Das Fenster **DNS testen** zeigt die optionale Client-IP in einer eigenen Zeile.

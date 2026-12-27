@@ -79,13 +79,52 @@ const pages = {
   updates: 'Updates',
   passkeys: 'Passkeys',
 }
-const sections = { dashboard: 'Übersicht', filters: 'Konfiguration', cluster: 'System' }
-$('nav').innerHTML = Object.entries(pages)
-  .map(
-    ([id, title]) =>
-      `${sections[id] ? `<small class="subheader">${sections[id]}</small>` : ''}<a class="nav-link" href="#${id}">${icon(id === 'performance' ? 'pulse' : id)}<span class="nav-link-title">${title}</span></a>`,
-  )
+const navigation = [
+  { section: 'Übersicht', ids: ['dashboard'] },
+  { title: 'Performance & Cache', ids: ['performance', 'cache'] },
+  { title: 'Abfragen', ids: ['log', 'retention'] },
+  { section: 'DNS', title: 'Clients & Geräte', ids: ['profiles', 'clients'] },
+  { ids: ['filters'] },
+  { title: 'Lokales DNS', ids: ['rewrites', 'zones'] },
+  { ids: ['upstreams'] },
+  { section: 'System', title: 'Cluster & Failover', ids: ['cluster', 'failover'] },
+  { title: 'Verwaltung', ids: ['updates', 'passkeys'], symbol: 'shield' },
+]
+const menuIcon = (id) => icon(id === 'performance' ? 'pulse' : id)
+const sidebar = $('#sidebar')
+const menuToggle = $('[data-click="menu"]')
+const mobile = matchMedia('(max-width: 1000px)')
+$('#mainMenu').innerHTML = navigation
+  .map(({ section, title, ids, symbol }) => {
+    const name = title || pages[ids[0]]
+    const hint = title ? name + ' · ' + ids.map((id) => pages[id]).join(', ') : name
+    return (
+      (section ? `<small class="subheader">${section}</small>` : '') +
+      `<a class="nav-link" href="#${ids[0]}" aria-label="${esc(name)}" title="${esc(hint)}">${menuIcon(symbol || ids[0])}<span class="nav-link-title">${esc(name)}</span></a>`
+    )
+  })
   .join('')
+function sectionLinks(group) {
+  if (group.ids.length === 1 || page === 'client') return ''
+  return `<nav class="section-links" aria-label="${esc(group.title)}"><ul class="nav nav-tabs">${group.ids
+    .map(
+      (id) =>
+        `<li class="nav-item"><a class="nav-link ${page === id ? 'active' : ''}" ${page === id ? 'aria-current="page"' : ''} href="#${id}">${menuIcon(id)}${esc(pages[id])}</a></li>`,
+    )
+    .join('')}</ul></nav>`
+}
+function updateMenu(open = false) {
+  const overlay = mobile.matches && open
+  sidebar.classList.toggle('open', overlay)
+  sidebar.inert = mobile.matches && !overlay
+  $('#shade').classList.toggle('open', overlay)
+  const expanded = mobile.matches ? overlay : !$('#shell').classList.contains('compact')
+  menuToggle.setAttribute('aria-expanded', String(expanded))
+  menuToggle.setAttribute('aria-label', expanded ? 'Menü einklappen' : 'Menü öffnen')
+  if (overlay) $('#mainMenu .active')?.focus()
+}
+mobile.addEventListener('change', () => updateMenu())
+updateMenu()
 const num = (n) => n.toLocaleString('de-AT', { maximumFractionDigits: n > 0 && n < 0.1 ? 4 : 1 })
 const date = (t) => new Date(t).toLocaleString('de-AT', { dateStyle: 'short', timeStyle: 'short' })
 const clock = (t) => new Date(t).toLocaleTimeString('de-AT', { hour: '2-digit', minute: '2-digit' })
@@ -153,6 +192,7 @@ document.addEventListener('visibilitychange', () => {
 })
 function login(automatic = true) {
   if (!$('#login').hidden) return
+  updateMenu()
   promptOnShow = automatic
   hideTip()
   scope = '*'
@@ -3494,9 +3534,15 @@ function render() {
   page = hash === 'client' && activeClient ? 'client' : Object.hasOwn(pages, hash) ? hash : 'dashboard'
   const title = page === 'client' ? 'Clientstatistik' : pages[page]
   document.title = title + ' · Resolvia'
-  $('nav')
+  const group = navigation.find(({ ids }) => ids.includes(page === 'client' ? 'profiles' : page))
+  $('#mainMenu')
     .querySelectorAll('a')
-    .forEach((el) => el.classList.toggle('active', el.hash === '#' + (page === 'client' ? 'profiles' : page)))
+    .forEach((el) => {
+      const active = el.hash === '#' + group.ids[0]
+      el.classList.toggle('active', active)
+      if (active) el.setAttribute('aria-current', el.hash === '#' + page ? 'page' : 'true')
+      else el.removeAttribute('aria-current')
+    })
   const c = state.cluster
   $('#node').innerHTML =
     `<div class="led"></div><div><h3>${esc(c.name)}</h3><p>${roles[c.role]} · ${esc(state.updates?.version ?? 'Online')}</p></div>`
@@ -3504,7 +3550,8 @@ function render() {
     readonly() && ['profiles', 'filters', 'rewrites', 'zones', 'log', 'retention', 'upstreams'].includes(page)
   $('#content').classList.toggle('wide-rewrites', ['rewrites', 'zones'].includes(page))
   $('#content').innerHTML =
-    `<div class="rv-line heading page-header"><h1 class="page-title">${title}</h1><div class="page-actions">${button('test', 'DNS testen', 'pulse', 'primary')}${['dashboard', 'profiles', 'client'].includes(page) ? timeSelector() : ''}</div></div>
+    `<div class="rv-line heading page-header"><h1 class="page-title">${esc(page === 'client' ? title : group.title || title)}</h1><div class="page-actions">${button('test', 'DNS testen', 'pulse', 'primary')}${['dashboard', 'profiles', 'client'].includes(page) ? timeSelector() : ''}</div></div>
+  ${sectionLinks(group)}
   <div id="updateNotice" class="toolbar notice" role="status" hidden></div>
   ${state.storageError ? '<p class="notice">Statistiken konnten nicht geladen oder gespeichert werden. Bitte das Datenvolume prüfen.</p>' : ''}
   ${locked ? '<p class="notice">Dieses Replikat übernimmt seine Einstellungen vom Hauptserver.</p>' : ''}
@@ -3969,9 +4016,9 @@ document.addEventListener('click', async (e) => {
   if (picker && !picker.contains(e.target)) picker.open = false
   const btn = e.target.closest('button[data-click]')
   if (btn?.dataset.click !== 'profile') $('#logout').hidden = true
-  if (e.target === $('#shade') || e.target.closest('nav a')) {
-    $('aside').classList.remove('open')
-    $('#shade').classList.remove('open')
+  if (e.target === $('#shade') || e.target.closest('#sidebar a')) {
+    updateMenu()
+    if (mobile.matches) menuToggle.focus()
   }
   if (!btn) return
   const { click: action, id } = btn.dataset
@@ -4184,10 +4231,8 @@ document.addEventListener('click', async (e) => {
         $('#withdraw button[type=submit]').focus()
         break
       case 'menu':
-        if (matchMedia('(max-width: 1000px)').matches) {
-          $('aside').classList.toggle('open')
-          $('#shade').classList.toggle('open')
-        } else $('#shell').classList.toggle('compact')
+        if (!mobile.matches) $('#shell').classList.toggle('compact')
+        updateMenu(!sidebar.classList.contains('open'))
         break
       case 'theme':
         theme(localStorage.theme === 'dark' ? 'light' : 'dark')
@@ -4446,6 +4491,11 @@ document.addEventListener('input', (e) => {
 })
 document.addEventListener('keydown', (e) => {
   if (!state) return
+  if (e.key === 'Escape' && sidebar.classList.contains('open')) {
+    updateMenu()
+    menuToggle.focus()
+    return
+  }
   if (e.key === 'Escape' && $('#scope[open]')) {
     $('#scope').open = false
     $('#scope summary').focus()

@@ -35,11 +35,11 @@
     </main>
     <div id="shell" class="page" hidden>
       <div id="shade"></div>
-      <aside class="navbar navbar-vertical navbar-expand-lg" data-bs-theme="dark">
-        <a href="#dashboard" class="navbar-brand brand"
+      <aside id="sidebar" class="navbar navbar-vertical navbar-expand-lg" data-bs-theme="dark">
+        <a href="#dashboard" aria-label="Resolvia · Dashboard" class="navbar-brand brand"
           ><img src="/logo.svg" alt="" /><span>Resolvia</span></a
         >
-        <nav class="navbar-nav" aria-label="Hauptmenü"></nav>
+        <nav id="mainMenu" class="navbar-nav" aria-label="Hauptmenü"></nav>
         <div id="node"></div>
       </aside>
       <div class="page-wrapper workspace">
@@ -47,6 +47,7 @@
           <button
             class="btn btn-icon btn-ghost-secondary"
             data-click="menu"
+            aria-controls="sidebar"
             aria-label="Menü öffnen"
             data-icon="menu"
           ></button>
