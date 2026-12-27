@@ -2,6 +2,20 @@
 
 DNS-Forwarder und Filter mit deutscher Adminoberfläche auf Basis von [Tabler](https://tabler.io/). Resolvia fragt konfigurierbare Resolver ab. Die lokale DNSSEC-Validierung ist optional. Resolvia betreibt keine autoritativen Zonen und führt keine eigene Rekursion ab den Root-Servern durch.
 
+## Änderungen in 0.7.9
+
+Die **Clientstatistik** fragt alle gewählten Knoten gleichzeitig ab. Wenn noch Antworten fehlen, zeigt Resolvia einen Zwischenstand mit den Namen der ausstehenden Knoten. Sobald die Antworten eintreffen, aktualisieren sich die Diagramme. Nach spätestens 25 Sekunden markiert der Hauptserver fehlende Berichte.
+
+Aktualisiere alle Knoten auf 0.7.9. Jedes Replikat öffnet zum Hauptserver eine dauerhafte HTTPS-Verbindung über `POST /cluster/v1/stats?operation=stream` mit seinem bisherigen Zugang. Dafür brauchst du keinen zusätzlichen Port. Wenn ein Proxy die Antworten puffert, deaktiviere die Pufferung für diesen Pfad und für `/api/relations`. Bei einem Verbindungsabbruch versucht Resolvia, den Kanal wieder zu öffnen. Der reguläre Statistikabgleich bleibt auch mit älteren Knoten verfügbar.
+
+Beim ersten Start berechnet ein eigener Worker aus dem vorhandenen Abfrageprotokoll die Viertelstundenwerte je Client. Der verschlüsselte Index braucht zusätzlichen Platz im Datenvolume. Bis der Aufbau abgeschlossen ist, liest Resolvia fehlende Abschnitte direkt aus dem Protokoll. Solche Abrufe können länger dauern. Jeder Knoten hält bis zu 24 Berichte für höchstens 15 Sekunden im Arbeitsspeicher. Eine neue Anfrage des Clients macht seinen Bericht sofort ungültig. Löschungen und kürzere Aufbewahrungsfristen gelten auch für Index und Zwischenspeicher.
+
+### Ladezeiten messen
+
+`node scripts/benchmark-clients.mjs` erzeugt drei lokale Testknoten mit je 100 000 Abfragen von 100 Clients. Der Test benötigt OpenSSL und verwendet ein temporäres Zertifikat. Er misst vom Aufruf der Statistik bis zum ersten Zwischenstand und zum vollständigen Ergebnis. Die Zeit für die Darstellung im Browser und die Internetverbindung zum Server kommen im Betrieb hinzu.
+
+Im lokalen Test lag der Median aus drei Abrufen der Tagesansicht nach dem Indexaufbau bei 3,03 ms für einen Knoten und 9,74 ms für alle drei Knoten über HTTPS auf demselben Rechner. Der unmittelbare Folgeabruf im Cluster dauerte im Median 6,96 ms. Der Test prüft die Summe von 1 000 Anfragen pro Knoten und 3 000 im Cluster.
+
 ## Änderungen in 0.7.8
 
 Die Seitenleiste hat jetzt neun Einträge. Innerhalb eines Bereichs wechselst du über die Reiter oben auf der Seite. Deine bisherigen Links bleiben gültig.
@@ -257,7 +271,7 @@ Ab 0.4.3 speichert jeder Server die eigenen Statistikdaten verschlüsselt in `DA
 
 Unter **Aufbewahrung** und im **Abfrageprotokoll** stehen ab 0.4.7 Auswahllisten für die vier Fristen bereit. Die Vorschau zeigt sofort, wie lange einzelne Abfragen gespeichert bleiben. Die Änderungen werden erst beim Speichern wirksam. Abweichende bisherige Werte bleiben bis zur Änderung in der Auswahl erhalten. Für Zähler und Upstreams, Clients und IP-Adressen, Domains und einzelne Abfragen gelten jeweils 1 bis 2160 ganze Stunden (90 Tage), standardmäßig 24 Stunden. Einzelabfragen enthalten Client und Domain und laufen daher spätestens mit der jeweils kürzeren dieser beiden Fristen ab. Registrierte Geräte und deren Zugangsschlüssel bleiben von der Löschung der Ranglisten unberührt.
 
-Bei aktivierter Protokollierung speichert Resolvia ab 0.4.4 vollständige Abfrageeinträge lokal. Der Inhalt wird komprimiert und verschlüsselt in `statistics/queries.sqlite` gespeichert. Der Index enthält Zeiten und laufende Nummern. Den Ordner samt `queries.key` bei gestopptem Dienst sichern. Die Datenbank benötigt einen beschreibbaren lokalen Datenträger und Node.js 24 mit dem eingebauten SQLite-Modul. Die Einträge werden spätestens jede Sekunde, nach bis zu 128 Abfragen und beim regulären Stoppen geschrieben. Bei hartem Abbruch können noch nicht geschriebene Einträge fehlen. Je nach Verkehr und Frist ausreichend freien Speicher einplanen.
+Bei aktivierter Protokollierung speichert Resolvia ab 0.4.4 vollständige Abfrageeinträge lokal. Der Inhalt wird komprimiert und verschlüsselt in `statistics/queries.sqlite` gespeichert. Die Indizes enthalten Zeiten, laufende Nummern und schlüsselabhängige Prüfwerte für die Clientzuordnung. Gleichnamige öffentliche Pfade und Geräte haben unterschiedliche Prüfwerte. Den Ordner samt `queries.key` bei gestopptem Dienst sichern. Die Datenbank benötigt einen beschreibbaren lokalen Datenträger und Node.js 24 mit dem eingebauten SQLite-Modul. Die Einträge werden spätestens jede Sekunde, nach bis zu 128 Abfragen und beim regulären Stoppen geschrieben. Bei hartem Abbruch können noch nicht geschriebene Einträge fehlen. Je nach Verkehr und Frist ausreichend freien Speicher einplanen.
 
 **Abfragen pro Seite** bestimmt die Anzahl angezeigter Einträge (1 bis 1000, Standard 250). Das Limit beeinflusst die Speicherung nicht. Ältere Einträge sind mit **Weiter** erreichbar. Die Suche findet Domains und Clients, der Statusfilter grenzt die Ergebnisse ein. Bei großen Datenmengen durchsucht jede Seite bis zu etwa 25.000 Einträge. Die Protokolle bleiben auf dem jeweiligen Server, nur Einstellungen und zusammengefasste Statistiken werden ausgetauscht.
 

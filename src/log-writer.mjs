@@ -1,8 +1,15 @@
 import { Worker, parentPort, workerData } from 'node:worker_threads'
 import { DatabaseSync } from 'node:sqlite'
-import { createCipheriv, randomBytes } from 'node:crypto'
-import { deflateRawSync } from 'node:zlib'
+import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
+import { deflateRawSync, inflateRawSync } from 'node:zlib'
 
+export function unpack(data, key, maxOutputLength = 2 * 1024 * 1024) {
+  const cipher = createDecipheriv('aes-256-gcm', key, data.subarray(0, 12))
+  cipher.setAuthTag(data.subarray(-16))
+  const packed = Buffer.concat([cipher.update(data.subarray(12, -16)), cipher.final()])
+  // A batch can include 128 queries with up to 16 escaped list names and an alias each.
+  return JSON.parse(inflateRawSync(packed, { maxOutputLength }).toString())
+}
 export function pack(rows, key) {
   const iv = randomBytes(12)
   const cipher = createCipheriv('aes-256-gcm', key, iv)

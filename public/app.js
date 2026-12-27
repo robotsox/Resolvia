@@ -219,7 +219,29 @@ function login(automatic = true) {
   void offerPasskeys()
 }
 const uiVersion = new URL(import.meta.url).searchParams.get('v')
-async function api(route, body) {
+async function readReports(response, progress) {
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let end
+      while ((end = buffer.indexOf('\n')) >= 0) {
+        const report = JSON.parse(buffer.slice(0, end))
+        buffer = buffer.slice(end + 1)
+        if (!report.pending) return report
+        progress(report)
+      }
+    }
+    throw Error('Die Verbindung wurde unterbrochen. Bitte lade die Statistik erneut.')
+  } finally {
+    void reader.cancel().catch(() => {})
+  }
+}
+async function api(route, body, progress) {
   const response = await fetch('/api/' + route, {
     cache: 'no-store',
     method: body ? 'POST' : 'GET',
@@ -236,6 +258,8 @@ async function api(route, body) {
     }
   }
   if (response.status === 401) login()
+  if (progress && response.ok && response.headers.get('content-type')?.includes('application/x-ndjson'))
+    return readReports(response, progress)
   const data = await response.json()
   if (!response.ok) throw Error(data.error || 'Anfrage fehlgeschlagen')
   return data
@@ -1144,15 +1168,7 @@ async function showClient() {
   const params = new URLSearchParams(periodQuery())
   const range =
     period === 'custom' ? { from: Number(params.get('from')), to: Number(params.get('to')) } : period
-  try {
-    const report = await api('relations', {
-      field: 'client',
-      ...activeClient,
-      range: 'dashboard',
-      view: scope,
-      period: range,
-      clientStats: true,
-    })
+  function renderReport(report) {
     if (!target.isConnected) return
     const { stats, rows, missing = [], truncated } = report
     if (!stats)
@@ -1182,14 +1198,40 @@ async function showClient() {
       ? dashboardBody(clientReport, '', true)
       : card(
           'Clientstatistik',
-          empty('Für diesen Client sind im gewählten Zeitraum keine Abfragen gespeichert.'),
+          empty(
+            report.pending
+              ? 'Weitere Knoten antworten noch …'
+              : 'Für diesen Client sind im gewählten Zeitraum keine Abfragen gespeichert.',
+          ),
         )
     target.innerHTML =
       `<div class="d-flex gap-2 align-items-center flex-wrap text-secondary">
       ${esc(periodText())} · ${intervalText()} · Gespeicherte Abfragen · Stand ${clock(Date.now())}
       ${period === 'custom' ? button('editDates', 'Ändern') : ''}</div>` +
+      (report.pending
+        ? '<div class="alert alert-info mb-0" role="status"><span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>Zwischenstand · Warte auf ' +
+          report.pending.map(esc).join(', ') +
+          '</div>'
+        : '') +
       notes +
       data
+    if (report.pending) for (const button of target.querySelectorAll('button')) button.disabled = true
+  }
+  try {
+    const report = await api(
+      'relations',
+      {
+        field: 'client',
+        ...activeClient,
+        range: 'dashboard',
+        view: scope,
+        period: range,
+        clientStats: true,
+        progress: scope === '*',
+      },
+      renderReport,
+    )
+    renderReport(report)
   } catch (e) {
     if (target.isConnected) target.textContent = e.message
   }

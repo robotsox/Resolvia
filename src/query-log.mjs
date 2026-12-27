@@ -1,14 +1,14 @@
 import { clientNames } from './client-names.mjs'
 import { relationFilter, relationRows } from './relations.mjs'
 import { DatabaseSync } from 'node:sqlite'
-import { logWriter, pack } from './log-writer.mjs'
-import { randomBytes, createDecipheriv } from 'node:crypto'
+import { logWriter, pack, unpack } from './log-writer.mjs'
+import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { inflateRawSync } from 'node:zlib'
+import { clientIndex } from './client-stats.mjs'
 import { setImmediate } from 'node:timers/promises'
 
-// The database index contains only sequence numbers and times. Compress and
+// Client index keys are opaque. Compress and
 // encrypt small batches instead of doing a disk transaction per DNS reply.
 export function queryLog(settings, dir, clock = Date.now) {
   const { find } = clientNames(settings)
@@ -17,6 +17,8 @@ export function queryLog(settings, dir, clock = Date.now) {
   let db,
     key,
     writer,
+    index,
+    erasing = 0,
     select,
     head = 0,
     serial = 0,
@@ -37,12 +39,44 @@ export function queryLog(settings, dir, clock = Date.now) {
     failed = true
   }
   const encode = (rows) => pack(rows, key)
-  function decode(data) {
-    const cipher = createDecipheriv('aes-256-gcm', key, data.subarray(0, 12))
-    cipher.setAuthTag(data.subarray(-16))
-    const packed = Buffer.concat([cipher.update(data.subarray(12, -16)), cipher.final()])
-    // A batch can include 128 queries with up to 16 escaped list names and an alias each.
-    return JSON.parse(inflateRawSync(packed, { maxOutputLength: 2 * 1024 * 1024 }).toString())
+  const decode = (data) => unpack(data, key)
+  const reports = new Map()
+  const identity = (name, alias) => (alias ? '1' : '0') + name
+  function invalidate(id) {
+    clearTimeout(reports.get(id)?.timer)
+    reports.delete(id)
+  }
+  function invalidateAll() {
+    for (const id of reports.keys()) invalidate(id)
+  }
+  async function report(filter, max) {
+    const id = identity(filter.name, filter.alias)
+    const range = JSON.stringify([filter.period.from, filter.period.to, max])
+    const now = clock(),
+      first = cutoff()
+    const hit = reports.get(id)
+    if (
+      hit &&
+      hit.range === range &&
+      hit.config === settings.value &&
+      now < hit.expires &&
+      first <= hit.validUntil
+    )
+      return structuredClone(await hit.promise)
+    const entry = {
+      range,
+      config: settings.value,
+      expires: now + 15000,
+      validUntil: Math.max(first, filter.period.from),
+      promise: index.read(filter, first, max),
+    }
+    invalidate(id)
+    if (reports.size >= 24) invalidate(reports.keys().next().value)
+    entry.timer = setTimeout(() => reports.delete(id), 15000).unref()
+    reports.set(id, entry)
+    const data = await entry.promise
+    if (!data && reports.get(id) === entry) invalidate(id)
+    return structuredClone(data)
   }
   function trim() {
     const first = cutoff()
@@ -69,6 +103,7 @@ export function queryLog(settings, dir, clock = Date.now) {
   function clear() {
     writer?.drain()
     epoch++
+    invalidateAll()
     head = recent.length = pending.length = 0
     if (db)
       try {
@@ -81,6 +116,7 @@ export function queryLog(settings, dir, clock = Date.now) {
     flush()
     if (failed || pending.length) throw Error('Abfrageprotokoll nicht verfügbar.')
     const keep = (row) => row.client !== name || !!row.publicName !== alias
+    invalidateAll()
     const version = ++epoch
     trim()
     recent.splice(0, recent.length, ...recent.filter(keep))
@@ -91,6 +127,7 @@ export function queryLog(settings, dir, clock = Date.now) {
     const scan = db.prepare('SELECT id,data FROM batches WHERE id<=? ORDER BY id DESC LIMIT 8')
     const update = db.prepare('UPDATE batches SET first=?,last=?,data=? WHERE id=?')
     const remove = db.prepare('DELETE FROM batches WHERE id=?')
+    erasing++
     try {
       while (id > 0) {
         const batch = scan.all(id)
@@ -110,10 +147,14 @@ export function queryLog(settings, dir, clock = Date.now) {
         if (version !== epoch || !db) throw Error('Protokoll geändert.')
       }
     } finally {
+      erasing--
+      invalidateAll()
       epoch++
     }
   }
   function checkpoint() {
+    for (const [id, entry] of reports)
+      if (entry.config !== settings.value || cutoff() > entry.validUntil) invalidate(id)
     if (!settings.value.logging) return clear()
     flush()
     const first = trim()
@@ -145,7 +186,7 @@ export function queryLog(settings, dir, clock = Date.now) {
       key = readFileSync(keyPath)
       if (key.length !== 32) throw Error()
       db = new DatabaseSync(path)
-      db.exec(`PRAGMA auto_vacuum=INCREMENTAL;
+      db.exec(`PRAGMA busy_timeout=1000; PRAGMA auto_vacuum=INCREMENTAL;
       PRAGMA journal_mode=WAL;
       PRAGMA synchronous=NORMAL;
       PRAGMA secure_delete=ON;
@@ -170,6 +211,12 @@ export function queryLog(settings, dir, clock = Date.now) {
         recent.reverse()
         trim()
       }
+      try {
+        index = clientIndex(db, path, key)
+      } catch {
+        if (db.isTransaction) db.exec('ROLLBACK')
+        console.warn('Clientindex nicht verfügbar. Resolvia liest das Abfrageprotokoll direkt.')
+      }
     } catch {
       warn()
       db?.close()
@@ -177,6 +224,7 @@ export function queryLog(settings, dir, clock = Date.now) {
     }
   function add(event) {
     if (!settings.value.logging) return
+    if (reports.size) invalidate(identity(event.client, event.publicName))
     const row = { ...event, seq: ++serial }
     // Append in arrival order. Move old entries in batches, never shift the whole log per query.
     recent.push(row)
@@ -218,6 +266,13 @@ export function queryLog(settings, dir, clock = Date.now) {
     let id = serial
     readers++
     try {
+      if (filter.clientStats && index) {
+        if (erasing) throw Error('Client wird gelöscht.')
+        const data = await report(filter, max)
+        if (version !== epoch || config !== settings.value || !db)
+          throw Error('Protokoll geändert. Bitte erneut suchen.')
+        if (data) return data
+      }
       const scan = db.prepare(
         'SELECT id,data FROM batches WHERE id<=? AND last>=? AND first<? ORDER BY id DESC LIMIT 8',
       )
@@ -335,9 +390,17 @@ export function queryLog(settings, dir, clock = Date.now) {
     get failed() {
       return failed
     },
-    status: () => ({ ...writer?.status(), pending: pending.length, failed }),
+    status: () => ({
+      ...writer?.status(),
+      clientPartsPending: index?.status(),
+      pending: pending.length,
+      failed,
+    }),
     close() {
       flush()
+      epoch++
+      invalidateAll()
+      index?.close()
       writer?.close()
       db?.close()
       db = null

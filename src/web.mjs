@@ -113,11 +113,12 @@ export function web({
     canLogin = limiter(15, 60000),
     canQuery = limiter(300, 1000)
   return async (req, res) => {
-    const send = (code, data, type = 'application/json') => {
+    const start = (code, type, extra = {}) => {
       if (res.destroyed || res.headersSent) return
       res.writeHead(code, {
         'Content-Type': type,
         'Cache-Control': 'no-store',
+        ...extra,
         ...(version && req.url.startsWith('/api/') ? { 'X-Resolvia-Version': version } : {}),
         'X-Content-Type-Options': 'nosniff',
         'Content-Security-Policy':
@@ -125,6 +126,15 @@ export function web({
         'Referrer-Policy': 'no-referrer',
         ...(secure ? { 'Strict-Transport-Security': 'max-age=31536000' } : {}),
       })
+    }
+    const startStream = () =>
+      start(200, 'application/x-ndjson', {
+        'Cache-Control': 'no-store, no-transform',
+        'X-Accel-Buffering': 'no',
+      })
+    const send = (code, data, type = 'application/json') => {
+      if (res.destroyed || res.headersSent) return
+      start(code, type)
       res.end(Buffer.isBuffer(data) ? data : JSON.stringify(data))
     }
     const error = (code, message) => send(code, { error: message })
@@ -167,6 +177,27 @@ export function web({
         const node = url.searchParams.get('node')
         const authorized = () => cluster.authorize?.(node, req.headers.authorization || '')
         if (!authorized()) return error(403, 'Kein Zugriff')
+        if (url.searchParams.get('operation') === 'stream' && stats.subscribe) {
+          if (!/^[\w.-]{1,60}$/.test(node ?? '') || (stats.hosts && !stats.hosts().includes(node)))
+            return error(403, 'Kein Zugriff')
+          if (!canPoll()) return error(429, 'Zu viele Anfragen')
+          await read(req, 128)
+          if (!authorized()) return error(403, 'Kein Zugriff')
+          startStream()
+          const membership = cluster.identity
+          function notify() {
+            if (res.destroyed || membership !== cluster.identity || !authorized() || res.writableNeedDrain)
+              return res.destroy()
+            res.write(JSON.stringify({ jobs: stats.tasks(node, true) }) + '\n')
+          }
+          const disconnect = stats.subscribe(node, notify, () => res.end())
+          const heartbeat = setInterval(notify, 8000).unref()
+          res.once('close', () => {
+            clearInterval(heartbeat)
+            disconnect()
+          })
+          return
+        }
         if (url.searchParams.get('operation') === 'poll') {
           if (!canPoll()) return error(429, 'Zu viele Anfragen')
           await read(req, 128)
@@ -433,6 +464,17 @@ export function web({
         const membership = cluster.identity
         const input = await json()
         if (!authenticated() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
+        if (stats && input.progress === true && input.clientStats === true && input.view === '*') {
+          const valid = () => !res.destroyed && authenticated() && membership === cluster.identity
+          const result = await stats.lookup(input, (part) => {
+            if (!valid() || res.writableNeedDrain) return
+            if (!res.headersSent) startStream()
+            res.write(JSON.stringify(part) + '\n')
+          })
+          if (!valid()) return res.destroy()
+          if (!res.headersSent) return send(200, decorate(result))
+          return res.end(JSON.stringify(decorate(result)) + '\n')
+        }
         const result = await (stats ? stats.lookup(input) : dns.relations(input))
         if (!authenticated() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
         return send(200, decorate(result, input.field === 'domain'))
@@ -683,6 +725,7 @@ export function web({
       } else return error(404, 'Unbekannte Adresse')
       send(200, { ok: true })
     } catch (e) {
+      if (res.headersSent) return res.destroy()
       error(
         typeof e.code === 'number' ? e.code : 400,
         req.url.startsWith('/api/') ? e.message : 'Ungültige Anfrage',

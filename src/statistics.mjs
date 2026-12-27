@@ -421,7 +421,7 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
     if (!peer.probe) return 'legacy'
     return 'ready'
   })
-  const tasks = (node) => broker.tasks(node, peers.get(node)?.probe === true)
+  const tasks = (node, streaming = false) => broker.tasks(node, peers.get(node)?.probe === true, streaming)
   // Reuse the outbound job channel for historical queries. Only the requested
   // window travels over the wire, never the underlying log or full archive.
   async function historical(view, detailed, period, requester, supplied) {
@@ -596,6 +596,7 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
     const response = primary(view, detailed, input.period)
     if (input.performance) response.performance = performanceRows()
     if (config.value.warmup && input.hints) response.hints = warming()
+    if (relations && input.jobStream === 1) response.jobStream = 1
     if (relations) response.jobs = tasks(node)
     if (http3 && input.http3) response.http3 = http3.receive(node, input.http3)
     return response
@@ -610,6 +611,7 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
         performance: brief(),
         ...(config.value.warmup && { hints: dns.hints() }),
         relations: 1,
+        ...(exchangeStats.stream && { jobStream: 1 }),
         eraseClient: 1,
         archive: 1,
         probe: 1,
@@ -629,6 +631,7 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
         .map((r) => ({ node: r.node, seen: r.seen, performance: performanceRow(r) }))
     if (config.value.warmup) dns.warm(result.hints)
     http3?.accept(result.http3, remote)
+    broker.connect(result.jobStream === 1 ? exchangeStats : null)
     if (result.jobs?.length) void broker.runJobs(exchangeStats, result.jobs).catch(() => {})
     if (!view) return
     return validateView(result, detailed)
@@ -692,6 +695,7 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
     view,
     forget,
     lookup: broker.lookup,
+    subscribe: broker.subscribe,
     eraseClient,
     tasks,
     probes,

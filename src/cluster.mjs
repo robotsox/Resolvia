@@ -1,3 +1,4 @@
+import { statsTransport } from './stat-channel.mjs'
 import { createHash } from 'node:crypto'
 import { httpsData, endpoint } from './upstream.mjs'
 import { snapshotLimit as limit } from './blocklists.mjs'
@@ -192,21 +193,7 @@ export function cluster(env, settings, dns, download = httpsData, options = {}) 
       busy = false
     }
   }
-  async function stats(json, view, detailed, operation) {
-    const target = new URL('/cluster/v1/stats', url)
-    target.searchParams.set('node', name)
-    if (view) target.searchParams.set('view', view)
-    if (detailed) target.searchParams.set('details', '1')
-    if (operation) target.searchParams.set('operation', operation)
-    const { data } = await download(target, {
-      token,
-      json,
-      timeout: operation === 'dnssec' ? 42000 : ['lookup', 'history'].includes(operation) ? 30000 : 4000,
-      limit: 1024 * 1024,
-      allowPrivate: env.CLUSTER_PRIVATE === '1',
-    })
-    return JSON.parse(data)
-  }
+  const stats = statsTransport(download, url, name, token, env.CLUSTER_PRIVATE === '1')
   return {
     sync,
     stats,

@@ -1,3 +1,4 @@
+import { follow } from './stat-channel.mjs'
 import { bounds, grid, interval } from './period.mjs'
 import { randomUUID } from 'node:crypto'
 
@@ -113,12 +114,15 @@ function clientSeries(period, cutoff) {
         check(typeof name === 'string' && name.length <= 2048 && Number.isSafeInteger(n) && n > 0)
     }
   }
-  function merge(data) {
-    available = Math.min(available, data.available)
-    partial ||= data.partial || data.available > period.from
+  function merge(data, fragment) {
+    if (!fragment) {
+      available = Math.min(available, data.available)
+      partial ||= data.partial || data.available > period.from
+    }
     for (const k of Object.keys(ranks)) for (const [name, n] of data[k]) add(ranks[k], name, n)
     data.series.forEach((point, i) => {
-      for (const k of keys) series[i][k] += point[k]
+      const target = fragment ? byTime.get(point.time) : series[i]
+      for (const k of keys) target[k] += point[k]
     })
   }
   function result() {
@@ -172,24 +176,26 @@ export function relationRows(filter, cutoff) {
     row.elapsed += Math.round((event.ms ?? 0) * 10)
     row.last = Math.max(row.last, event.time)
   }
-  function merge(data) {
-    check(Array.isArray(data.rows) && data.rows.length <= limit)
-    if (stats) stats.validate(data.stats)
-    for (const item of data.rows) {
-      check(
-        typeof item.name === 'string' &&
-          item.name.length <= 1024 &&
-          typeof item.alias === 'boolean' &&
-          fields.every((k) => Number.isSafeInteger(item[k]) && item[k] >= 0) &&
-          item.blocked + item.cached + item.errors <= item.total &&
-          (!stats ||
-            (item.alias === false &&
-              Number.isSafeInteger(item.allowed) &&
-              item.allowed >= 0 &&
-              item.allowed + item.blocked <= item.total)),
-      )
+  function merge(data, fragment = false) {
+    if (!fragment) {
+      check(Array.isArray(data.rows) && data.rows.length <= limit)
+      if (stats) stats.validate(data.stats)
+      for (const item of data.rows) {
+        check(
+          typeof item.name === 'string' &&
+            item.name.length <= 1024 &&
+            typeof item.alias === 'boolean' &&
+            fields.every((k) => Number.isSafeInteger(item[k]) && item[k] >= 0) &&
+            item.blocked + item.cached + item.errors <= item.total &&
+            (!stats ||
+              (item.alias === false &&
+                Number.isSafeInteger(item.allowed) &&
+                item.allowed >= 0 &&
+                item.allowed + item.blocked <= item.total)),
+        )
+      }
     }
-    if (stats) stats.merge(data.stats)
+    if (stats) stats.merge(data.stats, fragment)
     for (const item of data.rows) {
       const row = group(item.name, item.alias)
       if (!row) continue
@@ -200,8 +206,8 @@ export function relationRows(filter, cutoff) {
     }
     truncated ||= !!data.truncated
   }
-  function result(max = limit) {
-    if (stats) max = Math.min(max, limit)
+  function result(max = limit, fragment = false) {
+    if (stats && !fragment) max = Math.min(max, limit)
     const rows = [...entries.values()].sort((a, b) => b.total - a.total || b.last - a.last).slice(0, max)
     return {
       rows,
@@ -216,19 +222,42 @@ export function relationRows(filter, cutoff) {
 // over their authenticated statistics exchange. Never return individual queries.
 export function relationBroker(cluster, dns, hosts, available, archive, probe) {
   const pending = new Map()
+  const streams = new Map()
+  let channel
+  function connect(exchange) {
+    if (channel?.exchange === exchange) return
+    channel?.stop()
+    channel = exchange?.stream ? follow(exchange, (jobs) => runJobs(exchange, jobs)) : null
+  }
+  function subscribe(node, notify, close) {
+    streams.get(node)?.disconnect()
+    function disconnect() {
+      if (streams.get(node)?.disconnect !== disconnect) return
+      streams.delete(node)
+      for (const task of pending.values()) if (task.filter.clientStats) task.sent.delete(node)
+      close()
+    }
+    streams.set(node, { notify, disconnect })
+    notify()
+    return disconnect
+  }
   let followUp,
     generation = 0
   function stop() {
+    connect(null)
     ++generation
     clearTimeout(followUp)
     forget()
   }
   function forget(node) {
+    if (node) streams.get(node)?.disconnect()
+    else for (const stream of streams.values()) stream.disconnect()
     for (const task of pending.values()) if (!node || task.nodes.has(node)) task.finish(node)
   }
-  function tasks(node, canProbe = true) {
+  function tasks(node, canProbe = true, streaming = false) {
     const jobs = []
     for (const [id, task] of pending) {
+      if (streaming && !task.filter.clientStats) continue
       if (task.filter.probe && !canProbe) continue
       if (task.nodes.has(node) && !task.sent.has(node)) {
         task.sent.add(node)
@@ -275,9 +304,10 @@ export function relationBroker(cluster, dns, hosts, available, archive, probe) {
         /* The regular report retries pending requests. */
       }
     }
-    if (before === generation) followUp = setTimeout(poll, 2000).unref()
+    if (before === generation && (!channel?.ready() || jobs.some((job) => !job.filter?.clientStats)))
+      followUp = setTimeout(poll, 2000).unref()
   }
-  async function lookup(input) {
+  async function lookup(input, progress) {
     const filter = relationFilter(input)
     const view = input.view ?? ''
     const local = cluster.state().name
@@ -287,7 +317,22 @@ export function relationBroker(cluster, dns, hosts, available, archive, probe) {
     const summary = relationRows(filter)
     const exchange = cluster.stats
     if (exchange) {
-      const answer = await exchange({ ...filter, view }, '', false, 'lookup')
+      // Render this replica immediately while the primary gathers the cluster.
+      let complete = false
+      if (progress && view === '*' && filter.clientStats)
+        void dns
+          .relations(filter, limit)
+          .then((result) => {
+            if (!complete && cluster.stats === exchange)
+              progress({ ...result, pending: hosts().filter((n) => n !== local) })
+          })
+          .catch(() => {})
+      let answer
+      try {
+        answer = await exchange({ ...filter, view }, '', false, 'lookup')
+      } finally {
+        complete = true
+      }
       check(exchange === cluster.stats)
       summary.merge(answer)
       check(
@@ -300,15 +345,25 @@ export function relationBroker(cluster, dns, hosts, available, archive, probe) {
     const selected = hosts().filter((n) => view === '*' || n === view)
     const missing = selected.filter((n) => n !== local && !available(n, filter.period))
     const nodes = new Set(selected.filter((n) => n !== local && available(n, filter.period)))
-    await gather(
-      nodes,
-      missing,
-      filter,
-      (_, data) => summary.merge(data),
-      async () => {
-        if (selected.includes(local)) summary.merge(await dns.relations(filter, limit))
-      },
-    )
+    const outstanding = new Set(selected.filter((n) => !missing.includes(n)))
+    let last = -Infinity
+    function merge(node, data) {
+      summary.merge(data)
+      outstanding.delete(node)
+      if (
+        progress &&
+        view === '*' &&
+        filter.clientStats &&
+        outstanding.size &&
+        performance.now() - last >= 100
+      ) {
+        last = performance.now()
+        progress({ ...summary.result(), missing: [...missing], pending: [...outstanding] })
+      }
+    }
+    await gather(nodes, missing, filter, merge, async () => {
+      if (selected.includes(local)) merge(local, await dns.relations(filter, limit))
+    })
     return { ...summary.result(), missing }
   }
   async function gather(nodes, missing, filter, merge, prepare, timeout = 25000) {
@@ -335,6 +390,7 @@ export function relationBroker(cluster, dns, hosts, available, archive, probe) {
         }
       }
       pending.set(id, { nodes, filter, sent: new Set(), finish })
+      if (filter.clientStats) for (const node of nodes) streams.get(node)?.notify()
     })
     try {
       await prepare()
@@ -343,5 +399,5 @@ export function relationBroker(cluster, dns, hosts, available, archive, probe) {
       pending.get(id)?.finish()
     }
   }
-  return { gather, lookup, forget, tasks, deliver, runJobs, stop }
+  return { connect, subscribe, gather, lookup, forget, tasks, deliver, runJobs, stop }
 }

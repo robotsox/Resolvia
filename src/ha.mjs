@@ -1,3 +1,4 @@
+import { statsTransport } from './stat-channel.mjs'
 import { randomBytes } from 'node:crypto'
 import { readdirSync } from 'node:fs'
 import { storage } from './storage.mjs'
@@ -305,21 +306,7 @@ export async function highAvailability({
     return { votes, confirm: () => ballot.confirm(term, id) }
   }
   function statistics(peer) {
-    return async (json, view, detailed, operation) => {
-      const target = new URL('/cluster/v1/stats', peer.origin)
-      target.searchParams.set('node', group.name)
-      if (view) target.searchParams.set('view', view)
-      if (detailed) target.searchParams.set('details', '1')
-      if (operation) target.searchParams.set('operation', operation)
-      const { data } = await download(target, {
-        token: credential(group.secret, group.name),
-        json,
-        timeout: operation === 'dnssec' ? 42000 : operation === 'lookup' ? 30000 : 4000,
-        limit: 1024 * 1024,
-        allowPrivate: privateIPs,
-      })
-      return JSON.parse(data)
-    }
+    return statsTransport(download, peer.origin, group.name, credential(group.secret, group.name), privateIPs)
   }
   function reconcile() {
     const master = ballot.leader
