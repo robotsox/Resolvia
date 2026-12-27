@@ -3213,3 +3213,129 @@ form#dateRange:not(#auth) {
     letter-spacing: 0;
   }
 }
+
+#dnsTest {
+  width: min(36rem, 94vw);
+  max-height: 90dvh;
+  overflow-y: auto;
+}
+#dnsTest #test {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 7.5rem;
+  gap: 1rem;
+  align-items: end;
+  margin: 1rem 0 0;
+}
+#test > .form-label {
+  min-width: 0;
+  margin: 0;
+}
+#test > :nth-child(n + 3) {
+  grid-column: 1 / -1;
+}
+#test button {
+  justify-self: end;
+}
+#test .client-test span,
+#result {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#groupPanel {
+  scroll-margin-top: 5rem;
+}
+#groupEditor .nav-tabs .nav-link {
+  box-shadow: none;
+  background: transparent;
+  border-color: transparent;
+  color: var(--gray);
+}
+#groupEditor .nav-tabs .nav-link:is(:hover, .active) {
+  background: var(--tint);
+  color: var(--blue);
+  border-bottom-color: var(--blue);
+}
+#groupEditor .tab-pane.active {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+}
+#groupEditor .choices,
+#clientDirectory {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 12rem), 1fr));
+  gap: 0.5rem;
+  align-items: stretch;
+}
+#groupEditor #group-routing .choices,
+#groupEditor #group-rules > .choices {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+}
+#groupEditor #filterTime .choices {
+  grid-template-columns: repeat(auto-fit, minmax(5rem, 1fr));
+}
+#groupEditor .form-check {
+  display: flex;
+  padding: 0;
+  align-items: center;
+  gap: 0.625rem;
+  cursor: pointer;
+}
+#groupEditor .form-check-input {
+  margin: 0;
+  flex: none;
+}
+#groupEditor .choices .form-check,
+#clientDirectory button {
+  width: 100%;
+  border-radius: var(--tblr-border-radius);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  padding: 0.625rem 0.75rem;
+  min-width: 0;
+}
+#groupEditor .choices .form-check:has(:checked),
+#groupEditor .choices .form-check:hover,
+#clientDirectory button:hover {
+  background: var(--tint);
+  border-color: var(--blue);
+}
+#groupEditor fieldset .form-hint,
+#groupEditor #filterTime .form-hint {
+  margin-top: 0.5rem;
+}
+#groupEditor .btn-list {
+  padding-top: 1rem;
+  border-top: 1px solid var(--line);
+}
+#clientDirectory {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr));
+  max-height: 26rem;
+  overflow-y: auto;
+}
+#clientDirectory button .badge {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 45%;
+}
+@media (max-width: 480px) {
+  #dnsTest {
+    padding: 1rem;
+  }
+  #dnsTest #test {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #test button {
+    width: 100%;
+  }
+  #groupEditor .nav-tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.25rem;
+  }
+  #groupEditor .nav-link {
+    width: 100%;
+    padding-inline: 0.25rem;
+    white-space: normal;
+  }
+}

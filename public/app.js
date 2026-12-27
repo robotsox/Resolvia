@@ -167,6 +167,7 @@ function login(automatic = true) {
   cacheName = ''
   cachePage = 0
   state = null
+  activeClient = clientReport = null
   generation++
   $('#shell').hidden = true
   closeClientPicker()
@@ -528,6 +529,8 @@ const drillStack = []
 insight.addEventListener('close', () => (drillStack.length = 0))
 async function openRelation(link) {
   const { relation: field, name, alias, range } = link.dataset
+  if (field === 'client' && !insight.open && !/^\d+$/.test(range) && !link.dataset.outcome)
+    return openClient(name, alias === 'true')
   const filter = {
     field,
     name,
@@ -535,7 +538,7 @@ async function openRelation(link) {
     alias: alias === 'true',
     ...(range === 'dashboard' && { period: state.period ?? period }),
     range: /^\d+$/.test(range) ? Number(range) : range,
-    view: page === 'dashboard' ? scope : '',
+    view: ['dashboard', 'client', 'profiles'].includes(page) && range === 'dashboard' ? scope : '',
   }
   if (insight.open) {
     const table = $('.detail-table')
@@ -563,7 +566,7 @@ async function explore(id, search = '', initialSort, relation) {
           : 'Abfrageverlauf'
   const outcomeLabel = relation?.outcome ? (outcome === 'allowed' ? ' · Zugelassen' : ' · Blockiert') : ''
   const selected = relation ? relation.view : scope
-  const data = selected ? state.dashboard?.data : state
+  const data = page === 'client' ? clientReport : selected ? state.dashboard?.data : state
   if (!data) return
   const hours = Math.min(...['domainHours', 'clientHours', 'queryHours'].map((k) => state.config[k] ?? 24))
   const subtitle = relation
@@ -598,7 +601,14 @@ async function explore(id, search = '', initialSort, relation) {
   let rows,
     columns,
     notes = []
-  let missing = selected && state.dashboard?.missing
+  if (relation?.field === 'client' && page !== 'client') {
+    const jump = document.createElement('button')
+    jump.className = 'btn btn-sm mb-2'
+    jump.textContent = 'Clientstatistik öffnen'
+    jump.onclick = () => openClient(relation.name, relation.alias)
+    view.before(jump)
+  }
+  let missing = page === 'client' ? clientReport.missing : selected && state.dashboard?.missing
   if (id === 'latency') {
     // A modal lives in the browser's top layer. The tooltip must belong to it.
     hideTip()
@@ -612,7 +622,9 @@ async function explore(id, search = '', initialSort, relation) {
     let report
     try {
       report = relation
-        ? await api('relations', relation)
+        ? relation === clientReport?.filter && !(clientReport.truncated && !scope)
+          ? clientReport
+          : await api('relations', relation)
         : await api('rankings?' + periodQuery(true) + '&view=' + encodeURIComponent(scope))
     } catch (e) {
       view.textContent = e.message
@@ -705,7 +717,7 @@ async function explore(id, search = '', initialSort, relation) {
       rewritten: 'Umgeschrieben',
       blocked: 'Blockiert',
       cached: 'Cache',
-      rate: 'Trefferquote',
+      ...(page !== 'client' && { rate: 'Trefferquote' }),
       errors: 'Fehler',
       avg: 'Ø Antwortzeit',
     }
@@ -733,6 +745,8 @@ async function explore(id, search = '', initialSort, relation) {
     if (k === 'last' || k === 'time') return date(v)
     if (typeof v === 'number')
       return num(v) + (['avg', 'latest', 'median', 'p95'].includes(k) ? ' ms' : k === 'rate' ? ' %' : '')
+    if (k === 'name' && index === 0 && !relation)
+      return `<button type="button" class="relation-link" data-client="${esc(v)}" data-public="${!!row.alias}"><bdi>${clientLabel(v, row.alias)}</bdi></button>${row.alias ? ' ' + publicMarker : ''}`
     if (k === 'name' && ranked && index !== 1)
       return (
         relationLink(index >= 2 ? 'domain' : 'client', v, row.alias, relation?.range, outcome) +
@@ -969,13 +983,29 @@ function groupEditor(p = {}) {
     `
   <form id="groupEditor" data-id="${esc(p.id ?? '')}">
     <label class="form-label">Gruppenname<input class="form-control" name="name" maxlength="50" required value="${esc(p.name ?? '')}" placeholder="Familie"></label>
+    <ul class="nav nav-tabs" role="tablist" aria-label="Gruppeneinstellungen">
+      ${[
+        ['members', 'Geräte & Netze'],
+        ['rules', 'Filter'],
+        ['schedule', 'Zeitplan'],
+        ['routing', 'DNS-Auflösung'],
+      ]
+        .map(
+          ([key, title], i) =>
+            `<li class="nav-item" role="presentation"><button type="button" class="btn nav-link ${i ? '' : 'active'}" role="tab" data-bs-toggle="tab" id="group-tab-${key}" data-bs-target="#group-${key}" aria-controls="group-${key}" aria-selected="${i === 0}">${title}</button></li>`,
+        )
+        .join('')}
+    </ul>
+    <div class="tab-content">
+    <div id="group-members" class="tab-pane active" role="tabpanel" aria-labelledby="group-tab-members">
+    <fieldset><legend class="form-label">Geräte mit DoH-Schlüssel</legend><div class="choices">${c.devices.map((d) => checkField('devices', d.name, p.devices?.includes(d.id), d.id)).join('') || '<a href="#clients">Gerät verbinden</a>'}</div></fieldset>
     <div class="group-grid">
     ${textLines('clients', 'Geräte mit Namen', p.clients, '192.0.2.10 Tablet')}
     ${textLines('ranges', 'IP-Adressen und Netze', p.ranges, '192.0.2.0/24\n2001:db8:1::/64')}
     </div>
     <div class="form-hint">Ein Eintrag pro Zeile. Bei VPNs trägst du das Clientnetz ein. Resolvia wählt zuerst den Geräteschlüssel, danach das genaueste Netz.</div>
-    <fieldset><legend class="form-label">Geräte mit DoH-Schlüssel</legend><div class="choices">${c.devices.map((d) => checkField('devices', d.name, p.devices?.includes(d.id), d.id)).join('') || '<a href="#clients">Gerät verbinden</a>'}</div></fieldset>
-    <div class="hr-text">Filter</div>
+    </div>
+    <div id="group-rules" class="tab-pane" role="tabpanel" aria-labelledby="group-tab-rules">
     ${!c.filtering ? '<div class="alert alert-warning">Die Filterung ist für alle Gruppen ausgeschaltet.</div>' : ''}
     <div class="choices">${checkField('filtering', 'Filter anwenden', p.filtering !== false)}${checkField('safeSearch', 'SafeSearch für Google, Bing und YouTube', p.safeSearch)}</div>
     <fieldset><legend class="form-label">Blocklisten</legend>
@@ -988,7 +1018,10 @@ function groupEditor(p = {}) {
     ${textLines('allow', 'Domains erlauben', p.allow, 'lernen.example')}
     </div>
     <div class="form-hint">Eine Domain pro Zeile. Die Freigabe gilt auch für Subdomains und hat Vorrang vor allen Sperren.</div>
+    </div>
+    <div id="group-schedule" class="tab-pane" role="tabpanel" aria-labelledby="group-tab-schedule">
     ${checkField('scheduled', 'Nur zu bestimmten Zeiten filtern', !!s)}
+    <p class="form-hint">Ohne Zeitplan gelten die Filter rund um die Uhr. DNS-Umschreibungen und Upstreams gelten auch in Filterpausen.</p>
     <div id="filterTime" ${s ? '' : 'hidden'}>
     <div class="choices mb-2">${[1, 2, 3, 4, 5, 6, 0].map((d) => checkField('days', days[d], s?.days.includes(d) ?? true, d)).join('')}</div>
     <div class="group-grid">
@@ -996,14 +1029,168 @@ function groupEditor(p = {}) {
       <label class="form-label">Bis<input class="form-control" name="end" type="time" required value="${time(s?.end ?? 420)}"></label>
       <label class="form-label">Zeitzone<input class="form-control" name="zone" required value="${esc(s?.zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone)}"></label>
     </div><div class="form-hint">Über Mitternacht zählt der Tag, an dem die Sperre beginnt.</div></div>
-    <div class="hr-text">DNS-Auflösung</div>
+    </div>
+    <div id="group-routing" class="tab-pane" role="tabpanel" aria-labelledby="group-tab-routing">
     <fieldset><legend class="form-label">Upstreams</legend><div class="choices">${sources.map((u) => checkField('upstreams', u, p.upstreams?.includes(u), u)).join('')}</div>
       <div class="form-hint">Ohne Auswahl gelten alle regulären Server. Ersatzserver gelten für alle Gruppen.</div></fieldset>
     ${textLines('rewrites', 'DNS-Umschreibungen', p.rewrites, 'nas.example 192.0.2.15\nwiki.example docs.example')}
-    <div class="form-hint">Pro Zeile ein Name und eine IP-Adresse oder ein Zielname. Umschreibungen und Upstreams gelten auch in Filterpausen.</div>
+    <div class="form-hint">Trage pro Zeile eine Domain und eine IP-Adresse oder einen Zielnamen ein.</div>
+    </div></div>
     <div class="btn-list"><button class="btn btn-primary" type="submit">Gruppe speichern</button>
     <button class="btn" type="button" data-click="closeGroup">Abbrechen</button></div>
   </form>`,
+  )
+}
+let activeClient, clientReport
+function openClient(name, alias) {
+  insight.close()
+  activeClient = { name, alias }
+  if (location.hash === '#client') {
+    render()
+    scrollTo(0, 0)
+  } else location.hash = 'client'
+}
+function clientDirectory(selected) {
+  const clients = new Map()
+  function add(name, alias, group = '', label = '') {
+    const key = JSON.stringify([name, alias])
+    if (!clients.has(key)) clients.set(key, { name, alias, group, label })
+  }
+  for (const device of state.config.devices)
+    add(device.name, false, state.config.profiles.find((p) => p.devices.includes(device.id))?.name)
+  for (const p of state.config.profiles) {
+    for (const row of p.clients) {
+      const [ip, ...parts] = row.split(/\s+/)
+      add(ip, false, p.name, parts.join(' '))
+    }
+    for (const ip of p.ranges) if (!ip.includes('/')) add(ip, false, p.name)
+  }
+  for (const { ip, name } of state.config.clientLabels ?? []) add(ip, false, '', name)
+  for (const [name, , alias] of selected?.leaders?.[0] ?? []) add(name, !!alias)
+  const rows = [...clients.values()]
+    .map(
+      ({ name, alias, group, label }) =>
+        `<button type="button" class="list-group-item list-group-item-action d-flex align-items-center gap-2 text-start"
+      data-client="${esc(name)}" data-public="${alias}">${icon('clients')}
+      <span class="text-break me-auto"><bdi>${label ? esc(label) + '<small class="d-block">' + esc(name) + '</small>' : clientLabel(name, alias)}</bdi></span>
+      ${alias ? publicMarker : group ? badge(group, 'cached') : ''}${icon('arrow')}</button>`,
+    )
+    .join('')
+  return card(
+    'Clientstatistik',
+    '<p class="mb-2">Wähle ein Gerät oder einen der häufigsten Clients. Die Rangliste zeigt weitere Clients im gewählten Zeitraum.</p>' +
+      (rows
+        ? `<input class="form-control mb-2" type="search" id="findClient" aria-label="Client suchen" placeholder="Name, Gruppe oder IP-Adresse suchen …">
+    <div class="list-group" id="clientDirectory">${rows}</div><p id="noClients" hidden>Keine passenden Clients.</p>`
+        : empty('Noch keine Clients vorhanden.')),
+    '<div class="btn-list">' +
+      (selected ? button('inspect', 'Rangliste', 'clients', 'btn-sm', '0') : '') +
+      '<a class="btn btn-sm" href="#clients">Gerät verbinden</a></div>',
+  )
+}
+function clientPage() {
+  clientReport = null
+  return `<div class="d-flex align-items-center flex-wrap gap-2">
+    <a class="btn btn-sm" href="#profiles">Clients &amp; Gruppen</a>${icon('arrow')}
+    <strong class="text-break">${clientLabel(activeClient.name, activeClient.alias)}</strong>
+    ${activeClient.alias ? publicMarker : ''}
+    ${readonly() ? '<small class="ms-auto">Zum Löschen öffne die Statistik am Hauptserver.</small>' : button('eraseClient', 'Statistik löschen', 'trash', 'btn-sm btn-outline-danger ms-auto', scope)}</div>
+    <div id="eraseStatus" class="notice" role="status" hidden></div>
+    ${dashboardScope(true)}
+    <div id="clientDashboard" class="d-grid gap-3"><p role="status">Abfragen werden ausgewertet …${scope ? ' Die Knoten haben bis zu 25 Sekunden Zeit zu antworten.' : ''}</p></div>`
+}
+async function showClient() {
+  const target = $('#clientDashboard')
+  const params = new URLSearchParams(periodQuery())
+  const range =
+    period === 'custom' ? { from: Number(params.get('from')), to: Number(params.get('to')) } : period
+  try {
+    const report = await api('relations', {
+      field: 'client',
+      ...activeClient,
+      range: 'dashboard',
+      view: scope,
+      period: range,
+      clientStats: true,
+    })
+    if (!target.isConnected) return
+    const { stats, rows, missing = [], truncated } = report
+    if (!stats)
+      throw Error('Für die Clientstatistik müssen die beteiligten Knoten mindestens Version 0.7.7 verwenden.')
+    state.period = { from: stats.from, to: stats.to }
+    for (const point of stats.series)
+      point.available = Math.min(point.until, Math.max(point.time, stats.available))
+    clientReport = {
+      ...stats,
+      missing,
+      rows,
+      truncated,
+      filter: { field: 'client', ...activeClient, period: state.period, range: 'dashboard', view: scope },
+    }
+    const notes = [
+      missing.length && 'Fehlende Berichte · ' + missing.map(esc).join(', '),
+      !state.config.logging && 'Die Protokollierung ist ausgeschaltet.',
+      state.config.logging &&
+        stats.partial &&
+        'Das Abfrageprotokoll deckt den Zeitraum nicht vollständig ab. Prüfe die Aufbewahrung und die Protokollierung.',
+      truncated && 'Die Domainranglisten berücksichtigen bis zu 500 Domains je Knoten und insgesamt.',
+    ]
+      .filter(Boolean)
+      .map((text) => '<p class="notice">' + text + '</p>')
+      .join('')
+    const data = stats.series.some((p) => p.total)
+      ? dashboardBody(clientReport, '', true)
+      : card(
+          'Clientstatistik',
+          empty('Für diesen Client sind im gewählten Zeitraum keine Abfragen gespeichert.'),
+        )
+    target.innerHTML =
+      `<div class="d-flex gap-2 align-items-center flex-wrap text-secondary">
+      ${esc(periodText())} · ${intervalText()} · Gespeicherte Abfragen · Stand ${clock(Date.now())}
+      ${period === 'custom' ? button('editDates', 'Ändern') : ''}</div>` +
+      notes +
+      data
+  } catch (e) {
+    if (target.isConnected) target.textContent = e.message
+  }
+}
+function clientCharts(data) {
+  const { rows, series } = data
+  const domains = (field) =>
+    rows
+      .filter((r) => r[field])
+      .sort((a, b) => b[field] - a[field])
+      .map((r) => [r.name, r[field]])
+  const ranking = (title, items) =>
+    card(
+      title,
+      items.length
+        ? items
+            .slice(0, 10)
+            .map(
+              ([name, n], i) =>
+                `<div class="rank"><small>${i + 1}</small><span title="${esc(name)}">${esc(name)}</span><b>${num(n)}</b></div>`,
+            )
+            .join('')
+        : empty('Keine Einträge'),
+    )
+  return (
+    '<div class="manage-grid">' +
+    card(
+      'Anteil der Cache-Treffer',
+      trend(series, 'share', '%', '#2fb344') +
+        '<p>Cache-Treffer im Verhältnis zu allen Anfragen dieses Clients.</p>',
+    ) +
+    card('Antwortzeit im Verlauf', trend(series, 'latency', 'ms', '#066fd1'), inspectButton('latency')) +
+    '</div>' +
+    `<div class="manage-grid">${ranking(groups[3], domains('allowed'))}${ranking(groups[4], domains('blocked'))}</div>
+    <div class="leaders">${ranking(groups[1], data.upstreams)}${ranking('Protokolle', data.protocols)}${ranking('Abfragetypen', data.types)}</div>` +
+    card(
+      'Abgefragte Domains',
+      '<p>Anfragen, Sperren und Antwortzeiten je Domain im gewählten Zeitraum.</p>',
+      button('clientDomains', 'Domains anzeigen', 'globe'),
+    ) +
+    dailyTable(selectedDays(series))
   )
 }
 function profiles() {
@@ -1012,6 +1199,7 @@ function profiles() {
   const rows = state.config.profiles
     .map((p) => {
       const totals = selected?.profileTotals?.[p.id] ?? {}
+      const devices = p.clients.length + p.devices.length
       const paused = p.pauseUntil > Date.now()
       const mode =
         !p.filtering || !state.config.filtering
@@ -1021,10 +1209,10 @@ function profiles() {
             : p.schedule
               ? badge('Zeitplan', 'cached')
               : badge('Aktiv', 'forward')
-      return `<tr><td data-label="Gruppe"><strong>${esc(p.name)}</strong><small>${p.clients.length + p.devices.length} Geräte · ${p.ranges.length} IPs oder Netze</small></td>
-      <td data-label="Filter">${mode}<small>${p.lists === null ? 'Alle aktiven Listen' : p.lists.length + ' Listen'} · ${p.services.length} Dienste</small></td>
+      return `<tr><td data-label="Gruppe"><strong>${esc(p.name)}</strong><small>${devices === 1 ? '1 Gerät' : devices + ' Geräte'} · ${p.ranges.length === 1 ? '1 IP oder Netz' : p.ranges.length + ' IPs oder Netze'}</small></td>
+      <td data-label="Filter">${mode}<small>${p.lists === null ? 'Alle aktiven Listen' : p.lists.length === 1 ? '1 Liste' : p.lists.length + ' Listen'} · ${p.services.length === 1 ? '1 Dienst' : p.services.length + ' Dienste'}</small></td>
       <td data-label="Abfragen">${num(totals.total ?? 0)}<small>${num(totals.blocked ?? 0)} blockiert · ${num(totals.cached ?? 0)} aus dem Cache</small></td>
-      <td data-label="Ø Antwortzeit">${num(totals.total ? totals.ms / totals.total : 0)} ms<small>${num(totals.errors ?? 0)} Fehler</small></td>
+      <td data-label="Ø Antwortzeit">${totals.total ? num(totals.ms / totals.total) + ' ms' : '–'}<small>${num(totals.errors ?? 0)} Fehler</small></td>
       ${
         readonly()
           ? ''
@@ -1036,6 +1224,7 @@ function profiles() {
     })
     .join('')
   return (
+    '<div id="groupPanel"></div><div id="groupOverview" class="d-grid gap-3">' +
     rangeInfo() +
     dashboardScope() +
     card(
@@ -1047,7 +1236,8 @@ function profiles() {
           : empty('Noch keine Gruppe. Ordne Geräte per IP-Adresse, Netz oder DoH-Schlüssel zu.')),
       readonly() ? '' : button('editGroup', 'Neue Gruppe', 'plus', 'primary'),
     ) +
-    '<div id="groupPanel"></div>'
+    clientDirectory(selected) +
+    '</div>'
   )
 }
 function groupInput(form, data) {
@@ -1349,21 +1539,24 @@ async function showCache(name = cacheName, index = cachePage) {
 }
 
 function trend(series, field, unit, color) {
+  const ratio = field !== 'latency'
+  const base = field === 'share' ? 'total' : 'eligible'
+  const label = field === 'share' ? 'Anteil der Cache-Treffer' : 'Cache-Trefferquote'
   const values = series.map((p) =>
-    field === 'ratio' ? (p.eligible ? (100 * p.cached) / p.eligible : null) : p.total ? p.ms / p.total : null,
+    ratio ? (p[base] ? (100 * p.cached) / p[base] : null) : p.total ? p.ms / p.total : null,
   )
-  const peak = field === 'ratio' ? 100 : Math.max(1, Math.ceil(Math.max(...values)))
+  const peak = ratio ? 100 : Math.max(1, Math.ceil(Math.max(...values)))
   const w = 600 / series.length
   const bars = values
     .map((v, i) => {
       const h = v === null ? 0 : Math.max(1, (90 * v) / peak)
       return `<g><rect x="${w * i + w * 0.1}" width="${w * 0.8}" y="${94 - h}" height="${h}" rx="2" fill="${color}"/><rect x="${w * i}" width="${w}" height="95" fill="transparent" ${tipAttr(
         intervalTitle(series[i]),
-        field === 'ratio'
+        ratio
           ? [
-              ['green', 'Trefferquote', v === null ? '–' : num(v) + ' %'],
+              ['green', label, v === null ? '–' : num(v) + ' %'],
               ['green', 'Cache-Treffer', num(series[i].cached)],
-              ['blue', 'Cachefähig', num(series[i].eligible)],
+              ['blue', field === 'share' ? 'Alle Anfragen' : 'Cachefähig', num(series[i][base])],
             ]
           : [
               ['blue', 'Ø Antwortzeit', v === null ? '–' : num(v) + ' ms'],
@@ -1372,7 +1565,7 @@ function trend(series, field, unit, color) {
       )}/></g>`
     })
     .join('')
-  return `<div class="trend"><small>${num(peak)} ${unit}</small><svg ${plotAttr} role="img" aria-label="${field === 'ratio' ? 'Cache-Trefferquote' : 'Mittlere Antwortzeit'} ${intervalText()}" viewBox="0 0 600 96" preserveAspectRatio="none"><path d="M0 4H600M0 49H600M0 94H600" stroke="var(--line)" stroke-dasharray="4 4"/>${bars}</svg>
+  return `<div class="trend"><small>${num(peak)} ${unit}</small><svg ${plotAttr} role="img" aria-label="${ratio ? label : 'Mittlere Antwortzeit'} ${intervalText()}" viewBox="0 0 600 96" preserveAspectRatio="none"><path d="M0 4H600M0 49H600M0 94H600" stroke="var(--line)" stroke-dasharray="4 4"/>${bars}</svg>
   <div class="axis">${[0, 0.33, 0.66, 1].map((f) => '<small>' + axisLabel(series[Math.round((series.length - 1) * f)].time) + '</small>').join('')}</div></div>`
 }
 function upstreamBars(data) {
@@ -1767,7 +1960,7 @@ function rangeInfo() {
     ${limited.length ? `<small>Nur gespeicherte Daten verfügbar. Kürzere <a href="#retention">Aufbewahrung</a> für ${limited.map((k) => durations[k] + ' (' + durationLabel(c[k] ?? 24) + ')').join(', ')}.</small>` : ''}
   </div>`
 }
-function dashboardScope() {
+function dashboardScope(client = false) {
   if (state.cluster.role === 'single') return ''
   const names = [...new Set([...(state.hosts || []), scope])].filter(
     (n) => n && n !== '*' && n !== state.cluster.name,
@@ -1779,7 +1972,7 @@ function dashboardScope() {
     <small>Einzelne Knoten</small>
     ${option('', state.cluster.name, 'Dieser Server')}
     ${names.map((n) => option(n, n, 'Cluster-Knoten')).join('')}</div></details>
-    ${isHistory() ? '<small>Historische Auswertung · Aktualisierung jede Minute</small>' : scope ? '<small>Berichte alle 20 Sekunden · höchstens 90 Sekunden alt</small>' : ''}</div>`
+    ${client ? '' : isHistory() ? '<small>Historische Auswertung · Aktualisierung jede Minute</small>' : scope ? '<small>Berichte alle 20 Sekunden · höchstens 90 Sekunden alt</small>' : ''}</div>`
 }
 function dashboard() {
   const selector = rangeInfo() + dashboardScope()
@@ -1816,7 +2009,7 @@ function dashboard() {
     : ''
   return selector + note + dashboardBody(selected, detail)
 }
-function dashboardBody(state, detail) {
+function dashboardBody(state, detail, client = false) {
   const series = periodSeries(state)
   const sum = (key) => series.reduce((a, b) => a + (b[key] ?? 0), 0)
   const total = sum('total'),
@@ -1842,7 +2035,7 @@ function dashboardBody(state, detail) {
     ['time', 'Ø Antwortzeit', total ? num(sum('ms') / total) + ' ms' : '–'],
   ]
   const missing = series.every(unavailable)
-  return `${missing ? '<p class="notice">Für diesen Zeitraum sind keine Zähler mehr gespeichert.</p>' : ''}<div class="metrics">${metrics.map(([symbol, title, value], i) => `<button data-click="inspect" data-id="${symbol === 'time' ? 'latency' : 'series'}" data-sort="${['total', 'blocked', 'cached', 'avg'][i]}" class="card metric"><i>${icon(symbol)}</i><span><span>${title}</span><strong>${missing ? '–' : value}</strong></span>${icon('arrow')}</button>`).join('')}</div>
+  const overview = `${missing ? '<p class="notice">Für diesen Zeitraum sind keine Zähler mehr gespeichert.</p>' : ''}<div class="metrics">${metrics.map(([symbol, title, value], i) => `<button data-click="inspect" data-id="${symbol === 'time' ? 'latency' : 'series'}" data-sort="${['total', 'blocked', 'cached', 'avg'][i]}" class="card metric"><i>${icon(symbol)}</i><span><span>${title}</span><strong>${missing ? '–' : value}</strong></span>${icon('arrow')}</button>`).join('')}</div>
     <div class="charts">
     ${card('Abfrageverlauf', `<div class="legend"><span>Alle Anfragen</span><span>Blockiert</span><span>Cache-Treffer</span>${inspectButton('series')}</div>${chart(series)}`)}
     ${card(
@@ -1861,10 +2054,15 @@ function dashboardBody(state, detail) {
       inspectButton('series'),
     )}
     </div>
-    ${performanceCharts(series, state)}
+    `
+  if (client) return overview + clientCharts(state)
+  return (
+    overview +
+    `${performanceCharts(series, state)}
     ${analytics(state)}
     ${dailyTable(selectedDays(series))}
     ${detail || card('Letzte Abfragen', table(state.log.slice(0, 6)), '<a class="button btn" href="#log">Alle ansehen ' + icon('arrow') + '</a>')}`
+  )
 }
 function table(rows) {
   if (!state.config.logging) return empty('Die Protokollierung ist deaktiviert.')
@@ -2676,7 +2874,8 @@ async function showStamps(trigger, id) {
       group.className = 'list-group'
       for (const { ip, stamp, name, host: nodeHost } of entries) {
         const label = nodeHost || ip || host
-        const tag = name || (ip ? (ip.includes(':') ? 'IPv6' : 'IPv4') : clustered ? 'Cluster-Domain' : 'Domain')
+        const tag =
+          name || (ip ? (ip.includes(':') ? 'IPv6' : 'IPv4') : clustered ? 'Cluster-Domain' : 'Domain')
         const row = document.createElement('div')
         row.className = 'list-group-item d-flex flex-wrap gap-2 align-items-center justify-content-between'
         row.innerHTML = `<div class="text-break">${badge(tag, name ? 'rewritten' : ip ? '' : 'cached')}
@@ -2710,15 +2909,24 @@ async function showStamps(trigger, id) {
       list.innerHTML = '<p class="mb-2">Für das DNS-Failover wähle die gemeinsame Domain.</p>'
     rows(stamps.slice(0, 1))
     if (nodes.length || missing.length) {
-      list.insertAdjacentHTML('beforeend', '<h3 class="mt-3 mb-1">Einzelne Knoten</h3><p class="mb-2">Bei einem Ausfall muss dein Gerät selbst den Knoten wechseln.</p>')
+      list.insertAdjacentHTML(
+        'beforeend',
+        '<h3 class="mt-3 mb-1">Einzelne Knoten</h3><p class="mb-2">Bei einem Ausfall muss dein Gerät selbst den Knoten wechseln.</p>',
+      )
       if (nodes.length) rows(nodes)
       if (missing.length)
-        list.insertAdjacentHTML('beforeend', `<p class="mt-2">Für ${esc(missing.join(', '))} fehlt eine gültige HTTPS-Adresse.</p>`)
+        list.insertAdjacentHTML(
+          'beforeend',
+          `<p class="mt-2">Für ${esc(missing.join(', '))} fehlt eine gültige HTTPS-Adresse.</p>`,
+        )
     }
     const targets = nodes.filter((n) => !n.ip)
     if (domain) targets.unshift({ name: '', host })
     if (targets.length) {
-      list.insertAdjacentHTML('beforeend', '<h3 class="mt-3 mb-1">Feste IP-Adressen</h3><p class="mb-2">Diese Stamps umgehen das DNS-Failover.</p>')
+      list.insertAdjacentHTML(
+        'beforeend',
+        '<h3 class="mt-3 mb-1">Feste IP-Adressen</h3><p class="mb-2">Diese Stamps umgehen das DNS-Failover.</p>',
+      )
       const select = document.createElement('select')
       select.className = 'form-select mb-2'
       select.setAttribute('aria-label', 'IP-Adressen für Domain oder Knoten anzeigen')
@@ -2739,7 +2947,8 @@ async function showStamps(trigger, id) {
             ? await api('endpoint', { id, stamps: true, node: target.name })
             : { host, stamps }
           if (!dialog.open || current !== sequence) return
-          if (result.host !== target.host) throw Error('Die Adresse hat sich geändert. Öffne die DNS-Stamps erneut.')
+          if (result.host !== target.host)
+            throw Error('Die Adresse hat sich geändert. Öffne die DNS-Stamps erneut.')
           pins.replaceChildren()
           if (result.stamps.length > 1) rows(result.stamps.slice(1), pins)
           else pins.textContent = 'Resolvia konnte keine IP-Adressen ermitteln.'
@@ -2750,7 +2959,10 @@ async function showStamps(trigger, id) {
       select.onchange = showAddresses
       void showAddresses()
     }
-    list.insertAdjacentHTML('beforeend', '<p class="mt-3 mb-0">Jeder Stamp enthält den Geräteschlüssel. Halte ihn geheim.</p>')
+    list.insertAdjacentHTML(
+      'beforeend',
+      '<p class="mt-3 mb-0">Jeder Stamp enthält den Geräteschlüssel. Halte ihn geheim.</p>',
+    )
     status.textContent = ''
   } catch (error) {
     status.textContent = error.message
@@ -3279,11 +3491,12 @@ function render() {
   hideTip()
   const hash = location.hash.slice(1)
   const enteringUpdates = hash === 'updates' && page !== 'updates'
-  page = Object.hasOwn(pages, hash) ? hash : 'dashboard'
-  document.title = pages[page] + ' · Resolvia'
+  page = hash === 'client' && activeClient ? 'client' : Object.hasOwn(pages, hash) ? hash : 'dashboard'
+  const title = page === 'client' ? 'Clientstatistik' : pages[page]
+  document.title = title + ' · Resolvia'
   $('nav')
     .querySelectorAll('a')
-    .forEach((el) => el.classList.toggle('active', el.hash === '#' + page))
+    .forEach((el) => el.classList.toggle('active', el.hash === '#' + (page === 'client' ? 'profiles' : page)))
   const c = state.cluster
   $('#node').innerHTML =
     `<div class="led"></div><div><h3>${esc(c.name)}</h3><p>${roles[c.role]} · ${esc(state.updates?.version ?? 'Online')}</p></div>`
@@ -3291,13 +3504,14 @@ function render() {
     readonly() && ['profiles', 'filters', 'rewrites', 'zones', 'log', 'retention', 'upstreams'].includes(page)
   $('#content').classList.toggle('wide-rewrites', ['rewrites', 'zones'].includes(page))
   $('#content').innerHTML =
-    `<div class="rv-line heading page-header"><h1 class="page-title">${pages[page]}</h1><div class="page-actions">${button('test', 'DNS testen', 'pulse', 'primary')}${['dashboard', 'profiles'].includes(page) ? timeSelector() : ''}</div></div>
+    `<div class="rv-line heading page-header"><h1 class="page-title">${title}</h1><div class="page-actions">${button('test', 'DNS testen', 'pulse', 'primary')}${['dashboard', 'profiles', 'client'].includes(page) ? timeSelector() : ''}</div></div>
   <div id="updateNotice" class="toolbar notice" role="status" hidden></div>
   ${state.storageError ? '<p class="notice">Statistiken konnten nicht geladen oder gespeichert werden. Bitte das Datenvolume prüfen.</p>' : ''}
   ${locked ? '<p class="notice">Dieses Replikat übernimmt seine Einstellungen vom Hauptserver.</p>' : ''}
-  ${{ dashboard, performance: performancePage, profiles, log: logs, retention, filters, rewrites, zones, upstreams, clients, cache, cluster, failover, updates, passkeys }[page]()}`
+  ${{ dashboard, client: clientPage, performance: performancePage, profiles, log: logs, retention, filters, rewrites, zones, upstreams, clients, cache, cluster, failover, updates, passkeys }[page]()}`
   updateNotice()
   if (latencyScroll && $('.latency-range')) $('.latency-range').scrollTop = latencyScroll
+  if (page === 'client') void showClient()
   if (page === 'log') void records(true)
   if (page === 'upstreams') checkServers()
   if (
@@ -3314,12 +3528,13 @@ function render() {
   if (locked)
     $('#content')
       .querySelectorAll(
-        'form input,textarea,form button,form select,button[data-click]:not([data-click="measure"],[data-click="checkHttp3"],[data-click="test"],[data-click="clearLog"],[data-click="clearCache"])',
+        'form input,textarea,form button,form select,button[data-click]:not([data-click="inspect"],[data-click="chooseScope"],[data-click="editDates"],[data-click="measure"],[data-click="checkHttp3"],[data-click="test"],[data-click="clearLog"],[data-click="clearCache"])',
       )
       .forEach((el) => (el.disabled = true))
 }
 async function load(auto = false) {
   const seq = ++generation
+  if (location.hash === '#client' && !activeClient) history.replaceState(null, '', '#profiles')
   const onDashboard = !location.hash || ['#dashboard', '#profiles'].includes(location.hash)
   if (onDashboard) refreshed = Date.now()
   const data = await api(
@@ -3328,10 +3543,15 @@ async function load(auto = false) {
   if (seq !== generation) return
   const stamps = $('#stampDialog')
   if (stamps && state) {
-    const sources = (s) => JSON.stringify([
-      s.cluster.instance, s.cluster.role, s.cluster.origin, s.services.dohOrigin,
-      s.cluster.peers?.map((p) => [p.name, p.origin]), s.config.devices,
-    ])
+    const sources = (s) =>
+      JSON.stringify([
+        s.cluster.instance,
+        s.cluster.role,
+        s.cluster.origin,
+        s.services.dohOrigin,
+        s.cluster.peers?.map((p) => [p.name, p.origin]),
+        s.config.devices,
+      ])
     if (sources(state) !== sources(data)) stamps.close()
   }
   if (onDashboard && isHistory() && !data.period)
@@ -3383,6 +3603,7 @@ async function load(auto = false) {
     probes.clear()
     if (page === 'upstreams') auto = false
   }
+  if (auto && page === 'client' && data.config.logging === state?.config.logging) return
   const updateChanged = JSON.stringify(state?.updates) !== JSON.stringify(data.updates)
   const logChanged =
     state?.config.logging !== data.config.logging || state?.config.queryLimit !== data.config.queryLimit
@@ -3409,7 +3630,15 @@ async function load(auto = false) {
   else if (auto && page === 'clients' && $('#externalStatus')) {
     $('#externalStatus').innerHTML = externalStatus()
     if ($('#localH3Tag')) $('#localH3Tag').innerHTML = localH3Tag()
-  } else if (auto && page === 'profiles' && !$('#groupEditor') && !$('#scope[open]') && !$('#period:focus'))
+  } else if (
+    auto &&
+    page === 'profiles' &&
+    !$('#groupEditor') &&
+    !$('#findClient:focus') &&
+    !$('#findClient')?.value &&
+    !$('#scope[open]') &&
+    !$('#period:focus')
+  )
     render()
   else if (auto && page === 'log' && $('#records')) {
     if (logCursors.length === 1 || !state.config.logging) void records(!state.config.logging)
@@ -3729,6 +3958,8 @@ document.addEventListener('submit', async (e) => {
 })
 document.addEventListener('click', async (e) => {
   if (loadingPeriod && e.target.closest('#content button')) return
+  const device = e.target.closest('[data-client]')
+  if (device) return openClient(device.dataset.client, device.dataset.public === 'true')
   const relation = e.target.closest('button[data-relation]')
   if (relation) {
     await openRelation(relation)
@@ -3754,12 +3985,17 @@ document.addEventListener('click', async (e) => {
   try {
     switch (action) {
       case 'editGroup':
+        $('#groupOverview').hidden = true
         $('#groupPanel').innerHTML = groupEditor(state.config.profiles.find((p) => p.id === id))
+        $('#filterTime')
+          .querySelectorAll('input')
+          .forEach((el) => (el.disabled = $('#filterTime').hidden))
         $('#groupEditor input').focus()
         $('#groupPanel').scrollIntoView({ block: 'start' })
         break
       case 'closeGroup':
         $('#groupPanel').replaceChildren()
+        $('#groupOverview').hidden = false
         break
       case 'removeGroup':
         if (confirm('Gruppe löschen? Die Geräte verwenden danach die übrigen Regeln.'))
@@ -3830,6 +4066,43 @@ document.addEventListener('click', async (e) => {
           render()
           throw e
         }
+        break
+      case 'eraseClient': {
+        if (scope !== id || page !== 'client') break
+        const label =
+          (activeClient.alias ? 'Öffentlicher DoH-Pfad' : 'Client') + ' „' + activeClient.name + '“'
+        if (
+          !confirm(
+            label +
+              ' · ' +
+              scopeName() +
+              '\n\nAlle gespeicherten Einzelabfragen und Ranglisteneinträge dieses Clients für alle Zeiträume löschen? Geräteschlüssel, Gruppen und zusammengefasste Zähler bleiben erhalten. Neue Anfragen zählen wieder.',
+          )
+        )
+          break
+        const info = $('#eraseStatus')
+        info.hidden = false
+        info.textContent = 'Gespeicherte Clientdaten werden gelöscht …'
+        try {
+          const { missing } = await api('erase-client', { ...activeClient, view: scope, confirmed: true })
+          const message = missing.length
+            ? 'Löschung nicht bestätigt · ' +
+              missing.join(', ') +
+              '. Prüfe die Knoten und wiederhole den Vorgang bei Bedarf.'
+            : 'Clientstatistik gelöscht. Neue Anfragen zählen wieder.'
+          if (info.isConnected) {
+            render()
+            $('#eraseStatus').hidden = false
+            $('#eraseStatus').textContent = message
+          } else notify(message)
+        } catch (error) {
+          info.textContent = 'Löschung nicht bestätigt. ' + error.message
+          throw error
+        }
+        break
+      }
+      case 'clientDomains':
+        await explore('relation', '', null, clientReport.filter)
         break
       case 'inspect':
         await explore(id, btn.dataset.name, btn.dataset.sort)
@@ -3934,10 +4207,10 @@ document.addEventListener('click', async (e) => {
         $('#result').replaceChildren()
         $('#clientTarget').textContent = location.origin + '/dns-query'
         $('#clientTest').checked = state.protocols.modes.DoH === 'public'
-        $('dialog').showModal()
+        $('#dnsTest').showModal()
         break
       case 'close':
-        $('dialog').close()
+        $('#dnsTest').close()
         break
       case 'addIP':
         if ($('#addresses').children.length >= 64) return notify('Maximal 64 IP-Adressen')
@@ -4070,12 +4343,35 @@ document.addEventListener(
   },
   true,
 )
+document.addEventListener('input', (e) => {
+  if (e.target.id !== 'findClient') return
+  const term = e.target.value.trim().toLowerCase()
+  let found = false
+  for (const row of $('#clientDirectory').children) {
+    row.hidden = !row.textContent.toLowerCase().includes(term)
+    if (!row.hidden) found = true
+  }
+  $('#noClients').hidden = found
+})
+document.addEventListener(
+  'invalid',
+  (e) => {
+    const pane = e.target.closest('#groupEditor .tab-pane:not(.active)')
+    if (pane) document.getElementById(pane.getAttribute('aria-labelledby')).click()
+  },
+  true,
+)
 document.addEventListener('change', (e) => {
   if (e.target.id === 'period' && $('#groupEditor') && !confirm('Änderungen an der Gruppe verwerfen?')) {
     e.target.value = period
     return
   }
-  if (e.target.name === 'scheduled') $('#filterTime').hidden = !e.target.checked
+  if (e.target.name === 'scheduled') {
+    $('#filterTime').hidden = !e.target.checked
+    $('#filterTime')
+      .querySelectorAll('input')
+      .forEach((el) => (el.disabled = !e.target.checked))
+  }
   if (e.target.name === 'allLists') $('#listChoices').hidden = e.target.checked
   if (e.target.form?.id === 'retention' && Object.hasOwn(durations, e.target.name)) {
     $('#effectiveDuration').textContent = effectiveRetention(Object.fromEntries(new FormData(e.target.form)))
@@ -4171,7 +4467,7 @@ window.addEventListener('hashchange', () => {
   $('#stampDialog')?.close()
   insight.close()
   calendar.close()
-  if (state?.period || !location.hash || ['#dashboard', '#profiles'].includes(location.hash))
+  if (state?.period || !location.hash || ['#dashboard', '#profiles', '#client'].includes(location.hash))
     load().catch((e) => notify(e.message))
   else render()
   scrollTo(0, 0)

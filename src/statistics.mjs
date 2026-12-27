@@ -1,6 +1,6 @@
 import { clusterProbes } from './cluster-probes.mjs'
 import { grid, bounds } from './period.mjs'
-import { relationBroker } from './relations.mjs'
+import { relationBroker, clientIdentity } from './relations.mjs'
 const fields = [
   'total',
   'blocked',
@@ -461,6 +461,52 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
       data: rows.length ? combine(rows, rows[0].data, detailed, true) : null,
     }
   }
+  async function eraseClient(input) {
+    const client = clientIdentity(input)
+    const all = hosts()
+    const { view } = input
+    check(
+      !cluster.stats &&
+        cluster.state().role !== 'replica' &&
+        (view === '' || view === '*' || all.includes(view)),
+    )
+    const selected = view === '*' ? all : [view || all[0]]
+    const remoteNodes = selected.filter((node) => node !== all[0])
+    const nodes = new Set(
+      remoteNodes.filter((node) => peers.get(node)?.canErase && now() - peers.get(node).seen <= 90000),
+    )
+    const missing = remoteNodes.filter((node) => !nodes.has(node))
+    await broker.gather(
+      nodes,
+      missing,
+      { eraseClient: client },
+      (node, result) => {
+        check(result?.erased === true)
+        // The next full report may be twenty seconds away. Remove the matching
+        // row and its aligned detail tuple from each cached report immediately.
+        const peer = peers.get(node)
+        if (!peer) return
+        for (const window of [peer.data, ...Object.values(peer.windows)]) {
+          const rows = window.leaders[0]
+          for (let i = rows.length - 1; i >= 0; i--) {
+            if (rows[i][0] !== client.name || !!rows[i][2] !== client.alias) continue
+            rows.splice(i, 1)
+            window.details?.[0]?.splice(i, 1)
+          }
+        }
+      },
+      async () => {
+        if (selected.includes(all[0])) {
+          try {
+            await dns.eraseClient(client)
+          } catch {
+            missing.push(all[0])
+          }
+        }
+      },
+    )
+    return { missing }
+  }
   function forget(node) {
     http3?.forget(node)
     broker.forget(node)
@@ -543,6 +589,7 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
       hints: config.value.warmup ? warmList(input.hints) : [],
       archive: input.archive === 1,
       probe: input.probe === 1,
+      canErase: relations && input.eraseClient === 1,
       relations,
       windows,
     })
@@ -563,6 +610,7 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
         performance: brief(),
         ...(config.value.warmup && { hints: dns.hints() }),
         relations: 1,
+        eraseClient: 1,
         archive: 1,
         probe: 1,
         period,
@@ -644,6 +692,7 @@ export function statistics(cluster, dns, config, now = Date.now, http3) {
     view,
     forget,
     lookup: broker.lookup,
+    eraseClient,
     tasks,
     probes,
     http3,

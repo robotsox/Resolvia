@@ -217,3 +217,39 @@ test('Erster Abgleich eines Replikats lässt weiterhin zulässige Antworten im C
   assert.equal((await replica.answer(makeQuery('blocked.test'), 'DoH')).event.kind, 'blocked')
   replica.closeQueries()
 })
+
+test('Clientdiagramme zählen alle Domains und behalten neue Anfragen während der Löschung', async (t) => {
+  const now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const dir = folder(t)
+  const cfg = settings(dir)
+  const log = queryLog(cfg, dir)
+  t.after(() => log.close())
+  const event = {
+    client: 'phone',
+    time: Date.now(),
+    type: 'A',
+    kind: 'cached',
+    status: 'NOERROR',
+    source: 'cache.test',
+    protocol: 'DoH',
+    ms: 1.5,
+  }
+  for (let i = 0; i < 1100; i++) log.add({ ...event, domain: i + '.test' })
+  log.add({ ...event, domain: 'news.test', kind: 'forward', source: 'ns.test' })
+  const input = { field: 'client', name: 'phone', alias: false, clientStats: true }
+  const { stats, rows, truncated } = await log.relations(input)
+  assert(truncated)
+  assert.equal(rows.length, 500)
+  assert.equal(stats.series.at(-1).total, 1101)
+  assert.equal(stats.series.at(-1).cached, 1100)
+  assert.equal(stats.series.at(-1).ms, 1651.5)
+  assert.deepEqual(stats.upstreams, [['ns.test', 1]])
+  const pending = log.eraseClient(input)
+  log.add({ ...event, domain: 'new.test' })
+  await pending
+  assert.deepEqual(
+    (await log.page({})).rows.map((r) => r.domain),
+    ['new.test'],
+  )
+})

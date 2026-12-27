@@ -1,4 +1,4 @@
-import { bounds } from './period.mjs'
+import { bounds, grid, interval } from './period.mjs'
 import { randomUUID } from 'node:crypto'
 
 function check(ok) {
@@ -8,7 +8,22 @@ export function outcomeOf(event) {
   if (event.kind === 'blocked') return 'blocked'
   if (event.status === 'NOERROR' && ['forward', 'cached', 'rewritten'].includes(event.kind)) return 'allowed'
 }
-export function relationFilter({ field, name, alias = false, range = 'dashboard', outcome, period = 96 }) {
+export function relationFilter({
+  field,
+  name,
+  alias = false,
+  range = 'dashboard',
+  outcome,
+  period = 96,
+  clientStats = false,
+}) {
+  if (clientStats) {
+    check(clientStats === true && field === 'client' && range === 'dashboard' && outcome === undefined)
+    if ([4, 24, 96].includes(period)) {
+      const to = (Math.floor(Date.now() / interval) + 1) * interval
+      period = { from: to - period * interval, to }
+    }
+  }
   if (![4, 24, 96].includes(period)) {
     check(range === 'dashboard')
     period = bounds(period)
@@ -26,11 +41,101 @@ export function relationFilter({ field, name, alias = false, range = 'dashboard'
     ['dashboard', 'log'].includes(range) ||
       (Number.isSafeInteger(range) && range > 0 && range % 86400000 === 0),
   )
-  return { field, name, alias, range, ...(period !== 96 && { period }), ...(outcome && { outcome }) }
+  return {
+    field,
+    name,
+    alias,
+    range,
+    ...(period !== 96 && { period }),
+    ...(outcome && { outcome }),
+    ...(clientStats && { clientStats }),
+  }
+}
+// Only the dedicated admin action can issue a deletion. Ordinary lookup filters
+// are reconstructed above and never forward job commands supplied by a caller.
+export function clientIdentity({ name, alias }) {
+  check(typeof alias === 'boolean')
+  relationFilter({ field: 'client', name, alias })
+  return { name, alias }
 }
 const limit = 500
 const fields = ['total', 'blocked', 'cached', 'errors', 'elapsed', 'last']
-export function relationRows() {
+// Aggregate before limiting the domain ranking. A busy client can have thousands of domains.
+function clientSeries(period, cutoff) {
+  const keys = ['total', 'cached', 'blocked', 'rewritten', 'errors', 'ms']
+  const series = grid(period).map((range) => ({
+    ...range,
+    total: 0,
+    cached: 0,
+    blocked: 0,
+    rewritten: 0,
+    errors: 0,
+    ms: 0,
+  }))
+  const byTime = new Map()
+  for (const point of series) for (let t = point.time; t < point.until; t += interval) byTime.set(t, point)
+  let available = cutoff ?? period.to
+  let partial = false
+  const ranks = { upstreams: new Map(), protocols: new Map(), types: new Map() }
+  function add(map, name, count) {
+    if (name && (map.size < 100 || map.has(name))) map.set(name, (map.get(name) ?? 0) + count)
+  }
+  function record(event) {
+    const point = byTime.get(Math.floor(event.time / interval) * interval)
+    if (!point) return
+    point.total++
+    if (['blocked', 'cached', 'rewritten', 'errors'].includes(event.kind)) point[event.kind]++
+    point.ms += event.ms ?? 0
+    if (event.kind !== 'cached') add(ranks.upstreams, event.source, 1)
+    add(ranks.protocols, event.protocol, 1)
+    add(ranks.types, event.type, 1)
+  }
+  function validate(data) {
+    check(
+      typeof data?.partial === 'boolean' &&
+        data.from === period.from &&
+        data.to === period.to &&
+        Number.isSafeInteger(data.available),
+    )
+    check(Array.isArray(data.series) && data.series.length === series.length)
+    data.series.forEach((point, i) => {
+      check(point.time === series[i].time && point.until === series[i].until)
+      check(
+        keys.every(
+          (k) => point[k] >= 0 && (k === 'ms' ? Number.isFinite(point[k]) : Number.isSafeInteger(point[k])),
+        ),
+      )
+      check(point.cached + point.blocked + point.rewritten + point.errors <= point.total)
+    })
+    for (const k of Object.keys(ranks)) {
+      check(Array.isArray(data[k]) && data[k].length <= 100)
+      for (const [name, n] of data[k])
+        check(typeof name === 'string' && name.length <= 2048 && Number.isSafeInteger(n) && n > 0)
+    }
+  }
+  function merge(data) {
+    available = Math.min(available, data.available)
+    partial ||= data.partial || data.available > period.from
+    for (const k of Object.keys(ranks)) for (const [name, n] of data[k]) add(ranks[k], name, n)
+    data.series.forEach((point, i) => {
+      for (const k of keys) series[i][k] += point[k]
+    })
+  }
+  function result() {
+    return {
+      ...period,
+      available,
+      partial: partial || available > period.from,
+      series,
+      ...Object.fromEntries(
+        Object.entries(ranks).map(([k, map]) => [k, [...map].sort((a, b) => b[1] - a[1])]),
+      ),
+    }
+  }
+  return { record, validate, merge, result }
+}
+export function relationRows(filter, cutoff) {
+  const stats = filter?.clientStats && clientSeries(filter.period, cutoff)
   const entries = new Map()
   let truncated = false
   function group(name, alias) {
@@ -40,7 +145,17 @@ export function relationRows() {
         truncated = true
         return
       }
-      entries.set(key, { name, alias, total: 0, blocked: 0, cached: 0, errors: 0, elapsed: 0, last: 0 })
+      entries.set(key, {
+        name,
+        alias,
+        total: 0,
+        blocked: 0,
+        cached: 0,
+        errors: 0,
+        elapsed: 0,
+        last: 0,
+        ...(stats && { allowed: 0 }),
+      })
     }
     return entries.get(key)
   }
@@ -48,27 +163,37 @@ export function relationRows() {
     if (filter.outcome && outcomeOf(event) !== filter.outcome) return
     const client = filter.field === 'client'
     if (event[filter.field] !== filter.name || (client && !!event.publicName !== filter.alias)) return
+    if (stats) stats.record(event)
     const row = group(client ? event.domain : event.client, !client && !!event.publicName)
     if (!row) return
     row.total++
+    if (stats && outcomeOf(event) === 'allowed') row.allowed++
     if (['blocked', 'cached', 'errors'].includes(event.kind)) row[event.kind]++
     row.elapsed += Math.round((event.ms ?? 0) * 10)
     row.last = Math.max(row.last, event.time)
   }
   function merge(data) {
     check(Array.isArray(data.rows) && data.rows.length <= limit)
+    if (stats) stats.validate(data.stats)
     for (const item of data.rows) {
       check(
         typeof item.name === 'string' &&
           item.name.length <= 1024 &&
           typeof item.alias === 'boolean' &&
           fields.every((k) => Number.isSafeInteger(item[k]) && item[k] >= 0) &&
-          item.blocked + item.cached + item.errors <= item.total,
+          item.blocked + item.cached + item.errors <= item.total &&
+          (!stats ||
+            (item.alias === false &&
+              Number.isSafeInteger(item.allowed) &&
+              item.allowed >= 0 &&
+              item.allowed + item.blocked <= item.total)),
       )
     }
+    if (stats) stats.merge(data.stats)
     for (const item of data.rows) {
       const row = group(item.name, item.alias)
       if (!row) continue
+      if (stats) row.allowed += item.allowed
       for (const k of fields)
         if (k === 'last') row.last = Math.max(row.last, item.last)
         else row[k] += item[k]
@@ -76,8 +201,13 @@ export function relationRows() {
     truncated ||= !!data.truncated
   }
   function result(max = limit) {
+    if (stats) max = Math.min(max, limit)
     const rows = [...entries.values()].sort((a, b) => b.total - a.total || b.last - a.last).slice(0, max)
-    return { rows, truncated: truncated || rows.length < entries.size }
+    return {
+      rows,
+      truncated: truncated || rows.length < entries.size,
+      ...(stats && { stats: stats.result() }),
+    }
   }
   return { record, merge, result }
 }
@@ -120,11 +250,13 @@ export function relationBroker(cluster, dns, hosts, available, archive, probe) {
       if (typeof id !== 'string' || id.length !== 36 || exchange !== cluster.stats) return
       let data
       try {
-        data = filter?.probe
-          ? await probe(filter.probe)
-          : filter?.archive
-            ? await archive(bounds(filter.archive))
-            : await dns.relations(relationFilter(filter), limit)
+        if (filter?.eraseClient) data = await dns.eraseClient(clientIdentity(filter.eraseClient))
+        else
+          data = filter?.probe
+            ? await probe(filter.probe)
+            : filter?.archive
+              ? await archive(bounds(filter.archive))
+              : await dns.relations(relationFilter(filter), limit)
       } catch {}
       if (before !== generation || exchange !== cluster.stats) return
       await exchange({ id, data }, '', false, 'result')
@@ -152,7 +284,7 @@ export function relationBroker(cluster, dns, hosts, available, archive, probe) {
     if (!view) return dns.relations(filter)
     if (view === local) return { ...(await dns.relations(filter, limit)), missing: [] }
     check(filter.range === 'dashboard' && (view === '*' || hosts().includes(view)))
-    const summary = relationRows()
+    const summary = relationRows(filter)
     const exchange = cluster.stats
     if (exchange) {
       const answer = await exchange({ ...filter, view }, '', false, 'lookup')

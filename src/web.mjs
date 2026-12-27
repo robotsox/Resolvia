@@ -413,6 +413,22 @@ export function web({
         if (!authenticated() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
         return send(200, result)
       }
+      if (path === '/api/erase-client' && post) {
+        if (!canManage()) return error(429, 'Bitte kurz warten.')
+        const membership = cluster.identity
+        const input = await json()
+        if (
+          !authenticated() ||
+          membership !== cluster.identity ||
+          cluster.joining ||
+          cluster.state().role === 'replica'
+        )
+          return error(403, 'Clientstatistik am Hauptserver löschen.')
+        if (input.confirmed !== true) return error(400, 'Löschen bestätigen.')
+        const result = await stats.eraseClient(input)
+        if (!authenticated() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
+        return send(200, result)
+      }
       if (path === '/api/relations' && post) {
         const membership = cluster.identity
         const input = await json()
@@ -615,7 +631,9 @@ export function web({
         if (stamps === true && !id) return error(400, 'Wähle ein Gerät aus.')
         if (id && !settings.value.devices.some((d) => d.id === id)) return error(404, 'Gerät fehlt')
         const url =
-          (services.dohOrigin ?? origin) + '/dns-query/' + (id ? deviceKey(id) : (cluster.deviceToken ?? token))
+          (services.dohOrigin ?? origin) +
+          '/dns-query/' +
+          (id ? deviceKey(id) : (cluster.deviceToken ?? token))
         return send(200, stamps === true ? await deviceStamps(url, cluster.state(), node) : { url })
       } else if (path === '/api/test') {
         const { name, type, clientIP } = await json()

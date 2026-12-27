@@ -82,14 +82,15 @@
         <main id="content" class="page-body container-fluid"></main>
       </div>
     </div>
-    <dialog>
+    <dialog id="dnsTest" aria-labelledby="dnsTestTitle">
       <div class="rv-line">
-        <h2>DNS-Abfrage testen</h2>
+        <h2 id="dnsTestTitle" class="mb-0">DNS-Abfrage testen</h2>
         <button class="btn" data-click="close" aria-label="Schließen" data-icon="close"></button>
       </div>
       <form id="test">
         <label class="form-label"
-          >Domain oder IP für PTR<input
+          >Domain oder IP-Adresse<input
+            autofocus
             class="form-control"
             name="name"
             required
@@ -105,13 +106,12 @@
           </select></label
         >
         <label class="form-label"
-          >Client-IP für internen Test<input
+          >Client-IP für internen Test (optional)<input
             class="form-control"
             name="clientIP"
             placeholder="127.0.0.1"
             autocomplete="off"
         /></label>
-        <button class="btn btn-primary primary">Abfragen</button>
         <label class="form-label client-test"
           ><input class="form-check-input" id="clientTest" type="checkbox" name="client" />
           <span
@@ -119,6 +119,7 @@
             <small>GET und POST ohne Schlüssel an <span id="clientTarget"></span></small
           ></span>
         </label>
+        <button type="submit" class="btn btn-primary primary">Abfragen</button>
       </form>
       <div id="result" aria-live="polite"></div>
     </dialog>

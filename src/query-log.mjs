@@ -77,6 +77,42 @@ export function queryLog(settings, dir, clock = Date.now) {
         warn()
       }
   }
+  async function eraseClient({ name, alias }) {
+    flush()
+    if (failed || pending.length) throw Error('Abfrageprotokoll nicht verfügbar.')
+    const keep = (row) => row.client !== name || !!row.publicName !== alias
+    const version = ++epoch
+    trim()
+    recent.splice(0, recent.length, ...recent.filter(keep))
+    if (!db) return
+    // Drain first and freeze the upper cursor. Requests arriving during the scan
+    // belong to the new statistics, even when the client is still online.
+    let id = serial
+    const scan = db.prepare('SELECT id,data FROM batches WHERE id<=? ORDER BY id DESC LIMIT 8')
+    const update = db.prepare('UPDATE batches SET first=?,last=?,data=? WHERE id=?')
+    const remove = db.prepare('DELETE FROM batches WHERE id=?')
+    try {
+      while (id > 0) {
+        const batch = scan.all(id)
+        if (!batch.length) break
+        for (const item of batch) {
+          id = item.id - 1
+          const rows = decode(item.data)
+          const kept = rows.filter(keep)
+          if (kept.length === rows.length) continue
+          if (!kept.length) remove.run(item.id)
+          else {
+            const times = kept.map((row) => row.time)
+            update.run(Math.min(...times), Math.max(...times), encode(kept), item.id)
+          }
+        }
+        await setImmediate()
+        if (version !== epoch || !db) throw Error('Protokoll geändert.')
+      }
+    } finally {
+      epoch++
+    }
+  }
   function checkpoint() {
     if (!settings.value.logging) return clear()
     flush()
@@ -155,7 +191,7 @@ export function queryLog(settings, dir, clock = Date.now) {
   }
   async function relations(input, max = 20000) {
     const filter = relationFilter(input),
-      summary = relationRows()
+      summary = relationRows(filter, settings.value.logging ? cutoff() : filter.period?.to)
     const config = settings.value,
       version = epoch
     if (!config.logging) return summary.result()
@@ -273,6 +309,7 @@ export function queryLog(settings, dir, clock = Date.now) {
     flush,
     checkpoint,
     clear,
+    eraseClient,
     page,
     relations,
     async inRange({ from, to }, max) {

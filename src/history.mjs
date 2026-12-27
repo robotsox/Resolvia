@@ -105,13 +105,7 @@ export function historyStore(settings, dir, clock = Date.now) {
         if (!row) continue
         for (const kind of categories) {
           if (!row[kind].size) continue
-          bucket(key, kind).save({
-            key,
-            kind, // Older versions read the first two fields as a Map entry.
-            values: Array.from(row[kind], ([label, value]) =>
-              Array.isArray(value) ? [label, ...value] : [label, value],
-            ),
-          })
+          saveRank(key, kind, row[kind])
           if (!saved.has(key)) saved.set(key, new Set())
           saved.get(key).add(kind)
         }
@@ -128,6 +122,15 @@ export function historyStore(settings, dir, clock = Date.now) {
     } catch {
       warn()
     }
+  }
+  function saveRank(key, kind, values) {
+    bucket(key, kind).save({
+      key,
+      kind, // Older versions read the first two fields as a Map entry.
+      values: Array.from(values, ([label, value]) =>
+        Array.isArray(value) ? [label, ...value] : [label, value],
+      ),
+    })
   }
   function loadRank(key, kind) {
     const row = bucket(key, kind).load()
@@ -378,6 +381,33 @@ export function historyStore(settings, dir, clock = Date.now) {
       profileTotals: profileTotals(range.from / interval, range.to / interval),
     }
   }
+  async function eraseClient({ name, alias }) {
+    const target = clientKey(name, alias)
+    previous = undefined
+    generation++
+    for (const row of rankings.values()) row.clients.delete(target)
+    try {
+      // Check archived quarters too, including those outside the live 24-hour window.
+      for (const key of [...saved.keys()]) {
+        const kinds = saved.get(key)
+        if (!kinds?.has('clients')) continue
+        const rows = loadRank(key, 'clients')
+        if (rows.delete(target)) {
+          const values = rankings.get(key)?.clients ?? rows
+          if (values.size) saveRank(key, 'clients', values)
+          else {
+            bucket(key, 'clients').remove()
+            kinds.delete('clients')
+            if (!kinds.size) saved.delete(key)
+          }
+        }
+        await setImmediate()
+      }
+    } finally {
+      previous = undefined
+      generation++
+    }
+  }
   function clearNames() {
     previous = undefined
     generation++
@@ -397,6 +427,7 @@ export function historyStore(settings, dir, clock = Date.now) {
     slot,
     summary,
     clearNames,
+    eraseClient,
     checkpoint,
     dayRanks,
     archive,

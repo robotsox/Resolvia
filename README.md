@@ -2,6 +2,16 @@
 
 DNS-Forwarder und Filter mit deutscher Adminoberfläche auf Basis von [Tabler](https://tabler.io/). Resolvia fragt konfigurierbare Resolver ab. Die lokale DNSSEC-Validierung ist optional. Resolvia betreibt keine autoritativen Zonen und führt keine eigene Rekursion ab den Root-Servern durch.
 
+## Änderungen in 0.7.7
+
+Unter **Clients & Gruppen** findest du die Gruppen und eine durchsuchbare Clientliste. Beim Bearbeiten einer Gruppe wechselst du zwischen **Geräte & Netze**, **Filter**, **Zeitplan** und **DNS-Auflösung**. Mit **Gruppe speichern** übernimmst du alle vier Bereiche. Das Fenster **DNS testen** zeigt die optionale Client-IP in einer eigenen Zeile.
+
+Klicke in der Clientliste, unter **Top Clients**, im Abfrageprotokoll oder unter **Geräte verbinden** auf einen Client. Die **Clientstatistik** zeigt Anfragen, Sperren, Cache-Treffer, Antwortzeiten, Domains, Upstreams, Protokolle und Abfragetypen. Du kannst Zeitraum und Knoten wählen. Öffentliche DoH-Pfade und gleichnamige registrierte Geräte zählen getrennt.
+
+Die Auswertung verwendet die gespeicherten Einzelabfragen. Die kürzeste Aufbewahrungsfrist für Clients, Domains und Abfragen bestimmt, wie weit sie zurückreicht. Die Ranglisten enthalten bis zu 500 Domains pro Knoten und insgesamt. Die Diagramme zählen auch Anfragen an weitere Domains. Mit **Aktualisieren** lädst du die Daten neu.
+
+**Statistik löschen** entfernt nach Bestätigung die Einzelabfragen und Ranglisteneinträge des gewählten Clients für **alle Zeiträume**. Im Cluster wählst du am Hauptserver einen Knoten oder **Gesamter Cluster**. Alle beteiligten Knoten brauchen mindestens Version 0.7.7. Prüfe bei fehlender Bestätigung den betroffenen Knoten und wiederhole dort die Löschung bei Bedarf. Offline-Knoten holen sie nicht automatisch nach. Geräteschlüssel, Gruppen, Anzeigenamen und zusammengefasste Zähler bleiben erhalten. Neue Abfragen erscheinen wieder in der Statistik.
+
 ## Änderungen in 0.7.6
 
 Auf dem Hauptserver findest du unter **Geräte verbinden → Geräteschlüssel → DNS-Stamps** jetzt auch die einzelnen Cluster-Knoten. Jeder Stamp verwendet die HTTPS-Adresse des Knotens aus `PUBLIC_ORIGIN` und den Schlüssel des ausgewählten Geräts. Gleiche Adressen erscheinen nur einmal. Die Liste zeigt die hinterlegten Ziele, auch wenn ein Knoten gerade offline ist.

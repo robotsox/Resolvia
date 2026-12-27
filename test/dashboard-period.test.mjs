@@ -344,3 +344,131 @@ test('Upstream-Verläufe bleiben pro Knoten getrennt und enthalten nur Zeit und 
     assert.throws(() => bad(trace))
   assert(!JSON.stringify(report({ ...old, upstreamTimings: [timing] })).includes('hidden'))
 })
+
+test('Clientstatistik trennt öffentliche Pfade, Geräte und Zeiträume auch über mehrere Knoten', async (t) => {
+  const advance = clock(t)
+  const cfg = settings(null)
+  await cfg.update({ action: 'rules', deny: 'ads.example', allow: '' })
+  const a = resolver(cfg, exchange),
+    b = resolver(cfg, exchange)
+  const primary = statistics(
+    { state: () => ({ name: 'one', role: 'primary', peers: [{ name: 'two' }, { name: 'offline' }] }) },
+    a,
+    cfg,
+  )
+  const replica = statistics(
+    {
+      state: () => ({ name: 'two', role: 'replica' }),
+      stats: async (data, view, detailed, operation) => {
+        if (operation === 'result') return primary.deliver('two', structuredClone(data))
+        if (operation === 'poll') return { jobs: primary.tasks('two') }
+        return primary.receive('two', structuredClone(data), view, detailed)
+      },
+    },
+    b,
+    cfg,
+  )
+  t.after(() => {
+    replica.reset()
+    primary.reset()
+    a.closePool()
+    b.closePool()
+  })
+  await a.answer(makeQuery('old.example'), 'DoH', 'tablet')
+  advance(2)
+  await a.answer(makeQuery('ads.example'), 'DoH', 'tablet', true)
+  await a.answer(makeQuery('news.example'), 'DoH', 'tablet')
+  await b.answer(makeQuery('ads.example'), 'DoH', 'tablet')
+  await b.answer(makeQuery('news.example'), 'DoH', 'other')
+  await replica.publish()
+  const filter = { field: 'client', name: 'tablet', alias: false, clientStats: true, view: '*', period: 4 }
+  const job = primary.lookup(filter)
+  await replica.publish()
+  const { stats, rows, missing } = await job
+  assert.deepEqual(missing, ['offline'])
+  assert.deepEqual(stats.protocols, [['DoH', 2]])
+  assert.deepEqual(stats.types, [['A', 2]])
+  assert.equal(stats.series.length, 4)
+  assert.equal(stats.series.at(-1).blocked, 1)
+  assert.equal(stats.series.at(-1).total, 2)
+  assert.deepEqual(rows.map((r) => [r.name, r.allowed, r.blocked]).sort(), [
+    ['ads.example', 0, 1],
+    ['news.example', 1, 0],
+  ])
+  assert.equal((await primary.lookup({ ...filter, view: 'one', period: 672 })).stats.partial, true)
+  const other = primary.lookup({ ...filter, view: 'two' })
+  await replica.publish()
+  assert.equal((await other).stats.series.at(-1).total, 1)
+  await assert.rejects(primary.lookup({ ...filter, field: 'domain' }))
+  await assert.rejects(replica.eraseClient(filter))
+  await assert.rejects(primary.eraseClient({ ...filter, view: 'unknown' }))
+  await assert.rejects(primary.eraseClient({ ...filter, alias: 'false' }))
+  const erased = primary.eraseClient(filter)
+  await replica.publish()
+  assert.deepEqual(await erased, { missing: ['offline'] })
+  assert.deepEqual((await primary.view('*', true, 4)).data.leaders[0].sort(), [
+    ['other', 1],
+    ['tablet', 1, true],
+  ])
+  assert.equal((await b.relations(filter)).rows.length, 0)
+  assert.equal((await a.relations({ ...filter, period: 96 })).rows.length, 0)
+  assert.equal((await a.relations({ ...filter, alias: true })).rows.length, 1)
+  await cfg.update({ action: 'logging', enabled: false })
+  const disabled = await a.relations(filter)
+  assert(disabled.stats.partial)
+  assert.deepEqual(disabled.rows, [])
+})
+
+test('Clientdaten verschwinden auch aus Archiv und Protokoll nach Neustart', async (t) => {
+  const advance = clock(t)
+  const dir = mkdtempSync(join(tmpdir(), 'resolvia-client-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const cfg = settings(dir)
+  await cfg.update({
+    action: 'retention',
+    queryLimit: 1,
+    queryHours: 72,
+    clientHours: 72,
+    domainHours: 72,
+    retentionHours: 72,
+  })
+  const from = Date.now()
+  let dns = resolver(cfg, exchange, undefined, dir)
+  const ask = (name, alias = false) => dns.answer(makeQuery('news.example'), 'DoH', name, alias)
+  await ask('tablet')
+  dns.checkpoint()
+  advance(26)
+  await ask('tablet', true)
+  await ask('laptop')
+  await ask('tablet')
+  dns.checkpoint()
+  const period = { from, to: from + 26 * hour + 900000 }
+  const filter = { field: 'client', name: 'tablet', alias: false, period, clientStats: true }
+  assert.equal((await dns.relations(filter)).rows[0].total, 2)
+  assert.equal((await dns.archive(period)).leaders[0][0][1], 2)
+  await dns.eraseClient(filter)
+  assert.deepEqual((await dns.archive(period)).leaders[0].sort(), [
+    ['laptop', 1],
+    ['tablet', 1, true],
+  ])
+  dns.closeQueries()
+  dns.closePool()
+  dns = resolver(cfg, exchange, undefined, dir)
+  t.after(() => {
+    dns.closeQueries()
+    dns.closePool()
+  })
+  assert.equal((await dns.relations(filter)).rows.length, 0)
+  assert.equal((await dns.relations({ ...filter, alias: true })).rows.length, 1)
+  const stored = await dns.archive(period)
+  assert.deepEqual(stored.leaders[0].sort(), [
+    ['laptop', 1],
+    ['tablet', 1, true],
+  ])
+  assert.equal(
+    stored.series.reduce((s, p) => s + p.total, 0),
+    4,
+  )
+  await ask('tablet')
+  assert.equal((await dns.relations(filter)).rows[0].total, 1)
+})

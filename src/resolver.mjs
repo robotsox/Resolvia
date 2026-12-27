@@ -33,6 +33,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
   const stats = historyStore(settings, dir)
   const { history, minutes, rankings } = stats
   const queries = queryLog(settings, dir)
+  let erasing = false
   const cache = new AnswerCache()
   const hot = new Map()
   let budget = settings.value.autoCache ? capacity() : 0,
@@ -792,6 +793,18 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       ),
     snapshot,
     archive,
+    async eraseClient(client) {
+      if (erasing) throw Error('Löschvorgang läuft bereits.')
+      erasing = true
+      try {
+        const results = await Promise.allSettled([queries.eraseClient(client), stats.eraseClient(client)])
+        if (results.some((r) => r.status === 'rejected'))
+          throw Error('Clientstatistik unvollständig gelöscht.')
+        return { erased: true }
+      } finally {
+        erasing = false
+      }
+    },
     clearLog() {
       hot.clear()
       queries.clear()
