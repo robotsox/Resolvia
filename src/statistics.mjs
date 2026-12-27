@@ -1,3 +1,4 @@
+import { checkedAddress, rememberAddress } from './public-ip.mjs'
 import { clusterProbes } from './cluster-probes.mjs'
 import { grid, bounds } from './period.mjs'
 import { relationBroker, clientIdentity } from './relations.mjs'
@@ -13,6 +14,8 @@ const fields = [
   'insecure',
   'bogus',
   'indeterminate',
+  'ipv4',
+  'ipv6',
 ]
 const maxRanks = 500
 
@@ -53,14 +56,19 @@ export function domainRanks() {
   }
 }
 // Separate user-chosen aliases from authenticated names even when the text matches.
-// Only public aliases add a third field to the existing [label, count] wire format.
+// The optional fourth field keeps the last public address alongside the alias flag.
 export function clientKey(name, publicName) {
   return (publicName ? '1' : '0') + name
 }
-export function topRows(counts, limit, clients) {
+export function topRows(counts, limit, clients, addresses) {
   const rows = leaders(counts, limit, (a, b) => b[1] - a[1])
   if (!clients) return rows
-  return rows.map(([key, n]) => (key[0] === '1' ? [key.slice(1), n, true] : [key.slice(1), n]))
+  return rows.map(([key, n]) => {
+    const alias = key[0] === '1'
+    const address = addresses?.get(key)
+    if (address) return [key.slice(1), n, alias, address]
+    return alias ? [key.slice(1), n, true] : [key.slice(1), n]
+  })
 }
 // Ranked samples: measured, blocked, cache hits, errors, elapsed tenths of ms, last activity.
 export function mergeDetails(target, source, offset = 0) {
@@ -157,7 +165,11 @@ function windowReport(data, aggregate = false, detailed = false) {
       list(rows, limit, (pair) => {
         check(Array.isArray(pair) && typeof pair[0] === 'string' && pair[0].length <= 256)
         const row = [pair[0], number(pair[1])]
-        if (i === 0 && pair[2] === true) row.push(true)
+        if (i === 0) {
+          const address = checkedAddress(pair[3])
+          if (address) row.push(pair[2] === true, address)
+          else if (pair[2] === true) row.push(true)
+        }
         return row
       }),
     ),
@@ -222,6 +234,7 @@ function archiveReport(data, period, aggregate = false, detailed = false) {
 }
 function combine(rows, template, detailed, archive = false) {
   const split = domainRanks()
+  const addresses = new Map()
   const metrics = [new Map(), new Map(), new Map()]
   const result = {
     leaders: [],
@@ -288,8 +301,9 @@ function combine(rows, template, detailed, archive = false) {
       for (const row of group) split.add(i, ...row)
     })
     data.leaders.forEach((group, i) => {
-      for (const [j, [label, n, publicName]] of group.entries()) {
+      for (const [j, [label, n, publicName, address]] of group.entries()) {
         const key = i === 0 ? clientKey(label, publicName) : label
+        if (i === 0) rememberAddress(addresses, key, address)
         counts[i].set(key, (counts[i].get(key) || 0) + n)
         const extra = data.details?.[i]?.[j]
         if (detailed && extra) {
@@ -301,7 +315,7 @@ function combine(rows, template, detailed, archive = false) {
   }
   result.daily = [...days.values()].sort((a, b) => b.time - a.time).slice(0, 91)
   result.domainRanks = split.top(detailed ? maxRanks : 5)
-  result.leaders = counts.map((m, i) => topRows(m, detailed ? maxRanks : 5, i === 0))
+  result.leaders = counts.map((m, i) => topRows(m, detailed ? maxRanks : 5, i === 0, addresses))
   if (detailed) {
     result.truncated ||= split.truncated() || counts.some((m) => m.size > maxRanks)
     result.details = result.leaders.map((group, i) =>

@@ -1,5 +1,5 @@
 import { clientNames } from './client-names.mjs'
-import { relationFilter, relationRows } from './relations.mjs'
+import { clientIdentity, relationFilter, relationRows } from './relations.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { logWriter, pack, unpack } from './log-writer.mjs'
 import { randomBytes } from 'node:crypto'
@@ -294,7 +294,9 @@ export function queryLog(settings, dir, clock = Date.now) {
       readers--
     }
   }
-  async function page({ before = 0, search = '', kind = '' }) {
+  const instance = randomBytes(12).toString('hex')
+  async function page({ before = 0, search = '', kind = '', client, live, watch }) {
+    const selected = client === undefined ? null : clientIdentity(client)
     if (
       !Number.isSafeInteger(before) ||
       before < 0 ||
@@ -315,10 +317,12 @@ export function queryLog(settings, dir, clock = Date.now) {
     const accept = (event) =>
       (!before || event.seq < before) &&
       event.time >= first &&
+      (!selected || (event.client === selected.name && !!event.publicName === selected.alias)) &&
       (!kind || event.kind === kind) &&
       (!term ||
         event.domain.toLowerCase().includes(term) ||
         event.client.toLowerCase().includes(term) ||
+        event.publicIP?.includes(term) ||
         event.profile?.toLowerCase().includes(term) ||
         event.deviceLabel?.toLowerCase().includes(term) ||
         find(event.client, event.publicName)?.toLowerCase().includes(term) ||
@@ -328,7 +332,28 @@ export function queryLog(settings, dir, clock = Date.now) {
         event.block?.lists.some((name) => name.toLowerCase().includes(term)) ||
         event.block?.alias?.toLowerCase().includes(term) ||
         (event.block?.manual && 'manuelle sperrregel'.includes(term)))
-    if (!db) return { rows: recent.filter(accept).reverse().slice(0, size), next: 0 }
+    // The browser keeps the first page until a matching entry arrives. When
+    // the in-memory tail no longer covers the cursor, read the page from SQLite.
+    const stamp = live && JSON.stringify([instance, epoch, selected, term, kind, size])
+    const watching = live === true && !before
+    const cursor = { stamp, seq: serial, oldest: watch?.oldest }
+    if (
+      watching &&
+      watch?.stamp === stamp &&
+      Number.isSafeInteger(watch.seq) &&
+      watch.seq <= serial &&
+      watch.seq >= (recent[0]?.seq ?? serial + 1) - 1 &&
+      Number.isSafeInteger(watch.oldest) &&
+      watch.oldest >= first &&
+      !recent.some((event) => event.seq > watch.seq && accept(event))
+    )
+      return { rows: [], unchanged: true, watch: cursor }
+    function result(rows, next) {
+      if (!watching) return { rows, next }
+      cursor.oldest = rows.reduce((time, row) => Math.min(time, row.time), clock())
+      return { rows, next, watch: cursor }
+    }
+    if (!db) return result(recent.filter(accept).reverse().slice(0, size), 0)
     flush()
     if (pending.length) throw Error('Abfrageprotokoll konnte nicht gespeichert werden.')
     // A cursor can point into the middle of a batch.
@@ -346,17 +371,17 @@ export function queryLog(settings, dir, clock = Date.now) {
           for (let i = entries.length - 1; i >= 0; i--) {
             const event = entries[i]
             if (!accept(event)) continue
-            if (rows.length === size) return { rows, next: rows.at(-1).seq }
+            if (rows.length === size) return result(rows, rows.at(-1).seq)
             rows.push(event)
           }
           scanned += entries.length
-          if (scanned >= 25000 && id > 0) return { rows, next: entries[0].seq }
+          if (scanned >= 25000 && id > 0) return result(rows, entries[0].seq)
         }
         await setImmediate()
         if (version !== epoch || config !== settings.value)
           throw Error('Protokoll geändert. Bitte erneut suchen.')
       }
-      return { rows, next: 0 }
+      return result(rows, 0)
     } finally {
       readers--
     }

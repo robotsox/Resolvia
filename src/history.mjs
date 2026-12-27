@@ -1,3 +1,4 @@
+import { rememberAddress } from './public-ip.mjs'
 import { archiveStore } from './archive-store.mjs'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
@@ -25,6 +26,8 @@ const fields = [
   'prefetches',
   'refreshed',
   'fallbacks',
+  'ipv4',
+  'ipv6',
 ]
 const categories = ['clients', 'upstreams', 'domains']
 const empty = () => Object.fromEntries(fields.map((key) => [key, 0]))
@@ -137,6 +140,10 @@ export function historyStore(settings, dir, clock = Date.now) {
     try {
       file = archiveStore(folder, fields)
       const data = file.load(history, saved)
+      for (const row of history.values()) {
+        row.ipv4 ??= 0
+        row.ipv6 ??= 0
+      }
       if (data) {
         for (const [key, value] of data.minutes) minutes.set(key, value)
         firstMinute = data.firstMinute ?? Math.min(firstMinute, ...minutes.keys())
@@ -170,6 +177,8 @@ export function historyStore(settings, dir, clock = Date.now) {
     const key = Math.floor(event.time / interval)
     const row = slot(event.time)
     row.total++
+    if (event.ipVersion === 4) row.ipv4++
+    if (event.ipVersion === 6) row.ipv6++
     if (event.profileId) {
       const byId = (row.profiles ??= {})
       const group = (byId[event.profileId] ??= { total: 0, blocked: 0, cached: 0, errors: 0, ms: 0 })
@@ -247,7 +256,8 @@ export function historyStore(settings, dir, clock = Date.now) {
       throw Error('Ungültiger Tag oder Abruf läuft bereits.')
     const before = generation,
       config = settings.value
-    const counts = groups()
+    const counts = groups(),
+      addresses = new Map()
     reading = true
     try {
       for (let key = day / interval; key < day / interval + 96; key++) {
@@ -258,11 +268,13 @@ export function historyStore(settings, dir, clock = Date.now) {
         for (const kind of categories) {
           if (key < limit[kind] || key > limit.now) continue
           const values = rankings.get(key)?.[kind] ?? (saved.get(key)?.has(kind) ? loadRank(key, kind) : [])
-          for (const [name, n] of values)
+          for (const [name, n] of values) {
+            if (kind === 'clients') rememberAddress(addresses, name, n[7])
             counts[kind].set(name, (counts[kind].get(name) || 0) + (Array.isArray(n) ? n[0] : n))
+          }
         }
       }
-      return categories.map((kind) => topRows(counts[kind], 5, kind === 'clients'))
+      return categories.map((kind) => topRows(counts[kind], 5, kind === 'clients', addresses))
     } finally {
       reading = false
     }
@@ -289,7 +301,8 @@ export function historyStore(settings, dir, clock = Date.now) {
   }
   async function collect(range, config, version) {
     const limit = prune()
-    const counts = groups()
+    const counts = groups(),
+      addresses = new Map()
     let truncated = false,
       shared = 0
     const series = grid(range)
@@ -316,9 +329,10 @@ export function historyStore(settings, dir, clock = Date.now) {
               item = Array(13).fill(0)
               totals.set(label, item)
             }
+            if (kind === 'clients') rememberAddress(addresses, label, n[7])
             if (!Array.isArray(n)) item[0] += n
             else
-              for (let i = 0; i < Math.min(n.length, 13); i++)
+              for (let i = 0; i < Math.min(n.length, kind === 'domains' ? 13 : 7); i++)
                 if (i === 6 || i === 10 || i === 12) item[i] = Math.max(item[i], n[i] ?? 0)
                 else item[i] += n[i] ?? 0
           }
@@ -338,7 +352,7 @@ export function historyStore(settings, dir, clock = Date.now) {
           split.add(1, label, n[2], 0, n[11], n[12])
         }
       }
-      const rows = topRows(totals, 501, clients)
+      const rows = topRows(totals, 501, clients, addresses)
       details.push(
         rows.map(([label, , alias]) =>
           counts[kind].get(clients ? clientKey(label, alias) : label).slice(1, 7),

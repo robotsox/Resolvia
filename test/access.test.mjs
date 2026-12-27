@@ -213,11 +213,16 @@ test('Öffentliches DoH mit beliebigen Unterpfaden, private Zugänge und Admin b
   assert(Buffer.from(stamps[0].stamp.slice(7), 'base64url').toString().endsWith(devicePath))
   const standalone = cluster.state
   cluster.state = () => ({
-    role: 'primary', name: 'one', origin: 'https://one.example',
+    role: 'primary',
+    name: 'one',
+    origin: 'https://one.example',
     peers: [{ name: 'two', origin: 'https://192.0.2.2' }],
   })
   const list = await (await post('endpoint', request, session)).json()
-  assert.deepEqual(list.nodes.map((n) => n.host), ['one.example', '192.0.2.2'])
+  assert.deepEqual(
+    list.nodes.map((n) => n.host),
+    ['one.example', '192.0.2.2'],
+  )
   const nodeRequest = { ...request, node: 'two' }
   assert.equal((await post('endpoint', nodeRequest)).status, 401)
   const pinned = await (await post('endpoint', nodeRequest, session)).json()
@@ -448,6 +453,14 @@ test('Öffentliches DoH verwendet die bestätigte Quell-IP, nie Gerätenamen, To
       .join('.')
   }
   assert.equal(await check(secret), '10.0.0.7')
+  assert.equal(await check(secret, '9.9.9.9, ::ffff:1.1.1.1'), '10.0.0.7')
+  assert.equal(await check('Tablet', '2606:4700:4700::1111'), '192.0.2.1')
+  const deviceLog = await dns.queryPage({ client: { name: 'Tablet', alias: false } })
+  assert.equal(deviceLog.rows[0].publicIP, '1.1.1.1')
+  assert.equal(deviceLog.rows[1].publicIP, undefined)
+  const pathLog = await dns.queryPage({ client: { name: 'Tablet', alias: true } })
+  assert.equal(pathLog.rows[0].publicIP, '2606:4700:4700::1111')
+  assert(!JSON.stringify(deviceLog).includes(secret))
   for (const suffix of ['Tablet', device, device + '.bogus', token])
     assert.equal(await check(suffix, '10.0.0.7'), '192.0.2.1')
   const entry = cfg.value.rewrites.find((r) => r.name === 'tablet.lab.test')

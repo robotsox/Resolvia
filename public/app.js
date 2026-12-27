@@ -202,8 +202,11 @@ function login(automatic = true) {
   period = 96
   dates = undefined
   query = filter = ''
+  logClient = logWatch = null
+  logLive = true
   logSeq++
   clearTimeout(searchDelay)
+  searchDelay = undefined
   cacheName = ''
   cachePage = 0
   state = null
@@ -438,6 +441,10 @@ function clientLabel(name, alias) {
   const host = !alias && Object.hasOwn(state?.clientNames ?? {}, name) && state.clientNames[name]
   return host ? esc(host) + '<span class="client-address">' + esc(name) + '</span>' : esc(name)
 }
+function addressLine(name, address) {
+  if (!address?.ip || name === address.ip || name === 'Öffentlich · ' + address.ip) return ''
+  return `<span class="d-block text-secondary small text-break" title="Öffentliche IP · ${date(address.time)}"><bdi>${esc(address.ip)}</bdi></span>`
+}
 function relationLink(field, name, alias, range, outcome) {
   return `<button type="button" class="relation-link" ${relationAttrs(field, name, alias, range, outcome)}><bdi>${field === 'client' ? clientLabel(name, alias) : esc(name)}</bdi></button>`
 }
@@ -450,8 +457,8 @@ function leaderCards(leaders, day, domainRanks) {
         groups[i],
         (rows.length
           ? rows
-              .map(([name, count, publicName], index) => {
-                const row = `<small>${index + 1}</small><span title="${esc(name)}">${i === 0 ? clientLabel(name, publicName) : esc(name)}</span>${publicName ? publicMarker : ''}<b>${num(count)}</b>`
+              .map(([name, count, publicName, address], index) => {
+                const row = `<small>${index + 1}</small><span title="${esc(name)}">${i === 0 ? clientLabel(name, publicName) + addressLine(name, address) : esc(name)}</span>${publicName ? publicMarker : ''}<b>${num(count)}</b>`
                 if (i !== 1)
                   return `<button class="rank" ${relationAttrs(i === 0 ? 'client' : 'domain', name, publicName, day ?? 'dashboard', outcomes[i])}>${row}</button>`
                 return day
@@ -739,12 +746,13 @@ async function explore(id, search = '', initialSort, relation) {
         notes.push('Erfolgreiche Antworten seit 0.5.2 einschließlich Cache und Umschreibungen.')
       if (report.truncated) notes.push('Bis zu 500 Domains pro Kategorie und Host.')
     } else {
-      rows = report.leaders[index].map(([name, total, alias], j) => {
+      rows = report.leaders[index].map(([name, total, alias, publicAddress], j) => {
         const [n, blocked, cached, errors, elapsed, last] = report.details?.[index]?.[j] ?? []
         return {
           name,
           total,
           alias,
+          publicAddress,
           last: last || null,
           ...(n === total && n > 0 && { blocked, cached, errors, avg: elapsed / 10 / n }),
         }
@@ -810,11 +818,12 @@ async function explore(id, search = '', initialSort, relation) {
     if (typeof v === 'number')
       return num(v) + (['avg', 'latest', 'median', 'p95'].includes(k) ? ' ms' : k === 'rate' ? ' %' : '')
     if (k === 'name' && index === 0 && !relation)
-      return `<button type="button" class="relation-link" data-client="${esc(v)}" data-public="${!!row.alias}"><bdi>${clientLabel(v, row.alias)}</bdi></button>${row.alias ? ' ' + publicMarker : ''}`
+      return `<button type="button" class="relation-link" data-client="${esc(v)}" data-public="${!!row.alias}"><bdi>${clientLabel(v, row.alias)}</bdi></button>${row.alias ? ' ' + publicMarker : ''}${addressLine(v, row.publicAddress)}`
     if (k === 'name' && ranked && index !== 1)
       return (
         relationLink(index >= 2 ? 'domain' : 'client', v, row.alias, relation?.range, outcome) +
-        (row.alias ? ' ' + publicMarker : '')
+        (row.alias ? ' ' + publicMarker : '') +
+        addressLine(v, row.publicAddress)
       )
     return esc(v) + (k === 'name' && row.alias ? ' ' + publicMarker : '')
   }
@@ -834,6 +843,7 @@ async function explore(id, search = '', initialSort, relation) {
         !term ||
         [
           r.name,
+          r.publicAddress?.ip,
           r.protocol,
           r.transport,
           r.node,
@@ -1130,13 +1140,16 @@ function clientDirectory(selected) {
     for (const ip of p.ranges) if (!ip.includes('/')) add(ip, false, p.name)
   }
   for (const { ip, name } of state.config.clientLabels ?? []) add(ip, false, '', name)
-  for (const [name, , alias] of selected?.leaders?.[0] ?? []) add(name, !!alias)
+  for (const [name, , alias, address] of selected?.leaders?.[0] ?? []) {
+    add(name, !!alias)
+    clients.get(JSON.stringify([name, !!alias])).address = address
+  }
   const rows = [...clients.values()]
     .map(
-      ({ name, alias, group, label }) =>
+      ({ name, alias, group, label, address }) =>
         `<button type="button" class="list-group-item list-group-item-action d-flex align-items-center gap-2 text-start"
       data-client="${esc(name)}" data-public="${alias}">${icon('clients')}
-      <span class="text-break me-auto"><bdi>${label ? esc(label) + '<small class="d-block">' + esc(name) + '</small>' : clientLabel(name, alias)}</bdi></span>
+      <span class="text-break me-auto"><bdi>${label ? esc(label) + '<small class="d-block">' + esc(name) + '</small>' : clientLabel(name, alias)}</bdi>${addressLine(name, address)}</span>
       ${alias ? publicMarker : group ? badge(group, 'cached') : ''}${icon('arrow')}</button>`,
     )
     .join('')
@@ -1158,6 +1171,7 @@ function clientPage() {
     <a class="btn btn-sm" href="#profiles">Clients &amp; Gruppen</a>${icon('arrow')}
     <strong class="text-break">${clientLabel(activeClient.name, activeClient.alias)}</strong>
     ${activeClient.alias ? publicMarker : ''}
+    ${button('clientLog', 'Live-Abfragen', 'log', 'btn-sm')}
     ${readonly() ? '<small class="ms-auto">Zum Löschen öffne die Statistik am Hauptserver.</small>' : button('eraseClient', 'Statistik löschen', 'trash', 'btn-sm btn-outline-danger ms-auto', scope)}</div>
     <div id="eraseStatus" class="notice" role="status" hidden></div>
     ${dashboardScope(true)}
@@ -1206,7 +1220,8 @@ async function showClient() {
         )
     target.innerHTML =
       `<div class="d-flex gap-2 align-items-center flex-wrap text-secondary">
-      ${esc(periodText())} · ${intervalText()} · Gespeicherte Abfragen · Stand ${clock(Date.now())}
+      <span class="text-break">Letzte öffentliche IP <strong class="text-body"><bdi>${esc(stats.publicAddress?.ip ?? 'unbekannt')}</bdi></strong>${stats.publicAddress ? ' · ' + date(stats.publicAddress.time) : ''}</span>
+      <span class="ms-auto">${esc(periodText())} · ${intervalText()} · Gespeicherte Abfragen · Stand ${clock(Date.now())}</span>
       ${period === 'custom' ? button('editDates', 'Ändern') : ''}</div>` +
       (report.pending
         ? '<div class="alert alert-info mb-0" role="status"><span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>Zwischenstand · Warte auf ' +
@@ -2091,6 +2106,34 @@ function dashboard() {
     : ''
   return selector + note + dashboardBody(selected, detail)
 }
+function familyChart(total, v4, v6) {
+  const known = v4 + v6
+  const unknown = Math.max(0, total - known)
+  const pct = (n) => (known ? num((100 * n) / known) + ' %' : '–')
+  const note = unknown ? num(unknown) + ' ohne erkennbare IP-Version' : ''
+  const legend = (version, n, color) => `<div class="d-flex align-items-center gap-2">
+    <span class="status-dot bg-${color}"></span>IPv${version}
+    <strong>${pct(n)}</strong><span class="text-secondary">(${num(n)})</span></div>`
+  return card(
+    'IP-Version der Clients',
+    `<div class="d-flex flex-wrap justify-content-between gap-2 mb-2">
+      ${legend(4, v4, 'blue')}${legend(6, v6, 'orange')}</div>` +
+      (known
+        ? `<div ${plotAttr} role="img" aria-label="IPv4 ${pct(v4)}, IPv6 ${pct(v6)}" ${tipAttr(
+            'Anfragen nach Quelladresse',
+            [
+              ['ip4', 'IPv4', num(v4) + ' · ' + pct(v4)],
+              ['orange', 'IPv6', num(v6) + ' · ' + pct(v6)],
+              ...(unknown ? [['gray', 'Unbekannt', num(unknown)]] : []),
+            ],
+          )}><svg class="d-block w-100 rounded" height="16" viewBox="0 0 100 1" preserveAspectRatio="none" aria-hidden="true"><rect width="100" height="1" fill="var(--tblr-orange)"/><rect width="${(100 * v4) / known}" height="1" fill="var(--tblr-blue)"/></svg></div>`
+        : '') +
+      (unknown
+        ? `<div class="text-secondary small mt-2">${note}. Die Prozentwerte beziehen sich auf Anfragen mit bekannter IP-Version.${!known && state.services.dohClientMode === 'off' ? ' Auf diesem Knoten ist die Ermittlung der DoH-Quelladresse über <code>DOH_CLIENT_IP</code> ausgeschaltet.' : ''}</div>`
+        : ''),
+    `<span class="text-secondary small ms-auto">${num(known)} von ${num(total)} Anfragen</span>`,
+  )
+}
 function dashboardBody(state, detail, client = false) {
   const series = periodSeries(state)
   const sum = (key) => series.reduce((a, b) => a + (b[key] ?? 0), 0)
@@ -2136,6 +2179,7 @@ function dashboardBody(state, detail, client = false) {
       inspectButton('series'),
     )}
     </div>
+    ${familyChart(total, sum('ipv4'), sum('ipv6'))}
     `
   if (client) return overview + clientCharts(state)
   return (
@@ -2152,7 +2196,7 @@ function table(rows) {
     return empty('Keine gespeicherten Abfragen im gewählten Zeitraum.')
   if (!rows.length)
     return empty(
-      query || filter
+      query || filter || (page === 'log' && logClient)
         ? 'Keine passenden Abfragen.'
         : 'Noch keine Abfragen. Starte einen DNS-Test oder verbinde dein erstes Gerät.',
     )
@@ -2205,25 +2249,104 @@ function queryRow(e) {
   const status = e.status === 'NXDOMAIN' && e.kind === 'forward' ? 'NXDOMAIN' : kinds[e.kind]
   return `<tr>
     <td class="query-domain">${relationLink('domain', e.domain, false, 'log')}${answerMarkup(e)}</td>
-    <td class="query-client">${icon('clients')}${relationLink('client', e.client, e.publicName, 'log')}${e.publicName ? publicMarker : ''}${e.deviceLabel ? '<small>' + esc(e.deviceLabel) + '</small>' : ''}${e.profile ? badge(e.profile, 'cached') : ''}</td>
+    <td class="query-client">${icon('clients')}${relationLink('client', e.client, e.publicName, 'log')}${e.publicName ? publicMarker : ''}${addressLine(e.client, { ip: e.publicIP, time: e.time })}${e.deviceLabel ? '<small>' + esc(e.deviceLabel) + '</small>' : ''}${e.profile ? badge(e.profile, 'cached') : ''}</td>
     <td class="query-type">${esc(e.type)}<small>${esc(e.protocol)}</small></td>
     <td class="query-status">${badge(status, e.kind)}${e.stale ? badge('Abgelaufen', 'warning') : e.fallback ? badge('Ersatzserver') : e.kind === 'cached' && e.status === 'NXDOMAIN' ? badge('NXDOMAIN') : ''}<small>${num(e.ms)} ms</small></td>
     <td class="query-time">${queryTime.format(e.time)}<small>${queryDate.format(e.time)}</small></td>
   </tr>`
 }
-let logCursors = [0],
+let logClient = null,
+  logLive = true,
+  logWatch,
+  logBusy = false,
+  logCursors = [0],
   logSeq = 0,
   searchDelay
-async function records(reset = false) {
+function logOptions(node, rows = []) {
+  const selected = logClient ? JSON.stringify(logClient) : ''
+  const options = new Map()
+  function add(name, alias = false) {
+    const key = JSON.stringify({ name, alias: !!alias })
+    const label =
+      !alias && Object.hasOwn(state.clientNames, name) ? state.clientNames[name] + ' · ' + name : name
+    options.set(key, label + (alias ? ' · DoH-Pfad' : ''))
+  }
+  if (logClient) add(logClient.name, logClient.alias)
+  for (const device of state.config.devices) add(device.name)
+  for (const { ip } of state.config.clientLabels ?? []) add(ip)
+  for (const [name, , alias] of rows) add(name, alias)
+  for (const event of state.log ?? []) add(event.client, event.publicName)
+  for (const opt of node.options) {
+    if (opt.value && !options.has(opt.value)) options.set(opt.value, opt.text)
+  }
+  node.replaceChildren(
+    new Option('Alle Clients', ''),
+    ...[...options]
+      .sort((a, b) => a[1].localeCompare(b[1], 'de', { numeric: true }))
+      .map(([key, label]) => new Option(label, key)),
+  )
+  node.value = selected
+}
+async function loadLogClients() {
+  const node = $('#logClient')
+  logOptions(node)
+  try {
+    const data = await api('rankings?period=96')
+    if (!node.isConnected || !state) return
+    Object.assign(state.clientNames, data.clientNames)
+    logOptions(node, data.leaders[0])
+  } catch {
+    if (node.isConnected) notify('Die Clientliste ist unvollständig.')
+  }
+}
+function liveStatus() {
+  const status = $('#logStatus')
+  if (!status) return
+  status.textContent = !state.config.logging
+    ? 'Protokollierung aus'
+    : logCursors.length > 1
+      ? 'Ältere Abfragen'
+      : logLive
+        ? 'Live · alle 2 Sekunden'
+        : 'Pausiert'
+  const toggle = $('[data-click="logLive"]')
+  toggle.textContent = logLive && logCursors.length === 1 ? 'Pausieren' : 'Live starten'
+  toggle.disabled = !state.config.logging
+}
+async function records(reset = false, poll = false) {
+  if (!poll) logWatch = null
   if (reset) logCursors = [0]
   const target = $('#records'),
     seq = ++logSeq
-  if (!target || !state) return
-  const params = { before: logCursors.at(-1), search: query, kind: filter }
+  if (!target || !state) {
+    logBusy = false
+    return
+  }
+  liveStatus()
+  logBusy = true
+  const params = {
+    before: logCursors.at(-1),
+    search: query,
+    kind: filter,
+    client: logClient ?? undefined,
+    live: logLive,
+    watch: logWatch,
+  }
   try {
-    const { rows, next, clientNames } = await api('queries', params)
+    const { rows, next, clientNames, watch, unchanged } = await api('queries', params)
     if (seq !== logSeq || !target.isConnected) return
+    logWatch = watch
+    if (unchanged) return
     Object.assign(state.clientNames, clientNames)
+    const options = $('#logClient')
+    const known = new Set(Array.from(options.options, (o) => o.value))
+    for (const row of rows) {
+      const key = JSON.stringify({ name: row.client, alias: !!row.publicName })
+      if (!known.has(key) && options.length < 1500) {
+        known.add(key)
+        options.add(new Option(row.client + (row.publicName ? ' · DoH-Pfad' : ''), key))
+      }
+    }
     target.innerHTML =
       (!rows.length && next
         ? empty('Keine Treffer in diesem Abschnitt. Mit „Weiter“ ältere Abfragen durchsuchen.')
@@ -2232,9 +2355,28 @@ async function records(reset = false) {
       ${logCursors.length > 1 ? button('logNew', 'Neueste') + button('logPrev', 'Zurück') : ''}
       ${next ? button('logNext', 'Weiter', '', '', next) : ''}</div>`
   } catch (e) {
-    if (seq === logSeq) target.textContent = e.message
+    if (seq === logSeq) {
+      logWatch = null
+      target.textContent = e.message
+    }
+  } finally {
+    if (seq === logSeq) logBusy = false
   }
 }
+setInterval(() => {
+  if (
+    page === 'log' &&
+    state?.config.logging &&
+    !document.hidden &&
+    logLive &&
+    logCursors.length === 1 &&
+    !logBusy &&
+    !insight.open &&
+    $('#records') &&
+    !searchDelay
+  )
+    void records(false, true)
+}, 2000)
 function selectedDays(series) {
   const days = new Map()
   for (const p of series) {
@@ -2304,12 +2446,16 @@ function logs() {
   return (
     card(
       'DNS-Abfragen',
-      `<div class="toolbar"><input class="form-control" id="search" placeholder="Domain, Client, Gruppe oder Liste" maxlength="255" value="${esc(query)}"><select class="form-select" id="filter"><option value="">Alle Status</option>${Object.entries(
+      `<div class="d-flex gap-2 flex-wrap align-items-center mb-3">${badge(state.cluster.name, 'cached')}<span id="logStatus" class="text-secondary"></span>${button('logLive', 'Pausieren', '', 'btn-sm ms-auto')}</div>
+      <div class="row g-2 mb-3">
+      <div class="col-12 col-md-4"><label class="form-label" for="logClient">Client</label><select class="form-select" id="logClient"></select></div>
+      <div class="col-12 col-md-5"><label class="form-label" for="search">Suche</label><input class="form-control" id="search" placeholder="Domain, IP, Client, Gruppe oder Liste" maxlength="255" value="${esc(query)}"></div>
+      <div class="col-12 col-md-3"><label class="form-label" for="filter">Status</label><select class="form-select" id="filter"><option value="">Alle Status</option>${Object.entries(
         kinds,
       )
         .map(([key, label]) => `<option value="${key}" ${filter === key ? 'selected' : ''}>${label}</option>`)
-        .join('')}</select></div><div id="records" aria-live="polite">Abfragen werden geladen …</div>`,
-      button('clearLog', 'Leeren', 'trash'),
+        .join('')}</select></div></div><div id="records" aria-live="polite">Abfragen werden geladen …</div>`,
+      button('clearLog', 'Gesamtes Protokoll leeren', 'trash', 'btn-sm'),
     ) +
     card(
       'Protokollierung',
@@ -3601,7 +3747,10 @@ function render() {
   updateNotice()
   if (latencyScroll && $('.latency-range')) $('.latency-range').scrollTop = latencyScroll
   if (page === 'client') void showClient()
-  if (page === 'log') void records(true)
+  if (page === 'log') {
+    void loadLogClients()
+    void records(true)
+  }
   if (page === 'upstreams') checkServers()
   if (
     enteringUpdates &&
@@ -3617,7 +3766,7 @@ function render() {
   if (locked)
     $('#content')
       .querySelectorAll(
-        'form input,textarea,form button,form select,button[data-click]:not([data-click="inspect"],[data-click="chooseScope"],[data-click="editDates"],[data-click="measure"],[data-click="checkHttp3"],[data-click="test"],[data-click="clearLog"],[data-click="clearCache"])',
+        'form input,textarea,form button,form select,button[data-click]:not([data-click="inspect"],[data-click="chooseScope"],[data-click="editDates"],[data-click="measure"],[data-click="checkHttp3"],[data-click="test"],[data-click="clearLog"],[data-click="clientLog"],[data-click="logLive"],[data-click="clearCache"])',
       )
       .forEach((el) => (el.disabled = true))
 }
@@ -3730,7 +3879,7 @@ async function load(auto = false) {
   )
     render()
   else if (auto && page === 'log' && $('#records')) {
-    if (logCursors.length === 1 || !state.config.logging) void records(!state.config.logging)
+    if (!state.config.logging) void records(true)
   } else if (auto && page === 'failover' && $('#failoverStatus'))
     $('#failoverStatus').innerHTML = electionStatus() + (readonly() ? '' : failoverStatus())
   else if (auto && page === 'cluster' && $('#clusterStatus')) {
@@ -4196,6 +4345,20 @@ document.addEventListener('click', async (e) => {
       case 'inspect':
         await explore(id, btn.dataset.name, btn.dataset.sort)
         break
+      case 'clientLog':
+        logClient = { ...activeClient }
+        query = filter = ''
+        logLive = true
+        location.hash = 'log'
+        break
+      case 'logLive':
+        logLive = !logLive || logCursors.length > 1
+        if (logLive) await records(true)
+        else {
+          liveStatus()
+          if (logBusy) await records(true)
+        }
+        break
       case 'logNew':
         await records(true)
         break
@@ -4512,6 +4675,10 @@ document.addEventListener('change', (e) => {
       pickDates()
     } else void setPeriod(Number(e.target.value))
   }
+  if (e.target.id === 'logClient') {
+    logClient = e.target.value ? JSON.parse(e.target.value) : null
+    void records(true)
+  }
   if (e.target.id === 'filter') {
     filter = e.target.value
     void records(true)
@@ -4528,7 +4695,10 @@ document.addEventListener('input', (e) => {
     query = e.target.value
     clearTimeout(searchDelay)
     ++logSeq
-    searchDelay = setTimeout(() => void records(true), 250)
+    searchDelay = setTimeout(() => {
+      searchDelay = undefined
+      void records(true)
+    }, 250)
   }
 })
 document.addEventListener('keydown', (e) => {
@@ -4548,6 +4718,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.key === 'Enter' && e.target === $('#find')) {
     query = e.target.value
+    logClient = null
     filter = ''
     e.target.value = ''
     e.target.blur()

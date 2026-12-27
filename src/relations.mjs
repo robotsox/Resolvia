@@ -1,3 +1,4 @@
+import { checkedAddress, latestAddress } from './public-ip.mjs'
 import { follow } from './stat-channel.mjs'
 import { bounds, grid, interval } from './period.mjs'
 import { randomUUID } from 'node:crypto'
@@ -67,6 +68,8 @@ function clientSeries(period, cutoff) {
   const series = grid(period).map((range) => ({
     ...range,
     total: 0,
+    ipv4: 0,
+    ipv6: 0,
     cached: 0,
     blocked: 0,
     rewritten: 0,
@@ -75,6 +78,7 @@ function clientSeries(period, cutoff) {
   }))
   const byTime = new Map()
   for (const point of series) for (let t = point.time; t < point.until; t += interval) byTime.set(t, point)
+  let publicAddress
   let available = cutoff ?? period.to
   let partial = false
   const ranks = { upstreams: new Map(), protocols: new Map(), types: new Map() }
@@ -84,7 +88,11 @@ function clientSeries(period, cutoff) {
   function record(event) {
     const point = byTime.get(Math.floor(event.time / interval) * interval)
     if (!point) return
+    if (event.publicIP)
+      publicAddress = latestAddress(publicAddress, { ip: event.publicIP, time: event.time, seq: event.seq })
     point.total++
+    if (event.ipVersion === 4) point.ipv4++
+    if (event.ipVersion === 6) point.ipv6++
     if (['blocked', 'cached', 'rewritten', 'errors'].includes(event.kind)) point[event.kind]++
     point.ms += event.ms ?? 0
     if (event.kind !== 'cached') add(ranks.upstreams, event.source, 1)
@@ -106,6 +114,8 @@ function clientSeries(period, cutoff) {
           (k) => point[k] >= 0 && (k === 'ms' ? Number.isFinite(point[k]) : Number.isSafeInteger(point[k])),
         ),
       )
+      check(['ipv4', 'ipv6'].every((k) => Number.isSafeInteger(point[k] ?? 0) && (point[k] ?? 0) >= 0))
+      check((point.ipv4 ?? 0) + (point.ipv6 ?? 0) <= point.total)
       check(point.cached + point.blocked + point.rewritten + point.errors <= point.total)
     })
     for (const k of Object.keys(ranks)) {
@@ -115,6 +125,9 @@ function clientSeries(period, cutoff) {
     }
   }
   function merge(data, fragment) {
+    const address = fragment ? data.publicAddress : checkedAddress(data.publicAddress)
+    if (address && address.time >= period.from && address.time < period.to)
+      publicAddress = latestAddress(publicAddress, address)
     if (!fragment) {
       available = Math.min(available, data.available)
       partial ||= data.partial || data.available > period.from
@@ -123,11 +136,14 @@ function clientSeries(period, cutoff) {
     data.series.forEach((point, i) => {
       const target = fragment ? byTime.get(point.time) : series[i]
       for (const k of keys) target[k] += point[k]
+      target.ipv4 += point.ipv4 ?? 0
+      target.ipv6 += point.ipv6 ?? 0
     })
   }
-  function result() {
+  function result(fragment) {
     return {
       ...period,
+      ...(publicAddress && { publicAddress: fragment ? publicAddress : checkedAddress(publicAddress) }),
       available,
       partial: partial || available > period.from,
       series,
@@ -170,6 +186,12 @@ export function relationRows(filter, cutoff) {
     if (stats) stats.record(event)
     const row = group(client ? event.domain : event.client, !client && !!event.publicName)
     if (!row) return
+    if (!client && event.publicIP)
+      row.publicAddress = latestAddress(row.publicAddress, {
+        ip: event.publicIP,
+        time: event.time,
+        seq: event.seq,
+      })
     row.total++
     if (stats && outcomeOf(event) === 'allowed') row.allowed++
     if (['blocked', 'cached', 'errors'].includes(event.kind)) row[event.kind]++
@@ -199,6 +221,11 @@ export function relationRows(filter, cutoff) {
     for (const item of data.rows) {
       const row = group(item.name, item.alias)
       if (!row) continue
+      if (filter?.field === 'domain' && item.publicAddress) {
+        const address = checkedAddress(item.publicAddress)
+        if (address && address.time <= item.last)
+          row.publicAddress = latestAddress(row.publicAddress, address)
+      }
       if (stats) row.allowed += item.allowed
       for (const k of fields)
         if (k === 'last') row.last = Math.max(row.last, item.last)
@@ -210,9 +237,14 @@ export function relationRows(filter, cutoff) {
     if (stats && !fragment) max = Math.min(max, limit)
     const rows = [...entries.values()].sort((a, b) => b.total - a.total || b.last - a.last).slice(0, max)
     return {
-      rows,
+      rows:
+        filter?.field === 'domain'
+          ? rows.map((row) =>
+              row.publicAddress ? { ...row, publicAddress: checkedAddress(row.publicAddress) } : row,
+            )
+          : rows,
       truncated: truncated || rows.length < entries.size,
-      ...(stats && { stats: stats.result() }),
+      ...(stats && { stats: stats.result(fragment) }),
     }
   }
   return { record, merge, result }

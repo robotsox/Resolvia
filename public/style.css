@@ -2473,6 +2473,12 @@ body:has(#insight[open]) {
 #chart-tip .swatch-blue {
   background: #066fd1;
 }
+#chart-tip .swatch-ip4 {
+  background: var(--tblr-blue);
+}
+#chart-tip .swatch-orange {
+  background: var(--tblr-orange);
+}
 #chart-tip .swatch-green {
   background: #2fb344;
 }

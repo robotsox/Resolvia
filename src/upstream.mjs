@@ -1,7 +1,8 @@
 import { udpPool } from './udp-pool.mjs'
 import { dohClient } from './doh-client.mjs'
 import { lookup } from 'node:dns/promises'
-import { BlockList, isIP, connect } from 'node:net'
+import { publicIP } from './public-ip.mjs'
+import { isIP, connect } from 'node:net'
 import { connect as secureConnect } from 'node:tls'
 import { createSocket } from 'node:dgram'
 import { Agent, request } from 'node:https'
@@ -10,35 +11,7 @@ import { quicPool, quicRequest } from './quic.mjs'
 import { frame, inspectReply } from './wire.mjs'
 
 export const media = 'application/dns-message'
-const excluded = new BlockList()
-for (const range of [
-  '0.0.0.0/8',
-  '10.0.0.0/8',
-  '100.64.0.0/10',
-  '127.0.0.0/8',
-  '169.254.0.0/16',
-  '172.16.0.0/12',
-  '192.0.0.0/24',
-  '192.0.2.0/24',
-  '192.88.99.0/24',
-  '192.168.0.0/16',
-  '198.18.0.0/15',
-  '198.51.100.0/24',
-  '203.0.113.0/24',
-  '224.0.0.0/3',
-  '2001::/23',
-  '2001:db8::/32',
-  '2002::/16',
-  '3fff::/20',
-]) {
-  const [addr, bits] = range.split('/')
-  excluded.addSubnet(addr, Number(bits), isIP(addr) === 6 ? 'ipv6' : 'ipv4')
-}
-export function publicIP(addr) {
-  const family = isIP(addr)
-  if (family === 6 && !/^[23]/.test(addr)) return false
-  return !!family && !excluded.check(addr, family === 6 ? 'ipv6' : 'ipv4')
-}
+export { publicIP }
 const hostOf = (url) => url.hostname.replace(/^\[|\]$/g, '')
 export function endpoint(value, list = false, allowPrivate = false) {
   if (typeof value !== 'string' || value.length > 2048) throw Error('Ungültige Adresse')

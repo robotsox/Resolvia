@@ -377,8 +377,9 @@ test('Clientstatistik trennt öffentliche Pfade, Geräte und Zeiträume auch üb
   await a.answer(makeQuery('old.example'), 'DoH', 'tablet')
   advance(2)
   await a.answer(makeQuery('ads.example'), 'DoH', 'tablet', true)
-  await a.answer(makeQuery('news.example'), 'DoH', 'tablet')
-  await b.answer(makeQuery('ads.example'), 'DoH', 'tablet')
+  await a.answer(makeQuery('news.example'), 'DoH', 'tablet', false, '1.1.1.1')
+  advance(0.001)
+  await b.answer(makeQuery('ads.example'), 'DoH', 'tablet', false, '2606:4700:4700::1111')
   await b.answer(makeQuery('news.example'), 'DoH', 'other')
   await replica.publish()
   const filter = { field: 'client', name: 'tablet', alias: false, clientStats: true, view: '*', period: 4 }
@@ -386,6 +387,12 @@ test('Clientstatistik trennt öffentliche Pfade, Geräte und Zeiträume auch üb
   await replica.publish()
   const { stats, rows, missing } = await job
   assert.deepEqual(missing, ['offline'])
+  assert.equal(stats.publicAddress.ip, '2606:4700:4700::1111')
+  assert.equal(stats.series.at(-1).ipv4, 1)
+  assert.equal(stats.series.at(-1).ipv6, 1)
+  const combined = (await primary.view('*', true, 4)).data
+  assert.equal(combined.leaders[0].find((r) => !r[2] && r[0] === 'tablet')[3].ip, stats.publicAddress.ip)
+  assert.equal(combined.series.at(-1).ipv6, 1)
   assert.deepEqual(stats.protocols, [['DoH', 2]])
   assert.deepEqual(stats.types, [['A', 2]])
   assert.equal(stats.series.length, 4)

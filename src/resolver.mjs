@@ -2,6 +2,7 @@ import { AnswerCache, aliasEntry, capacity, cacheKey, echoQuestion } from './cac
 import { telemetry } from './telemetry.mjs'
 import { dnsWorkers, workerCount } from './dns-workers.mjs'
 import { dnssecValidator, probeDnssec } from './dnssec.mjs'
+import { publicIP, sourceAddress, rememberAddress } from './public-ip.mjs'
 import { privateClients } from './client-networks.mjs'
 import { zoneFor, zoneServer } from './zones.mjs'
 import { cacheStore } from './cache-store.mjs'
@@ -52,10 +53,12 @@ export function resolver(settings, exchange = forward, now = () => performance.n
   }
   function top(category, cutoff, max, details, split) {
     const totals = new Map()
+    const addresses = category === 'clients' ? new Map() : undefined
     for (const [time, groups] of rankings) {
       if (time < cutoff) continue
       for (const [label, n] of groups[category]) {
         totals.set(label, (totals.get(label) ?? 0) + (Array.isArray(n) ? n[0] : n))
+        if (addresses) rememberAddress(addresses, label, n[7])
         if (category === 'domains' && Array.isArray(n)) {
           split.add(0, label, n[7], n[8], n[9], n[10])
           split.add(1, label, n[2], 0, n[11] ?? 0, n[12] ?? 0)
@@ -63,7 +66,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       }
     }
     const clients = category === 'clients'
-    const rows = topRows(totals, max, clients)
+    const rows = topRows(totals, max, clients, addresses)
     if (details)
       details.push(
         rows.map(([label, , alias]) => {
@@ -233,6 +236,8 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         insecure: 0,
         bogus: 0,
         indeterminate: 0,
+        ipv4: 0,
+        ipv6: 0,
         eligible: 0,
         errors: 0,
         ms: 0,
@@ -308,6 +313,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         if (event.kind === 'errors') row[4]++
         row[5] += Math.round(event.ms * 10)
         row[6] = event.time
+        if (group === groups.clients && event.publicIP) row[7] = { ip: event.publicIP, time: event.time }
         if (group === groups.domains) {
           // Extra fields are appended so older encrypted buckets still load.
           if (row.length === 7) row.push(0, 0, 0, 0, 0, 0)
@@ -375,8 +381,14 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         status: status(code),
         ms: Math.round((performance.now() - start) * 10) / 10,
       }
-      if (!internal && !refresh)
+      if (!internal && !refresh) {
+        const ip = clientIP && protocol !== 'Test' && sourceAddress(clientIP)
+        if (ip) {
+          event.ipVersion = ip.includes(':') ? 6 : 4
+          if (settings.value.logging && publicIP(ip)) event.publicIP = ip
+        }
         record(event, q.cacheable && limit() > 0 && kind !== 'blocked' && kind !== 'rewritten')
+      }
       if (protocol === 'UDP' && data.length > q.limit) data = localReply(packet, q, code & 15, true)
       if (!internal && !refresh) metric.add(performance.now() - start)
       return { data, event, addresses }

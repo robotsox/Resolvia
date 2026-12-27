@@ -2,6 +2,18 @@
 
 DNS-Forwarder und Filter mit deutscher Adminoberfläche auf Basis von [Tabler](https://tabler.io/). Resolvia fragt konfigurierbare Resolver ab. Die lokale DNSSEC-Validierung ist optional. Resolvia betreibt keine autoritativen Zonen und führt keine eigene Rekursion ab den Root-Servern durch.
 
+## Änderungen in 0.8.1
+
+**Öffentliche IP** erscheint in „Top Clients“, der Rangliste und der Clientstatistik. Bei einem Wechsel zeigt Resolvia die letzte bekannte öffentliche Quelladresse im gewählten Zeitraum. Im Abfrageprotokoll steht die Adresse der jeweiligen Anfrage. Bei einem gemeinsamen Internetanschluss können mehrere Geräte dieselbe öffentliche IP haben. Private Adressen werden nicht als öffentliche IP ausgewiesen.
+
+**Live-Abfragen** öffnet aus der Clientstatistik das lokale Abfrageprotokoll mit dem passenden Clientfilter. Unter „Abfragen“ kannst du den Client wechseln und zusätzlich nach Status, Domain oder öffentlicher IP filtern. Ein Gerät mit Schlüssel und ein öffentlicher DoH-Pfad mit demselben Namen haben eigene Einträge. Die erste Seite aktualisiert sich alle zwei Sekunden. Zum Lesen älterer Abfragen kannst du pausieren oder weiterblättern. „Live starten“ wechselt zurück zur ersten Seite. Das Protokoll bleibt auf dem jeweiligen Knoten.
+
+**IPv4 und IPv6** zeigen den Anteil der DNS-Anfragen nach der IP-Version der Quelladresse. Auch private Netze zählen. Eine AAAA-Abfrage über IPv4 zählt zu IPv4. Anfragen ohne bekannte IP-Version erscheinen separat und fließen nicht in die Prozentwerte ein. Das gilt auch für Daten aus älteren Versionen. Das Diagramm berücksichtigt die gewählte Zeitspanne und die Knotenauswahl.
+
+Für DoH braucht jeder Knoten eine verlässliche Quelladresse. Hinter Pangolin trägst du in [`DOH_CLIENT_IP` die festen Adressen der vertrauenswürdigen Proxys ein](deploy/vserver/PANGOLIN.md#clientnetze-für-doh). Dieselbe Einstellung gilt für netzabhängige DNS-Regeln. Ohne geprüfte Proxykette lässt du das Feld leer. Bei einer direkten Verbindung ohne Proxy mit unveränderter Quelladresse kannst du `DOH_CLIENT_IP=direct` verwenden. Die Anzeige beginnt mit den ersten zuordenbaren Anfragen ab 0.8.1.
+
+Für gespeicherte Adressen gelten die Aufbewahrungsfristen für Clients und Abfragen. Clusterberichte enthalten die letzte öffentliche IP je aufgeführtem Client mit Zeitstempel. Bei ausgeschalteter Protokollierung zählt Resolvia weiterhin die IP-Versionen im Dashboard.
+
 ## Änderungen in 0.8.0
 
 **Vor dem Update auf 0.8.0** solltest du jeden Knoten einzeln stoppen und sein vollständiges Datenverzeichnis samt Schlüsseln sowie die `.env` sichern. Bewahre die Sicherung außerhalb von `DATA_DIR` auf. Plane freien Platz für die neuen Datenbanken und den Domainindex ein. Beim ersten Start übernimmt Resolvia die Daten und entfernt alte Dateien automatisch. Für eine Rückkehr zu 0.7.9 brauchst du die passende Sicherung.
