@@ -43,7 +43,7 @@ h3 {
 a {
   text-decoration: none;
 }
-button:not(.btn, .card) {
+button:not(.btn, .card, .form-select, .dropdown-item) {
   color: inherit;
   background: transparent;
   border: none;
@@ -2612,6 +2612,16 @@ form#rewriteForm.manage:not(#auth) {
 }
 .net-options:has([data-net='clients']:not([hidden])) {
   align-items: start;
+}
+.net-options .form-label[for='clientPicker'] {
+  margin-bottom: 0.375rem;
+}
+.net-options .combobox-toggle {
+  --tblr-combobox-placeholder-color: var(--tblr-secondary-color);
+  border-color: color-mix(in srgb, var(--tblr-body-color) 48%, var(--tblr-control-bg));
+}
+.net-options .combobox-toggle:is(:hover, :focus-visible, [aria-expanded='true']) {
+  border-color: var(--tblr-primary);
 }
 .net-options .combobox-toggle,
 .net-options .dropdown-item-label {

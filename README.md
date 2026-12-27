@@ -2,6 +2,10 @@
 
 DNS-Forwarder und Filter mit deutscher Adminoberfläche auf Basis von [Tabler](https://tabler.io/). Resolvia fragt konfigurierbare Resolver ab. Die lokale DNSSEC-Validierung ist optional. Resolvia betreibt keine autoritativen Zonen und führt keine eigene Rekursion ab den Root-Servern durch.
 
+## Änderungen in 0.7.4
+
+Unter **DNS-Umschreibungen → Einzelne Clients** hat das Feld „Clients auswählen“ jetzt einen deutlicheren Rahmen und einen Pfeil. Der Rahmen wird blau, wenn du mit der Maus über das Feld fährst, es per Tastatur auswählst oder die Liste öffnest.
+
 ## Änderungen in 0.7.3
 
 Unter **DNS-Umschreibungen → Freigabe → Einzelne Clients** kannst du mehrere Geräte im Suchfeld auswählen. Das Dropdown zeigt Geräte mit DoH-Schlüssel, bekannte IP-Adressen und öffentliche DoH-Pfade aus den Top-Clients der letzten 24 Stunden. Im Cluster nutzt Resolvia dazu die aktuellen Berichte der Knoten. Fehlende IP-Adressen oder Pfade kannst du zeilenweise ergänzen.

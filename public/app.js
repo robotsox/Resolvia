@@ -2121,7 +2121,7 @@ function clientSelection(rule) {
   return `<div data-net="clients" ${rule.clients ? '' : 'hidden'}>
     <label class="form-label" for="clientPicker">Clients auswählen</label>
     <div class="mb-2">
-      <select class="form-select" id="clientPicker" name="selection" multiple data-bs-toggle="combobox" data-placeholder="Gerät, IP-Adresse oder DoH-Pfad auswählen …" data-bs-search-placeholder="Clients suchen …" data-bs-no-results-text="Keine passenden Clients" data-bs-tags-overflow="wrap">
+      <select class="form-select" id="clientPicker" name="selection" multiple data-bs-toggle="combobox" data-placeholder="Gerät, IP oder Pfad …" data-bs-search-placeholder="Clients suchen …" data-bs-no-results-text="Keine passenden Clients" data-bs-tags-overflow="wrap">
       ${group(
         'Geräte mit DoH-Schlüssel',
         'device',
