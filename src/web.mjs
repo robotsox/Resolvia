@@ -1,3 +1,4 @@
+import { relayHeader, relayVerifier } from './relay-ip.mjs'
 import { ipInfo } from './ip-info.mjs'
 import { services as serviceCatalog } from './profiles.mjs'
 import { parsePeriod } from './period.mjs'
@@ -83,6 +84,7 @@ export function web({
       'ADMIN_PASSWORD (min. 16 Zeichen) und DOH_TOKEN (32–128 URL-sichere Zeichen) setzen oder npm run setup ausführen.',
     )
   const source = clientAddresses(clientIPMode, services?.hosted, origin)
+  const verifyRelay = services?.hosted && relayVerifier(origin)
   const canLookup = limiter(30, 60000)
   const canDiagnose = limiter(12, 60000)
   const { decorate } = clientNames(settings)
@@ -303,7 +305,8 @@ export function web({
           return send(200, data, media)
         }
         const clientIP = source.policy(req)
-        const displayIP = clientIP ?? source.statistics(req)
+        let displayIP = clientIP ?? source.statistics(req)
+        let relay
         let client
         let publicName = false
         if (!signedProbe && key) {
@@ -320,9 +323,8 @@ export function web({
           if (mode !== 'public' || req.headers.authorization !== undefined) return error(403, 'Kein Zugriff')
           const peer = req.socket?.remoteAddress || 'Proxy'
           if (!protocols.admit(peer)) return error(429, 'Zu viele Anfragen')
-          const label = publicDeviceName(key)
-          publicName = !!label
-          client = label || 'Öffentlich · ' + (displayIP || peer)
+          client = publicDeviceName(key)
+          publicName = !!client
         } else if (!canQuery()) return error(429, 'Zu viele Anfragen')
         let packet
         if (req.method === 'POST') {
@@ -339,6 +341,18 @@ export function web({
           res.setHeader('Allow', 'GET, POST')
           return error(405, 'GET oder POST verwenden')
         }
+        if (req.headers[relayHeader] && verifyRelay && source.hostedSocket(req)) {
+          relay = verifyRelay(
+            req.headers[relayHeader],
+            req.method,
+            path + url.search,
+            req.method === 'POST' ? packet : '',
+          )
+          // Never use a relay assertion for ACLs, IP rewrites or rate limiting.
+          if (relay) displayIP = relay.ip
+        }
+        if (anonymous && !publicName)
+          client = 'Öffentlich · ' + (displayIP || req.socket?.remoteAddress || 'Proxy')
         if (signedProbe) {
           const time = Number(key.split('.')[1])
           if (
@@ -366,7 +380,7 @@ export function web({
           deviceId,
           false,
           displayIP,
-          displayIP ? undefined : source.missing(req),
+          displayIP ? undefined : relay ? 'relayUnknown' : source.missing(req),
         )
         return send(200, data, media)
       }

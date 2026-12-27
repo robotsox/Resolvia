@@ -22,8 +22,12 @@ function addresses(req, name) {
   return parts.map(sourceAddress)
 }
 
-function probe(origin, id, tagged) {
+export function probe(origin, id, tagged, destination) {
   const headers = { 'x-resolvia-ip-check': id, 'content-type': 'application/dns-message' }
+  // The shared name may resolve to another cluster node. Keep SNI and
+  // certificate validation on the shared name while targeting this host.
+  const alias = new URL(origin)
+  if (destination) headers.host = alias.host
   if (tagged) {
     headers[forwarded] = marker
     headers[real] = marker
@@ -32,6 +36,7 @@ function probe(origin, id, tagged) {
     const req = request(
       new URL('/dns-query', origin),
       {
+        ...(destination && { hostname: destination.hostname, servername: alias.hostname, agent: false }),
         method: 'POST',
         headers,
         signal: AbortSignal.timeout(4500),
@@ -150,5 +155,12 @@ export function clientAddresses(mode, hosted, origin, sendProbe = probe) {
       policy: !!trusted,
     }
   }
-  return { policy, statistics, missing, receive, diagnose }
+  return {
+    policy,
+    statistics,
+    missing,
+    receive,
+    diagnose,
+    hostedSocket: (req) => enabled && localSocket(req),
+  }
 }

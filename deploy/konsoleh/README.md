@@ -1,4 +1,4 @@
-# Resolvia 0.8.3 auf einem Hetzner Managed Server
+# Resolvia 0.8.4 auf einem Hetzner Managed Server
 
 **Vor dem Update auf 0.8.0** solltest du jeden Knoten einzeln stoppen und sein vollständiges Datenverzeichnis samt Schlüsseln sowie die `.env` sichern. Bewahre die Sicherung außerhalb von `DATA_DIR` auf. Plane freien Platz für die neuen Datenbanken und den Domainindex ein. Beim ersten Start übernimmt Resolvia die Daten und entfernt alte Dateien automatisch. Für eine Rückkehr zu 0.7.9 brauchst du die passende Sicherung.
 
@@ -119,6 +119,18 @@ Bei `KONSOLEH=1` und einer Verbindung über einen Unix-Socket kannst du `DOH_CLI
 Der Node.js-Wrapper übergibt die Anfrage an Resolvia. Bei Passenger verwendet Resolvia das geschützte Adressfeld, sofern vorhanden. Andernfalls prüft es mit zwei eigenen Anfragen an `PUBLIC_ORIGIN/dns-query`, ob der Proxy den letzten Eintrag in `X-Forwarded-For` oder `X-Real-IP` selbst setzt. Verwende als `PUBLIC_ORIGIN` die individuelle Adresse dieses Knotens. Die Prüfung speichert das Ergebnis für 15 Minuten. Bis eine Quelle bestätigt ist, können Abfragen ohne IP erscheinen. Bei fehlender oder ungültiger Adresse bleibt die öffentliche IP unbekannt.
 
 Die über den Unix-Socket erkannte IP dient ausschließlich der Statistik. Für interne DNS-Umschreibungen kannst du weiter Geräteschlüssel verwenden.
+
+### Zweite Domain mit eigenem DoH-Wrapper
+
+Wenn die gemeinsame Domain eine eigene Node.js-Anwendung startet, sieht der Zielknoten bei einer einfachen HTTPS-Weiterleitung die Adresse dieser Anwendung. Ab 0.8.4 kann der Wrapper die ursprüngliche Client-IP mit einem signierten Nachweis für jede Anfrage übermitteln.
+
+1. Aktualisiere den Zielknoten auf mindestens 0.8.4. Verwende seine eigene HTTPS-Adresse als `PUBLIC_ORIGIN` und aktiviere die oben beschriebene IP-Erkennung am Unix-Socket.
+2. Beide Anwendungen müssen unter demselben Hosting-Benutzer mit demselben privaten Home-Verzeichnis laufen. Der Wrapper legt dort einmalig eine Datei `.resolvia-relay-*.key` mit Modus `0600` an. Sie gehört weder ins Webverzeichnis noch in Git. Der Schlüssel ist unabhängig vom Cluster und von den Geräteschlüsseln.
+3. Erstelle aus dem Projektverzeichnis die separate Startdatei mit `npx --yes esbuild@0.27.2 deploy/konsoleh/wrapper.mjs --bundle --platform=node --format=esm --packages=external --outfile=wrapper-084.mjs`.
+4. Sichere die bisherige Startdatei. Lade die neue Datei in das Arbeitsverzeichnis der **gemeinsamen Domain**. Setze dort `PUBLIC_ORIGIN` auf die gemeinsame HTTPS-Adresse und `EDGE_NODES` auf die individuelle HTTPS-Adresse des lokalen Knotens. Die Beispielwerte in der Datei kannst du alternativ vor dem Hochladen ersetzen. Wähle die neue Datei als Skript und starte diese Anwendung neu.
+5. Prüfe den direkten Zugang und die gemeinsame Domain mit demselben Gerät. Bis die Proxyprüfung abgeschlossen ist, kann „Wrapper konnte die Client-IP nicht bestätigen“ erscheinen. Siehst du danach die Server-IP, prüfe die beiden Startdateien, das gemeinsame Home-Verzeichnis und den Zielnamen. Zur Rückkehr wählst du die bisherige Startdatei.
+
+Der Wrapper öffnet nur DoH. Er prüft die Adresse am ersten Zugang und ersetzt vom Client mitgeschickte Weiterleitungsangaben. Der Nachweis gilt für eine Anfrage und höchstens 15 Sekunden ab Ausstellung. Er ändert weder IP-Regeln noch die Zuordnung zu Clientnetzen.
 
 ## Optionale DNS-Zonen ab 0.5.3
 

@@ -1,4 +1,5 @@
 import { request } from 'node:https'
+import { relayHeader } from './relay-ip.mjs'
 import { media } from './upstream.mjs'
 
 function relay(node, path, method, headers, body, ca, timeout) {
@@ -21,7 +22,7 @@ function relay(node, path, method, headers, body, ca, timeout) {
   })
 }
 
-export function router(env, ca) {
+export function router(env, ca, signClient) {
   const origin = new URL(env.PUBLIC_ORIGIN)
   const nodes = env.EDGE_NODES.split(',').map((addr) => new URL(addr.trim()))
   if (
@@ -65,6 +66,10 @@ export function router(env, ca) {
         chunks.push(chunk)
       }
       const body = Buffer.concat(chunks)
+      if (doh && signClient) {
+        headers[relayHeader] = signClient(req, url.pathname + url.search, body)
+        if (req.headers['x-resolvia-check']) headers['x-resolvia-check'] = req.headers['x-resolvia-check']
+      }
       const count = doh ? nodes.length : 1
       const start = doh ? next++ % count : 0
       for (let i = 0; i < count; i++) {
@@ -105,6 +110,8 @@ export function router(env, ca) {
         ]) {
           if (received[key] && !(doh && key === 'set-cookie')) res.setHeader(key, received[key])
         }
+        if (doh && signClient && received['x-resolvia-http3'])
+          res.setHeader('X-Resolvia-HTTP3', received['x-resolvia-http3'])
         res.writeHead(code)
         return res.end(data)
       }

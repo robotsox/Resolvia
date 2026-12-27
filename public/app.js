@@ -2253,6 +2253,7 @@ function ipLink(ip) {
 const ipReasons = {
   disabled: 'IP-Ermittlung deaktiviert',
   verifying: 'Proxyprüfung läuft',
+  relayUnknown: 'Wrapper konnte die Client-IP nicht bestätigen',
   unverified: 'Proxykette nicht bestätigt',
   invalid: 'Ungültige Proxyangabe',
   absent: 'Proxyangabe fehlt',

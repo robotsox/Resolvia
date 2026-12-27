@@ -2,6 +2,10 @@
 
 DNS-Forwarder und Filter mit deutscher Adminoberfläche auf Basis von [Tabler](https://tabler.io/). Resolvia fragt konfigurierbare Resolver ab. Die lokale DNSSEC-Validierung ist optional. Resolvia betreibt keine autoritativen Zonen und führt keine eigene Rekursion ab den Root-Servern durch.
 
+## Änderungen in 0.8.4
+
+Bei zwei getrennten Node.js-Anwendungen in konsoleH kann der [DoH-Wrapper](deploy/konsoleh/README.md#zweite-domain-mit-eigenem-doh-wrapper) die öffentliche Client-IP für das Abfrageprotokoll und die Statistik an den lokalen Knoten weitergeben. Das Webupdate aktualisiert den Knoten. Den Wrapper der gemeinsamen Domain musst du separat aktualisieren. Ältere Protokolleinträge behalten die damals erfasste Adresse.
+
 ## Änderungen in 0.8.3
 
 Im **Abfrageprotokoll** kannst du nach IPv4, IPv6 oder fehlender öffentlicher IP filtern. Die IP-Version beschreibt die Verbindung des Clients zum Resolver oder zum vertrauenswürdigen Proxy. Fragt ein Client über IPv6 einen A-Eintrag ab, erscheint die Anfrage unter IPv6. Auch private Adressen zählen zur jeweiligen IP-Version. „IP-Version unbekannt“ zeigt nur Anfragen ohne bekannte Verbindungsart.
