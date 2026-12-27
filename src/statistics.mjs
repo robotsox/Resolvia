@@ -16,6 +16,8 @@ const fields = [
   'indeterminate',
   'ipv4',
   'ipv6',
+  'knownQueries',
+  'publicQueries',
 ]
 const maxRanks = 500
 const rankingKinds = ['clients', 'upstreams', 'domains']

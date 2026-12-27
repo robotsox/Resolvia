@@ -393,6 +393,10 @@ test('Clientstatistik trennt öffentliche Pfade, Geräte und Zeiträume auch üb
   const combined = (await primary.view('*', true, 4)).data
   assert.equal(combined.leaders[0].find((r) => !r[2] && r[0] === 'tablet')[3].ip, stats.publicAddress.ip)
   assert.equal(combined.series.at(-1).ipv6, 1)
+  assert.equal(combined.series.at(-1).knownQueries, 3)
+  assert.equal(combined.series.at(-1).publicQueries, 1)
+  assert.equal(stats.series.at(-1).knownQueries, 2)
+  assert.equal(stats.series.at(-1).publicQueries, 0)
   assert.deepEqual(stats.protocols, [['DoH', 2]])
   assert.deepEqual(stats.types, [['A', 2]])
   assert.equal(stats.series.length, 4)

@@ -268,7 +268,11 @@ test('Vorgeladene Domains zählen A und AAAA einmal und nur bei erfolgreicher Sp
 
 test('Cache-Übergabe erhält die Herkunft vorgeladener Einträge bis zur Verdrängung', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'resolvia-cache-view-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  let next
+  t.after(() => {
+    next?.closeQueries()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
+  })
   const cfg = settings(dir)
   await cfg.update(policy)
   await cfg.update({ action: 'cacheLimit', cacheLimit: 1 })
@@ -277,8 +281,7 @@ test('Cache-Übergabe erhält die Herkunft vorgeladener Einträge bis zur Verdr�
   await tick()
   first.checkpoint()
   first.closeQueries()
-  const next = resolver(settings(dir), upstream, undefined, dir)
-  t.after(() => next.closeQueries())
+  next = resolver(settings(dir), upstream, undefined, dir)
   assert.equal(next.performanceReport().preloaded, 1)
   assert.equal(next.performanceReport().warmed, 0)
   await ask(next, 'replacement.example')

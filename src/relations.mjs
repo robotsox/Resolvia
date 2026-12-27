@@ -70,6 +70,8 @@ function clientSeries(period, cutoff) {
     total: 0,
     ipv4: 0,
     ipv6: 0,
+    knownQueries: 0,
+    publicQueries: 0,
     cached: 0,
     blocked: 0,
     rewritten: 0,
@@ -93,6 +95,8 @@ function clientSeries(period, cutoff) {
     point.total++
     if (event.ipVersion === 4) point.ipv4++
     if (event.ipVersion === 6) point.ipv6++
+    if (event.access === 'known') point.knownQueries++
+    if (event.access === 'public') point.publicQueries++
     if (['blocked', 'cached', 'rewritten', 'errors'].includes(event.kind)) point[event.kind]++
     point.ms += event.ms ?? 0
     if (event.kind !== 'cached') add(ranks.upstreams, event.source, 1)
@@ -114,7 +118,10 @@ function clientSeries(period, cutoff) {
           (k) => point[k] >= 0 && (k === 'ms' ? Number.isFinite(point[k]) : Number.isSafeInteger(point[k])),
         ),
       )
-      check(['ipv4', 'ipv6'].every((k) => Number.isSafeInteger(point[k] ?? 0) && (point[k] ?? 0) >= 0))
+      check(['ipv4', 'ipv6', 'knownQueries', 'publicQueries'].every(
+        (k) => Number.isSafeInteger(point[k] ?? 0) && (point[k] ?? 0) >= 0,
+      ))
+      check((point.knownQueries ?? 0) + (point.publicQueries ?? 0) <= point.total)
       check((point.ipv4 ?? 0) + (point.ipv6 ?? 0) <= point.total)
       check(point.cached + point.blocked + point.rewritten + point.errors <= point.total)
     })
@@ -138,6 +145,8 @@ function clientSeries(period, cutoff) {
       for (const k of keys) target[k] += point[k]
       target.ipv4 += point.ipv4 ?? 0
       target.ipv6 += point.ipv6 ?? 0
+      target.knownQueries += point.knownQueries ?? 0
+      target.publicQueries += point.publicQueries ?? 0
     })
   }
   function result(fragment) {

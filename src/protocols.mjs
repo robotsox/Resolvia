@@ -63,7 +63,8 @@ export function protocolManager(env, answer) {
     if (!admit(address)) throw Error('Anfragelimit erreicht')
     const q = parseQuery(packet)
     if (q.type === 255) return { data: localReply(packet, q, 5) }
-    const reply = await answer(packet, kind, address)
+    // The listener's access mode is independent of the address family and LAN labels.
+    const reply = await answer(packet, kind, address, false, address, false, undefined, false, address, undefined, 'public')
     if (!accept(kind, address)) throw Error('Zugriff gesperrt')
     // Larger public UDP replies require the client to retry over TCP.
     if (kind === 'UDP' && reply.data.length > Math.min(512, packet.length * 3))

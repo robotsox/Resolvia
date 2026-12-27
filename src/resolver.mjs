@@ -239,6 +239,8 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         indeterminate: 0,
         ipv4: 0,
         ipv6: 0,
+        knownQueries: 0,
+        publicQueries: 0,
         eligible: 0,
         errors: 0,
         ms: 0,
@@ -348,6 +350,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     refresh = false,
     displayIP = clientIP,
     ipReason,
+    access = protocol === 'Test' ? undefined : publicName ? 'public' : 'known',
   ) {
     const start = performance.now()
     const q = parseQuery(packet)
@@ -385,6 +388,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         ms: Math.round((performance.now() - start) * 10) / 10,
       }
       if (!internal && !refresh) {
+        if (access) event.access = access
         const ip = displayIP && protocol !== 'Test' && sourceAddress(displayIP)
         if (ip) {
           event.ipVersion = ip.includes(':') ? 6 : 4
@@ -581,6 +585,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
           false,
           displayIP,
           ipReason,
+          access,
         )
       }
       if (

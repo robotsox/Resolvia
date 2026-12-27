@@ -28,6 +28,8 @@ const fields = [
   'fallbacks',
   'ipv4',
   'ipv6',
+  'knownQueries',
+  'publicQueries',
 ]
 const categories = ['clients', 'upstreams', 'domains']
 const empty = () => Object.fromEntries(fields.map((key) => [key, 0]))
@@ -153,6 +155,8 @@ export function historyStore(settings, dir, clock = Date.now, pool) {
       for (const row of history.values()) {
         row.ipv4 ??= 0
         row.ipv6 ??= 0
+        row.knownQueries ??= 0
+        row.publicQueries ??= 0
       }
       if (data) {
         for (const [key, value] of data.minutes) minutes.set(key, value)
@@ -189,6 +193,8 @@ export function historyStore(settings, dir, clock = Date.now, pool) {
     row.total++
     if (event.ipVersion === 4) row.ipv4++
     if (event.ipVersion === 6) row.ipv6++
+    if (event.access === 'known') row.knownQueries++
+    if (event.access === 'public') row.publicQueries++
     if (event.profileId) {
       const byId = (row.profiles ??= {})
       const group = (byId[event.profileId] ??= { total: 0, blocked: 0, cached: 0, errors: 0, ms: 0 })

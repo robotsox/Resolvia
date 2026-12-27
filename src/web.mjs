@@ -381,6 +381,7 @@ export function web({
           false,
           displayIP,
           displayIP ? undefined : relay ? 'relayUnknown' : source.missing(req),
+          signedProbe ? null : anonymous ? 'public' : 'known',
         )
         return send(200, data, media)
       }

@@ -927,16 +927,21 @@ async function explore(id, search = '', initialSort, relation) {
   display()
 }
 // Coordinates scale with the panel. Keep ticks in HTML and strokes in CSS pixels.
-function timeLine(points) {
-  const values = points.map((p) => (p.total ? p.ms / p.total : null))
-  const peak = Math.max(...values)
+function timeLine(points, field = 'detail') {
+  const cache = field === 'ratio' || field === 'share'
+  const base = field === 'ratio' ? 'eligible' : 'total'
+  const values = points.map((p) => {
+    if (unavailable(p) || !p[base]) return null
+    return cache ? (100 * p.cached) / p[base] : p.ms / p.total
+  })
+  const peak = Math.max(0, ...values)
   const order = 10 ** Math.floor(Math.log10(Math.max(peak / 4, 0.1)))
-  const step = Math.max(0.1, Math.ceil(peak / (4 * order)) * order)
+  const step = cache ? 25 : Math.max(0.1, Math.ceil(peak / (4 * order)) * order)
   const x = (i) => (points.length === 1 ? 500 + i * 1000 : (1000 * i) / (points.length - 1))
   const y = (v) => 300 - (75 * v) / step
-  const label = 'Ø Antwortzeit'
-  const unit = ' ms'
-  const id = 'response-line'
+  const label = field === 'share' ? 'Anteil der Cache-Treffer' : cache ? 'Cache-Trefferquote' : 'Ø Antwortzeit'
+  const unit = cache ? ' %' : ' ms'
+  const id = field === 'detail' ? 'response-line' : field + '-line'
   const ticks = [4, 3, 2, 1, 0].map((n) => `<small>${num(n * step)}${unit}</small>`).join('')
   const divisions = Math.min(points.length - 1, 4)
   const times = Array.from({ length: divisions + 1 }, (_, i) => {
@@ -964,8 +969,11 @@ function timeLine(points) {
       const value = values[i]
       const left = Math.max(0, x(i - 0.5))
       const right = Math.min(1000, x(i + 0.5))
-      const items = [['blue', label, value === null ? 'Keine Daten' : num(value) + unit]]
-      if (!unavailable(p)) items.push(['blue', 'Anfragen', num(p.total)])
+      const items = [[cache ? 'green' : 'blue', label, value === null ? 'Keine Daten' : num(value) + unit]]
+      if (!unavailable(p)) {
+        if (cache) items.push(['green', 'Cache-Treffer', num(p.cached)])
+        items.push(['blue', field === 'ratio' ? 'Cachefähig' : 'Alle Anfragen', num(p[base] ?? 0)])
+      }
       return `<g ${tipAttr(intervalTitle(p), items)}>
       <rect x="${left}" y="0" width="${right - left}" height="300" fill="transparent"/>
       <path class="guide" d="M${x(i)} 0V300"/>
@@ -973,9 +981,9 @@ function timeLine(points) {
     </g>`
     })
     .join('')
-  return `<div class="time-line" id="${id}"><div class="time-scale">${ticks}</div>
-    <svg ${plotAttr} role="img" aria-label="${label}${' in Millisekunden ' + intervalText()}" viewBox="0 0 1000 300" preserveAspectRatio="none">
-      <defs><linearGradient id="${id}-fill" x2="0" y2="1"><stop stop-color="var(--blue)" stop-opacity=".2"/><stop offset="1" stop-color="var(--blue)" stop-opacity=".02"/></linearGradient></defs>
+  return `<div class="time-line${cache ? ' cache-line' : ''}" id="${id}"><div class="time-scale">${ticks}</div>
+    <svg ${plotAttr} role="img" aria-label="${label} in ${cache ? 'Prozent' : 'Millisekunden'} ${intervalText()}" viewBox="0 0 1000 300" preserveAspectRatio="none">
+      <defs><linearGradient id="${id}-fill" x2="0" y2="1"><stop stop-color="var(--curve)" stop-opacity=".2"/><stop offset="1" stop-color="var(--curve)" stop-opacity=".02"/></linearGradient></defs>
       <path class="grid-lines" d="M0 0H1000M0 75H1000M0 150H1000M0 225H1000M0 300H1000"/>
       <path d="${area}" fill="url(#${id}-fill)"/>
       <path class="curve" d="${line}"/><path class="end-point" d="${markers}"/>
@@ -1277,10 +1285,10 @@ function clientCharts(data) {
     '<div class="manage-grid">' +
     card(
       'Anteil der Cache-Treffer',
-      trend(series, 'share', '%', '#2fb344') +
+      timeLine(series, 'share') +
         '<p>Cache-Treffer im Verhältnis zu allen Anfragen dieses Clients.</p>',
     ) +
-    card('Antwortzeit im Verlauf', trend(series, 'latency', 'ms', '#066fd1'), inspectButton('latency')) +
+    card('Antwortzeit im Verlauf', timeLine(series, 'latency'), inspectButton('latency')) +
     '</div>' +
     `<div class="manage-grid">${ranking(groups[3], domains('allowed'))}${ranking(groups[4], domains('blocked'))}</div>
     <div class="leaders">${ranking(groups[1], data.upstreams)}${ranking('Protokolle', data.protocols)}${ranking('Abfragetypen', data.types)}</div>` +
@@ -1637,36 +1645,6 @@ async function showCache(name = cacheName, index = cachePage) {
   }
 }
 
-function trend(series, field, unit, color) {
-  const ratio = field !== 'latency'
-  const base = field === 'share' ? 'total' : 'eligible'
-  const label = field === 'share' ? 'Anteil der Cache-Treffer' : 'Cache-Trefferquote'
-  const values = series.map((p) =>
-    ratio ? (p[base] ? (100 * p.cached) / p[base] : null) : p.total ? p.ms / p.total : null,
-  )
-  const peak = ratio ? 100 : Math.max(1, Math.ceil(Math.max(...values)))
-  const w = 600 / series.length
-  const bars = values
-    .map((v, i) => {
-      const h = v === null ? 0 : Math.max(1, (90 * v) / peak)
-      return `<g><rect x="${w * i + w * 0.1}" width="${w * 0.8}" y="${94 - h}" height="${h}" rx="2" fill="${color}"/><rect x="${w * i}" width="${w}" height="95" fill="transparent" ${tipAttr(
-        intervalTitle(series[i]),
-        ratio
-          ? [
-              ['green', label, v === null ? '–' : num(v) + ' %'],
-              ['green', 'Cache-Treffer', num(series[i].cached)],
-              ['blue', field === 'share' ? 'Alle Anfragen' : 'Cachefähig', num(series[i][base])],
-            ]
-          : [
-              ['blue', 'Ø Antwortzeit', v === null ? '–' : num(v) + ' ms'],
-              ['blue', 'Alle Anfragen', num(series[i].total)],
-            ],
-      )}/></g>`
-    })
-    .join('')
-  return `<div class="trend"><small>${num(peak)} ${unit}</small><svg ${plotAttr} role="img" aria-label="${ratio ? label : 'Mittlere Antwortzeit'} ${intervalText()}" viewBox="0 0 600 96" preserveAspectRatio="none"><path d="M0 4H600M0 49H600M0 94H600" stroke="var(--line)" stroke-dasharray="4 4"/>${bars}</svg>
-  <div class="axis">${[0, 0.33, 0.66, 1].map((f) => '<small>' + axisLabel(series[Math.round((series.length - 1) * f)].time) + '</small>').join('')}</div></div>`
-}
 function upstreamBars(data) {
   const rows = timingRows(data)
   if (!rows.length) return empty('Keine Server konfiguriert.')
@@ -1762,8 +1740,8 @@ function performanceCharts(series, state) {
         '<a class="button btn" href="#failover">Details</a>',
       )
     : ''
-  return `<div class="manage-grid">${card('Cache-Trefferquote', trend(series, 'ratio', '%', '#2fb344') + `<p>${num(state.cacheSize)} von ${num(state.effectiveLimit ?? state.config.cacheLimit)} Einträgen · ${num(state.shared)} Anfragen im Zeitraum gebündelt</p>`, '<div class="chart-tools">' + badge(eligible ? num((100 * hits) / eligible) + ' %' : 'Keine Daten', 'forward') + inspectButton('series') + '</div>')}
-  ${card('Antwortzeit im Verlauf', trend(series, 'latency', 'ms', '#066fd1') + '<p>Durchschnitt ' + intervalText() + ', einschließlich Cache-Treffern.</p>', '<div class="chart-tools">' + badge(count ? num(sum / count) + ' ms' : 'Keine Daten', 'cached') + inspectButton('latency') + '</div>')}</div>
+  return `<div class="manage-grid">${card('Cache-Trefferquote', timeLine(series, 'ratio') + `<p>${num(state.cacheSize)} von ${num(state.effectiveLimit ?? state.config.cacheLimit)} Einträgen · ${num(state.shared)} Anfragen im Zeitraum gebündelt</p>`, '<div class="chart-tools">' + badge(eligible ? num((100 * hits) / eligible) + ' %' : 'Keine Daten', 'forward') + inspectButton('series') + '</div>')}
+  ${card('Antwortzeit im Verlauf', timeLine(series, 'latency') + '<p>Durchschnitt ' + intervalText() + ', einschließlich Cache-Treffern.</p>', '<div class="chart-tools">' + badge(count ? num(sum / count) + ' ms' : 'Keine Daten', 'cached') + inspectButton('latency') + '</div>')}</div>
   ${card('Upstream-Antwortzeiten', upstreamBars(state), '<div class="chart-tools">' + inspectButton('timings') + (scope ? '' : '<a class="button btn" href="#upstreams">Server prüfen</a>') + '</div>')}${health}`
 }
 
@@ -2108,33 +2086,68 @@ function dashboard() {
     : ''
   return selector + note + dashboardBody(selected, detail)
 }
-function familyChart(total, v4, v6) {
-  const known = v4 + v6
-  const unknown = Math.max(0, total - known)
-  const pct = (n) => (known ? num((100 * n) / known) + ' %' : '–')
-  const note = unknown ? num(unknown) + ' ohne erkennbare IP-Version' : ''
-  const legend = (version, n, color) => `<div class="d-flex align-items-center gap-2">
-    <span class="status-dot bg-${color}"></span>IPv${version}
-    <strong>${pct(n)}</strong><span class="text-secondary">(${num(n)})</span></div>`
+function donut(values, colors) {
+  const total = values.reduce((sum, n) => sum + n, 0)
+  let offset = 0
+  const parts = values.map((n, i) => {
+    if (!n) return ''
+    const fraction = (100 * n) / total
+    const part = `<circle r="42" cx="52" cy="52" pathLength="100" stroke="${colors[i]}" stroke-dasharray="${fraction} 100" stroke-dashoffset="-${offset}"/>`
+    offset += fraction
+    return part
+  })
+  return `<svg viewBox="0 0 104 104" stroke-width="12" fill="none" aria-hidden="true"><circle cx="52" cy="52" r="42" stroke="var(--soft)"/>${parts.join('')}</svg>`
+}
+function splitChart(title, total, rows, caption, hint, missing) {
+  const classified = rows[0][1] + rows[1][1]
+  const unknown = Math.max(0, total - classified)
+  const pct = (n) => {
+    if (!classified) return '–'
+    const smaller = (100 * Math.min(n, classified - n)) / classified
+    if (smaller > 0 && smaller < 0.1) return n > classified / 2 ? '> 99,9 %' : '< 0,1 %'
+    const rounded = Math.round(smaller * 10) / 10
+    return num(n > classified / 2 ? 100 - rounded : rounded) + ' %'
+  }
+  const items = rows.map(([label, count, color]) => [color, label, num(count) + ' · ' + pct(count)])
+  if (unknown) items.push(['gray', 'Ohne Zuordnung', num(unknown)])
+  const description = items.map(([, label, value]) => label + ' ' + value).join(', ')
+  const legend = rows.map(([label, count, color]) =>
+    `<div class="split-row"><span class="status-dot bg-${color}"></span><span>${label}</span>
+      <span class="text-secondary">${num(count)}</span><strong>${pct(count)}</strong></div>`,
+  ).join('')
   return card(
-    'IP-Version der Clients',
-    `<div class="d-flex flex-wrap justify-content-between gap-2 mb-2">
-      ${legend(4, v4, 'blue')}${legend(6, v6, 'orange')}</div>` +
-      (known
-        ? `<div ${plotAttr} role="img" aria-label="IPv4 ${pct(v4)}, IPv6 ${pct(v6)}" ${tipAttr(
-            'Anfragen nach Quelladresse',
-            [
-              ['ip4', 'IPv4', num(v4) + ' · ' + pct(v4)],
-              ['orange', 'IPv6', num(v6) + ' · ' + pct(v6)],
-              ...(unknown ? [['gray', 'Unbekannt', num(unknown)]] : []),
-            ],
-          )}><svg class="d-block w-100 rounded" height="16" viewBox="0 0 100 1" preserveAspectRatio="none" aria-hidden="true"><rect width="100" height="1" fill="var(--tblr-orange)"/><rect width="${(100 * v4) / known}" height="1" fill="var(--tblr-blue)"/></svg></div>`
-        : '') +
-      (unknown
-        ? `<div class="text-secondary small mt-2">${note}. Die Prozentwerte beziehen sich auf Anfragen mit bekannter IP-Version.${!known && state.services.dohClientMode === 'off' ? ' Auf diesem Knoten ist die Ermittlung der DoH-Quelladresse über <code>DOH_CLIENT_IP</code> ausgeschaltet.' : ''}</div>`
-        : ''),
-    `<span class="text-secondary small ms-auto">${num(known)} von ${num(total)} Anfragen</span>`,
+    title,
+    `<div class="split-chart">
+      <div class="ring" ${plotAttr} role="img" aria-label="${esc(description)}" ${tipAttr(title, items)}>
+        ${donut(rows.map(([, count]) => count), rows.map(([, , color]) => 'var(--tblr-' + color + ')'))}
+        <div><strong>${pct(rows[1][1])}</strong>${classified ? caption : 'Keine Daten'}</div>
+      </div>
+      <div class="split-legend">${legend}</div>
+    </div>
+    <div class="text-secondary small mt-3">${hint}${unknown ? ' ' + num(unknown) + ' ' + missing : ''}</div>`,
+    `<span class="text-secondary small ms-auto">${unknown ? num(classified) + ' von ' : ''}${num(total)} ${total === 1 ? 'Anfrage' : 'Anfragen'}</span>`,
   )
+}
+function requestCharts(total, sum) {
+  const ipv4 = sum('ipv4'), ipv6 = sum('ipv6')
+  const ipHint = !ipv4 && !ipv6 && total && state.services?.dohClientMode === 'off'
+    ? 'Die Ermittlung der DoH-Quelladresse ist auf diesem Knoten ausgeschaltet (<code>DOH_CLIENT_IP</code>).'
+    : 'Die IP-Version bezieht sich auf die Verbindung zum DNS-Server oder Proxy.'
+  return '<div class="manage-grid request-charts">' + splitChart(
+    'IP-Version der Clients',
+    total,
+    [['IPv4', ipv4, 'blue'], ['IPv6', ipv6, 'orange']],
+    'IPv6',
+    ipHint,
+    'ohne erkennbare IP-Version.',
+  ) + splitChart(
+    'Anfragen nach Zugang',
+    total,
+    [['Bekannte Clients', sum('knownQueries'), 'teal'], ['Öffentliche Anfragen', sum('publicQueries'), 'purple']],
+    'Öffentlich',
+    'Als bekannt zählen Zugriffe mit Schlüssel oder über private DNS-Zugänge. Frei gewählte DoH-Pfade zählen als öffentlich.',
+    'ohne Zuordnung, etwa aus älteren Versionen oder internen Tests.',
+  ) + '</div>'
 }
 function dashboardBody(state, detail, client = false) {
   const series = periodSeries(state)
@@ -2146,15 +2159,6 @@ function dashboardBody(state, detail, client = false) {
     rewritten = sum('rewritten')
   const values = [total - blocked - cached - errors - rewritten, blocked, cached, errors, rewritten]
   const colors = ['#066fd1', '#d63939', '#2fb344', '#f59f00', '#ae3ec9']
-  let offset = 0
-  const ring = values
-    .map((n, i) => {
-      const fraction = total ? (100 * n) / total : 0
-      const part = `<circle r="42" cx="52" cy="52" pathLength="100" stroke="${colors[i]}" stroke-dasharray="${fraction} 100" stroke-dashoffset="-${offset}"/>`
-      offset += fraction
-      return part
-    })
-    .join('')
   const metrics = [
     ['pulse', 'DNS-Anfragen', num(total)],
     ['ban', 'Blockiert', num(blocked)],
@@ -2174,14 +2178,14 @@ function dashboardBody(state, detail, client = false) {
           text,
           num(values[i]) + (total ? ' · ' + num((values[i] * 100) / total) + ' %' : ''),
         ]),
-      )}><svg viewBox="0 0 104 104" stroke-width="12" fill="none"><circle cx="52" cy="52" r="42" stroke="var(--soft)"/>${ring}</svg><div><strong>${total ? num((blocked / total) * 100) + ' %' : '–'}</strong>Blockquote</div></div>
+      )}>${donut(values, colors)}<div><strong>${total ? num((blocked / total) * 100) + ' %' : '–'}</strong>Blockquote</div></div>
     <div class="distribution">${Object.values(kinds)
       .map((text, i) => `<span>${text} <b>${num(values[i])}</b></span>`)
       .join('')}</div>`,
       inspectButton('series'),
     )}
     </div>
-    ${familyChart(total, sum('ipv4'), sum('ipv6'))}
+    ${requestCharts(total, sum)}
     `
   if (client) return overview + clientCharts(state)
   return (

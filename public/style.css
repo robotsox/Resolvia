@@ -342,8 +342,7 @@ form > label:first-child,
   margin-bottom: 1px;
 }
 .rv-line,
-.item,
-.axis {
+.item {
   justify-content: space-between;
 }
 .page-actions {
@@ -569,7 +568,12 @@ form > label:first-child,
   color: var(--ink);
   font-weight: 500;
 }
+.time-line.cache-line {
+  --curve: var(--tblr-green);
+}
 .time-line {
+  --curve: var(--blue);
+  margin-bottom: 1rem;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   gap: 12px;
@@ -613,7 +617,7 @@ form > label:first-child,
 }
 .time-line :is(.curve, .end-point, .focus-point) {
   fill: none;
-  stroke: var(--blue);
+  stroke: var(--curve);
   stroke-linejoin: round;
   stroke-linecap: round;
   stroke-width: 2.5;
@@ -684,10 +688,6 @@ form > label:first-child,
   .time-axis small:nth-child(4):not(:last-child) {
     display: none;
   }
-}
-.axis {
-  display: flex;
-  margin-top: 8px;
 }
 .leaders {
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1105,6 +1105,51 @@ form#failoverForm {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
   align-items: start;
 }
+.request-charts {
+  align-items: stretch;
+  font-variant-numeric: tabular-nums;
+}
+.request-charts .card-body {
+  container-type: inline-size;
+}
+.split-chart {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1rem 1.5rem;
+}
+.split-legend {
+  flex: 1 1 18rem;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+}
+.split-row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  gap: .625rem;
+  padding: .875rem 0;
+}
+.split-row + .split-row {
+  border-top: 1px solid var(--tblr-border-color);
+}
+.split-row strong, .split-row .text-secondary {
+  text-align: right;
+}
+@container (max-width: 21rem) {
+  .split-legend {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .split-row .text-secondary {
+    grid-area: 2 / 2;
+    text-align: left;
+  }
+  .split-row strong {
+    grid-area: 1 / 3 / 3;
+  }
+}
 form.manage:not(#auth) {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1344,18 +1389,6 @@ form#upstreams {
 }
 #upstreams > label {
   max-width: 400px;
-}
-.trend svg {
-  display: block;
-  width: 100%;
-  height: 100px;
-  margin: 6px 0 10px;
-}
-.trend g:hover rect:last-child {
-  fill: #066fd11a;
-}
-.trend {
-  margin: 14px 0 16px;
 }
 @media (max-width: 760px) {
   #cacheResults td:first-child,
@@ -2494,8 +2527,11 @@ body:has(#insight[open]) {
 #chart-tip .swatch-blue {
   background: #066fd1;
 }
-#chart-tip .swatch-ip4 {
-  background: var(--tblr-blue);
+#chart-tip .swatch-teal {
+  background: var(--tblr-teal);
+}
+#chart-tip .swatch-purple {
+  background: var(--tblr-purple);
 }
 #chart-tip .swatch-orange {
   background: var(--tblr-orange);
@@ -2515,8 +2551,7 @@ body:has(#insight[open]) {
 [data-tip] {
   cursor: crosshair;
 }
-.chart rect.tip-active,
-.trend rect.tip-active {
+.chart rect.tip-active {
   fill: #066fd11a;
 }
 .latency-row.tip-active {

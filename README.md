@@ -2,6 +2,12 @@
 
 DNS-Forwarder und Filter mit deutscher Adminoberfläche auf Basis von [Tabler](https://tabler.io/). Resolvia fragt konfigurierbare Resolver ab. Die lokale DNSSEC-Validierung ist optional. Resolvia betreibt keine autoritativen Zonen und führt keine eigene Rekursion ab den Root-Servern durch.
 
+## Änderungen in 0.8.5
+
+Im Dashboard und in der Clientstatistik zeigen zwei Ringdiagramme die Anteile der Anfragen nach IP-Version und Zugang. Als bekannt zählen Anfragen mit gültigem Schlüssel oder über einen privaten DNS-Zugang. Anonyme Anfragen an öffentliche Zugänge zählen auch dann als öffentlich, wenn der DoH-Pfad einen Gerätenamen enthält. Die Prozentwerte beziehen sich jeweils auf die zugeordneten Anfragen. Bei älteren Daten und internen Tests kann die Zuordnung fehlen.
+
+Die Linien für Cache-Treffer und Antwortzeit zeigen den Verlauf im gewählten Zeitraum. Lücken markieren Intervalle ohne Messwert. Die Cache-Trefferquote im Dashboard bezieht sich auf cachefähige Anfragen, der Anteil in der Clientstatistik auf alle Anfragen des Clients.
+
 ## Änderungen in 0.8.4
 
 Bei zwei getrennten Node.js-Anwendungen in konsoleH kann der [DoH-Wrapper](deploy/konsoleh/README.md#zweite-domain-mit-eigenem-doh-wrapper) die öffentliche Client-IP für das Abfrageprotokoll und die Statistik an den lokalen Knoten weitergeben. Das Webupdate aktualisiert den Knoten. Den Wrapper der gemeinsamen Domain musst du separat aktualisieren. Ältere Protokolleinträge behalten die damals erfasste Adresse.

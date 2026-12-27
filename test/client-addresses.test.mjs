@@ -50,6 +50,14 @@ test('Quelladresse folgt der Proxykette. Private IPs zählen nur für die IP-Ver
   await cfg.update({ action: 'logging', enabled: false })
   assert.equal((await ask('1.1.1.1')).publicIP, undefined)
   assert.equal(dns.snapshot().series.at(-1).ipv4, 3)
+  assert.equal(dns.snapshot().series.at(-1).knownQueries, 6)
+  assert.equal(dns.snapshot().series.at(-1).publicQueries, 0)
+  for (const point of data.series) {
+    delete point.knownQueries
+    delete point.publicQueries
+  }
+  const legacy = report(data).series.at(-1)
+  assert.equal(legacy.knownQueries + legacy.publicQueries, 0)
 })
 test('Öffentliche IP bleibt in Archiv und Clientstatistik über Neustarts erhalten und wird mit dem Client gelöscht', async (t) => {
   const path = dir(t),
@@ -69,6 +77,9 @@ test('Öffentliche IP bleibt in Archiv und Clientstatistik über Neustarts erhal
     assert.equal(archive.leaders[0].find((r) => !r[2])[3].ip, v6)
     assert.equal(archive.series.at(-1).ipv6, 1)
     assert.equal(archive.series.at(-1).ipv4, 1)
+    assert.equal(archive.series.at(-1).knownQueries, 1)
+    assert.equal(archive.series.at(-1).publicQueries, 1)
+    assert.equal((await dns.relations({ ...filter, alias: true })).stats.series.at(-1).publicQueries, 1)
     const stats = (await dns.relations(filter)).stats
     assert.equal(stats.publicAddress.ip, v6)
     assert.equal(stats.series.at(-1).ipv6, 1)

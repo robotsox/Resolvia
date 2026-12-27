@@ -245,6 +245,13 @@ test('Öffentliches DoH mit beliebigen Unterpfaden, private Zugänge und Admin b
   assert.equal((await get(devicePath)).status, 200)
   assert.equal(dns.snapshot().log[0].profile, 'Schule')
   assert.equal(dns.snapshot().log[0].client, 'Mobile')
+  const accessLog = dns.snapshot().log
+  assert.equal(accessLog[0].access, 'known')
+  assert.equal(accessLog[1].access, 'public')
+  assert.equal(accessLog.find((e) => e.client === fallback).access, 'public')
+  const counts = dns.snapshot().series
+  assert.equal(counts.reduce((n, p) => n + p.publicQueries, 0), accessLog.length - 1)
+  assert.equal(counts.reduce((n, p) => n + p.knownQueries, 0), 1)
   assert.deepEqual(
     dns.snapshot(20).leaders[0].filter(([name]) => name === 'Mobile'),
     [
@@ -311,6 +318,7 @@ test('UDP und TCP im Betrieb neu binden, öffentliche Limits und Rückfall auf T
       .map((e) => e.protocol),
     ['TCP', 'UDP'],
   )
+  assert.deepEqual(dns.snapshot().log.map((e) => e.access), ['public', 'public', 'known'])
   assert.equal(Array.from({ length: 61 }, () => manager.admit('test')).filter(Boolean).length, 60)
 })
 test('Cluster zählt pro Host einmal, entfernt Pfade und schließt alte Berichte aus', async (t) => {
