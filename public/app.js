@@ -78,6 +78,7 @@ const pages = {
   failover: 'DNS-Failover',
   updates: 'Updates',
   passkeys: 'Passkeys',
+  widget: 'iPhone-Widget',
 }
 const navigation = [
   { section: 'Übersicht', ids: ['dashboard'] },
@@ -88,9 +89,9 @@ const navigation = [
   { title: 'Lokales DNS', ids: ['rewrites', 'zones'] },
   { ids: ['upstreams'] },
   { section: 'System', title: 'Cluster & Failover', ids: ['cluster', 'failover'] },
-  { title: 'Verwaltung', ids: ['updates', 'passkeys'], symbol: 'shield' },
+  { title: 'Verwaltung', ids: ['updates', 'passkeys', 'widget'], symbol: 'shield' },
 ]
-const menuIcon = (id) => icon(id === 'performance' ? 'pulse' : id)
+const menuIcon = (id) => icon(id === 'performance' ? 'pulse' : id === 'widget' ? 'clients' : id)
 const sidebar = $('#sidebar')
 const menuToggle = $('[data-click="menu"]')
 const mobile = matchMedia('(max-width: 1000px)')
@@ -821,7 +822,7 @@ async function explore(id, search = '', initialSort, relation) {
     if (typeof v === 'number')
       return num(v) + (['avg', 'latest', 'median', 'p95'].includes(k) ? ' ms' : k === 'rate' ? ' %' : '')
     if (k === 'name' && index === 0 && !relation)
-      return `<button type="button" class="relation-link" data-client="${esc(v)}" data-public="${!!row.alias}"><bdi>${clientLabel(v, row.alias)}</bdi></button>${row.alias ? ' ' + publicMarker : ''}${addressLine(v, row.publicAddress)}`
+      return `<button type="button" class="relation-link" data-client="${esc(v)}" data-public="${!!row.alias}"><bdi>${clientLabel(v, row.alias)}</bdi></button>${row.alias ? ' ' + publicMarker : ''}${addressLine(v, row.publicAddress)}${page === 'profiles' ? eraseClientButton(v, row.alias) : ''}`
     if (k === 'name' && ranked && index !== 1)
       return (
         relationLink(index >= 2 ? 'domain' : 'client', v, row.alias, relation?.range, outcome) +
@@ -1136,7 +1137,13 @@ function openClient(name, alias) {
     scrollTo(0, 0)
   } else location.hash = 'client'
 }
-function clientDirectory(selected) {
+function eraseClientButton(name, alias) {
+  if (readonly()) return ''
+  const title = 'Statistik löschen · ' + (alias ? '/dns-query/' : '') + name
+  return `<button type="button" class="btn btn-icon btn-ghost-danger btn-sm flex-shrink-0" data-click="eraseClient"
+    data-id="${esc(scope)}" data-name="${esc(name)}" data-alias="${!!alias}" title="${esc(title)}" aria-label="${esc(title)}">${icon('trash')}</button>`
+}
+function clientRows(selected, extra = []) {
   const clients = new Map()
   function add(name, alias, group = '', label = '') {
     const key = JSON.stringify([name, alias])
@@ -1156,22 +1163,89 @@ function clientDirectory(selected) {
     add(name, !!alias)
     clients.get(JSON.stringify([name, !!alias])).address = address
   }
-  const rows = [...clients.values()]
+  for (const row of extra) {
+    const alias = !!row.publicName
+    add(row.client, alias)
+    const client = clients.get(JSON.stringify([row.client, alias]))
+    if (row.publicIP && !client.address) client.address = { ip: row.publicIP, time: row.time }
+  }
+  return [...clients.values()]
     .map(
       ({ name, alias, group, label, address }) =>
-        `<button type="button" class="list-group-item list-group-item-action d-flex align-items-center gap-2 text-start"
+        `<div class="d-flex align-items-center gap-1"><button type="button" class="list-group-item list-group-item-action d-flex align-items-center gap-2 text-start h-100"
       data-client="${esc(name)}" data-public="${alias}">${icon('clients')}
       <span class="text-break me-auto"><bdi>${label ? esc(label) + '<small class="d-block">' + esc(name) + '</small>' : clientLabel(name, alias)}</bdi>${addressLine(name, address)}</span>
-      ${alias ? publicMarker : group ? badge(group, 'cached') : ''}${icon('arrow')}</button>`,
+      ${alias ? publicMarker : group ? badge(group, 'cached') : ''}${icon('arrow')}</button>${eraseClientButton(name, alias)}</div>`,
     )
     .join('')
+}
+function filterDirectory() {
+  const value = $('#findClient').value.trim().toLowerCase()
+  const path = value.startsWith('/dns-query/')
+  const term = path ? value.slice(11) : value
+  let found = false
+  for (const row of $('#clientDirectory').children) {
+    row.hidden = (path && !row.querySelector('[data-public="true"]')) || !row.textContent.toLowerCase().includes(term)
+    if (!row.hidden) found = true
+  }
+  $('#noClients').hidden = found
+}
+async function expandDirectory() {
+  const directory = $('#clientDirectory')
+  const note = $('#directoryNote')
+  if (!directory || directory.dataset.loaded) return
+  directory.dataset.loaded = 'true'
+  note.textContent = 'Weitere Clients werden geladen …'
+  try {
+    const report = await api('rankings?' + periodQuery(true) + '&view=' + encodeURIComponent(scope))
+    if (!directory.isConnected) return
+    Object.assign(state.clientNames, report.clientNames)
+    directory.report = report
+    directory.innerHTML = clientRows(report, directory.additional?.values())
+    filterDirectory()
+    note.textContent = (report.missing?.length ? 'Fehlende Berichte · ' + report.missing.join(', ') + '. ' : '') +
+      'Die Rangliste umfasst bis zu 500 Clients.'
+  } catch {
+    if (!directory.isConnected) return
+    delete directory.dataset.loaded
+    note.textContent = 'Weitere Clients konnten nicht geladen werden.'
+  }
+}
+// Request log pages only on demand. A name and a public path can have the same spelling.
+async function searchLoggedClients(btn) {
+  const directory = $('#clientDirectory')
+  const field = $('#findClient')
+  const value = field.value.trim()
+  const search = value.replace(/^\/dns-query\//i, '')
+  const { rows, next, missing, clientNames } = await api('queries', {
+    view: scope, search, before: directory.cursor || 0,
+  })
+  if (!directory.isConnected || value !== field.value.trim()) return
+  directory.cursor = next
+  directory.additional ??= new Map()
+  for (const row of rows) {
+    const key = JSON.stringify([row.client, !!row.publicName])
+    if (!directory.additional.has(key)) directory.additional.set(key, row)
+  }
+  Object.assign(state.clientNames, clientNames)
+  directory.innerHTML = clientRows(directory.report ?? (scope ? state.dashboard?.data : state), directory.additional.values())
+  filterDirectory()
+  btn.textContent = next ? 'Weitere Abfragen durchsuchen' : 'Protokoll erneut durchsuchen'
+  $('#logSearchNote').textContent = (missing?.length ? 'Fehlende Berichte · ' + missing.join(', ') + '. ' : '') +
+    (next ? 'Weitere Abfragen sind vorhanden.' : 'Ende des gespeicherten Protokolls.')
+}
+function clientDirectory(selected) {
+  const rows = clientRows(selected)
   return card(
     'Clientstatistik',
-    '<p class="mb-2">Wähle ein Gerät oder einen der häufigsten Clients. Die Rangliste zeigt weitere Clients im gewählten Zeitraum.</p>' +
-      (rows
-        ? `<input class="form-control mb-2" type="search" id="findClient" aria-label="Client suchen" placeholder="Name, Gruppe oder IP-Adresse suchen …">
-    <div class="list-group" id="clientDirectory">${rows}</div><p id="noClients" hidden>Keine passenden Clients.</p>`
-        : empty('Noch keine Clients vorhanden.')),
+    `<p class="mb-2">Suche nach Geräten, IP-Adressen oder öffentlichen DoH-Pfaden. Das gespeicherte Protokoll enthält auch Clients außerhalb der Rangliste.</p>
+    <div class="d-flex flex-wrap gap-2 mb-2">
+      <input class="form-control flex-fill w-auto" type="search" maxlength="255" id="findClient" aria-label="Client suchen" placeholder="Name, Gruppe oder IP-Adresse suchen …">
+      ${state.config.logging ? button('searchLoggedClients', 'Protokoll durchsuchen') : ''}
+    </div>
+    <div id="directoryNote" role="status" class="text-secondary small mb-2"></div>
+    <div id="logSearchNote" role="status" class="text-secondary small mb-2"></div>
+    <div class="list-group" id="clientDirectory">${rows}</div><p id="noClients" ${rows ? 'hidden' : ''}>Keine passenden Clients.</p>`,
     '<div class="btn-list">' +
       (selected ? button('inspect', 'Rangliste', 'clients', 'btn-sm', '0') : '') +
       '<a class="btn btn-sm" href="#clients">Gerät verbinden</a></div>',
@@ -1435,12 +1509,13 @@ async function showPerformance() {
     const pair = (a, b) =>
       `<div class="row row-deck g-3"><div class="col-lg-6">${a}</div><div class="col-lg-6">${b}</div></div>`
     const max = Math.max(...m.series, 1)
-    const bars = m.series
+    const points = m.series.map((v, i) => (i + 0.5) + ',' + (98 - (96 * v) / max))
+    const line = points.length === 1 ? '0,' + points[0].split(',')[1] + ' 1,' + points[0].split(',')[1] : points.join(' ')
+    const targets = m.series
       .map((v, i) => {
-        const height = Math.max(0.6, (100 * v) / max)
         const label =
           i === m.series.length - 1 ? 'Letzte Sekunde' : 'Vor ' + (m.series.length - i) + ' Sekunden'
-        return `<rect x="${i}" y="${100 - height}" width=".84" height="${height}" fill="var(--tblr-primary)"/><rect x="${i}" width="1" height="100" fill="transparent" ${tipAttr(label, [['blue', 'Anfragen/s', num(v)]])}/>`
+        return `<rect x="${i}" width="1" height="100" fill="transparent" ${tipAttr(label, [['blue', 'Anfragen/s', num(v)]])}/>`
       })
       .join('')
     const distribution = (label, v) => [label, ms(v.p50), ms(v.p95), ms(v.p99)]
@@ -1476,8 +1551,10 @@ async function showPerformance() {
       pair(
         card(
           'Anfragen pro Sekunde',
-          bars
-            ? `<div class="text-secondary small">${num(max)} Anfragen/s</div><svg class="w-100" height="116" viewBox="0 0 ${m.series.length} 100" preserveAspectRatio="none" ${plotAttr} aria-label="DNS-Anfragen pro Sekunde">${bars}</svg><div class="d-flex justify-content-between small text-secondary"><span>Vor ${num(m.series.length)} s</span><span>Jetzt</span></div>`
+          targets
+            ? `<div class="text-secondary small">${num(max)} Anfragen/s</div><svg class="w-100" height="116" viewBox="0 0 ${m.series.length} 100" preserveAspectRatio="none" ${plotAttr} role="img" aria-label="DNS-Anfragen pro Sekunde">
+              <polyline points="${line}" stroke="var(--tblr-primary)" stroke-width="2.25" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" fill="none"/>
+              ${targets}</svg><div class="d-flex justify-content-between small text-secondary"><span>Vor ${num(m.series.length)} s</span><span>Jetzt</span></div>`
             : empty('Noch keine Messung.'),
         ),
         card(
@@ -1911,6 +1988,61 @@ async function usePasskey(input, signal) {
   } catch (e) {
     if (e instanceof DOMException) throw Error('Passkey nicht verfügbar oder Vorgang abgebrochen.')
     throw e
+  }
+}
+function widgetPage() {
+  const store = state.widgets
+  if (!store) return card('iPhone-Widget', empty('Richte für diesen Knoten eine öffentliche HTTPS-Adresse ein.'))
+  if (store.failed) return card('iPhone-Widget', empty('Resolvia kann die Schlüsseldatei nicht lesen. Prüfe das Datenverzeichnis.'))
+  const list = store.keys.map(({ id, name, created }) =>
+    `<div class="list-group-item d-flex gap-2 align-items-center flex-wrap">
+      <div class="me-auto text-break"><strong>${esc(name)}</strong><div class="text-secondary small">Erstellt am ${date(created)}</div></div>
+      ${button('revokeWidget', 'Widerrufen', 'trash', 'btn-sm btn-outline-danger', id)}</div>`
+  ).join('')
+  return `<div class="row g-3">
+    <div class="col-12 col-xl-6">${card('Scriptable einrichten', `
+      <ol class="ps-3 mb-3">
+        <li>Installiere <a href="https://scriptable.app/" target="_blank" rel="noopener noreferrer">Scriptable</a> auf dem iPhone.</li>
+        <li class="mt-2">Kopiere das Skript und füge es in Scriptable unter „+“ ein. Nenne es „Resolvia“.</li>
+        <li class="mt-2">Erstelle hier einen Schlüssel. Starte das Skript und gib den Schlüssel ein.</li>
+        <li class="mt-2">Füge dem Home-Bildschirm ein Scriptable-Widget hinzu und wähle unter „Widget bearbeiten“ das Skript „Resolvia“.</li>
+      </ol>
+      <div class="btn-list">${button('copyWidgetScript', 'Skript kopieren', 'copy', 'primary')}
+      <a class="btn" href="/Resolvia.js" download="Resolvia.js">Herunterladen</a></div>
+      <div class="mt-3 text-secondary small text-break">Serveradresse · ${esc(store.origin)}</div>
+      <p class="mt-3 mb-0">Ohne Parameter zeigt das Widget den gesamten Cluster. Für einen einzelnen Knoten trägst du seinen Namen bei „Parameter“ ein.</p>
+      <div class="badge-list mt-2">${(state.hosts || []).map(n => badge(esc(n), 'cached')).join('')}</div>
+      <p class="text-secondary small mt-3 mb-0">Die große Ansicht zeigt den Verlauf der letzten 24 Stunden, die Cache-Trefferquote und die IP-Verteilung. iOS legt fest, wann das Widget neue Werte lädt.</p>`)}</div>
+    <div class="col-12 col-xl-6">${card('Widget-Schlüssel', `
+      <p>Jeder Schlüssel gilt nur auf <strong class="text-break">${esc(state.cluster.name)}</strong>. Er erlaubt das Lesen zusammengefasster Statistiken für alle Knoten. Einzelabfragen und Einstellungen bleiben privat.</p>
+      <form id="newWidgetKey" class="row g-2 align-items-end mb-3">
+        <div class="col-12 col-sm"><label class="form-label" for="widgetName">Gerätename</label>
+        <input id="widgetName" class="form-control" name="name" required maxlength="60" placeholder="Mein iPhone" autocomplete="off"></div>
+        <div class="col-12 col-sm-auto"><button type="submit" class="btn btn-primary" ${store.keys.length >= 16 ? 'disabled' : ''}>${icon('plus')}Schlüssel erstellen</button></div>
+      </form>
+      <div id="widgetSecret" class="mb-3" hidden>
+        <label class="form-label" for="widgetToken">Kopiere den Schlüssel jetzt. Er erscheint nur einmal.</label>
+        <input class="form-control font-monospace" id="widgetToken" readonly autocomplete="off">
+        <div class="btn-list mt-2">${button('copyWidgetKey', 'Schlüssel kopieren', 'copy', 'primary')}${button('hideWidgetKey', 'Ausblenden')}</div>
+      </div>
+      <div class="list-group list-group-flush">${list || '<div class="text-secondary">Noch keine Schlüssel erstellt.</div>'}</div>`,
+      '<span class="ms-auto text-secondary small">' + store.keys.length + ' von 16</span>')}</div>
+    </div>`
+}
+let widgetScript = ''
+async function prepareWidget() {
+  const btn = $('[data-click="copyWidgetScript"]')
+  if (!btn) return
+  btn.disabled = true
+  try {
+    const response = await fetch('/Resolvia.js', { cache: 'no-store' })
+    const code = await response.text()
+    if (!btn.isConnected) return
+    if (!response.ok || !code.startsWith('// Variables used by Scriptable.')) throw Error()
+    widgetScript = code.replace("const preset = ''", () => 'const preset = ' + JSON.stringify(state.widgets.origin))
+    btn.disabled = false
+  } catch {
+    if (btn.isConnected) notify('Skript nicht verfügbar. Lade die Seite neu.')
   }
 }
 function passkeys() {
@@ -4049,9 +4181,11 @@ function render() {
   <div id="updateNotice" class="toolbar notice" role="status" hidden></div>
   ${state.storageError ? '<p class="notice">Statistiken konnten nicht geladen oder gespeichert werden. Bitte das Datenvolume prüfen.</p>' : ''}
   ${locked ? '<p class="notice">Dieses Replikat übernimmt seine Einstellungen vom Hauptserver.</p>' : ''}
-  ${{ dashboard, client: clientPage, performance: performancePage, profiles, log: logs, retention, filters, rewrites, zones, upstreams, clients, cache, cluster, failover, updates, passkeys }[page]()}`
+  ${{ dashboard, client: clientPage, performance: performancePage, profiles, log: logs, retention, filters, rewrites, zones, upstreams, clients, cache, cluster, failover, updates, passkeys, widget: widgetPage }[page]()}`
   updateNotice()
   if (latencyScroll && $('.latency-range')) $('.latency-range').scrollTop = latencyScroll
+  if (page === 'widget') void prepareWidget()
+  if (page === 'profiles') $('#findClient')?.addEventListener('focus', expandDirectory)
   if (page === 'client') void showClient()
   if (page === 'log') {
     void loadLogClients()
@@ -4187,6 +4321,9 @@ async function load(auto = false) {
     auto &&
     page === 'profiles' &&
     !$('#groupEditor') &&
+    !insight.open &&
+    !$('#clientDirectory')?.additional &&
+    !$('#clientDirectory[data-loaded]:hover') &&
     !$('#findClient:focus') &&
     !$('#findClient')?.value &&
     !$('#scope[open]') &&
@@ -4283,7 +4420,16 @@ document.addEventListener('submit', async (e) => {
   const submit = form.querySelector('button[type="submit"]') ?? form.querySelector('button')
   submit.disabled = true
   try {
-    if (form.id === 'groupEditor') {
+    if (form.id === 'newWidgetKey') {
+      const result = await api('widget-keys', { action: 'create', name: data.name.trim() })
+      if (!form.isConnected) return
+      state.widgets.keys = result.keys
+      render()
+      $('#widgetSecret').hidden = false
+      $('#widgetToken').value = result.token
+      $('#widgetToken').select()
+      $('#widgetSecret').scrollIntoView({ block: 'nearest' })
+    } else if (form.id === 'groupEditor') {
       await save({ action: 'profile', id: form.dataset.id || undefined, profile: groupInput(form, data) })
     } else if (form.id === 'cachePolicy') {
       await save({
@@ -4537,6 +4683,29 @@ document.addEventListener('click', async (e) => {
   btn.disabled = true
   try {
     switch (action) {
+      case 'copyWidgetScript':
+        await navigator.clipboard.writeText(widgetScript)
+        notify('Skript kopiert. Füge es in Scriptable ein.')
+        break
+      case 'copyWidgetKey':
+        await navigator.clipboard.writeText($('#widgetToken').value)
+        notify('Schlüssel kopiert.')
+        break
+      case 'hideWidgetKey':
+        $('#widgetToken').value = ''
+        $('#widgetSecret').hidden = true
+        break
+      case 'revokeWidget': {
+        const key = state.widgets.keys.find(k => k.id === id)
+        if (!key || !confirm('Schlüssel für „' + key.name + '“ widerrufen? Dieses Widget kann danach keine neuen Daten abrufen.')) break
+        const result = await api('widget-keys', { action: 'revoke', id })
+        if (btn.isConnected) {
+          state.widgets.keys = result.keys
+          render()
+          notify('Schlüssel widerrufen.')
+        }
+        break
+      }
       case 'editGroup':
         $('#groupOverview').hidden = true
         $('#groupPanel').innerHTML = groupEditor(state.config.profiles.find((p) => p.id === id))
@@ -4623,10 +4792,15 @@ document.addEventListener('click', async (e) => {
       case 'eraseRetention':
         showRetentionDialog(btn)
         break
+      case 'searchLoggedClients':
+        await searchLoggedClients(btn)
+        break
       case 'eraseClient': {
-        if (scope !== id || page !== 'client') break
+        if (scope !== id || readonly() || !['client', 'profiles'].includes(page)) break
+        const client = page === 'client' ? activeClient : { name: btn.dataset.name, alias: btn.dataset.alias === 'true' }
+        if (!client?.name) break
         const label =
-          (activeClient.alias ? 'Öffentlicher DoH-Pfad' : 'Client') + ' „' + activeClient.name + '“'
+          (client.alias ? 'Öffentlicher DoH-Pfad' : 'Client') + ' „' + client.name + '“'
         if (
           !confirm(
             label +
@@ -4637,22 +4811,36 @@ document.addEventListener('click', async (e) => {
         )
           break
         const info = $('#eraseStatus')
-        info.hidden = false
-        info.textContent = 'Gespeicherte Clientdaten werden gelöscht …'
+        if (info) {
+          info.hidden = false
+          info.textContent = 'Gespeicherte Clientdaten werden gelöscht …'
+        } else notify('Gespeicherte Clientdaten werden gelöscht …')
         try {
-          const { missing } = await api('erase-client', { ...activeClient, view: scope, confirmed: true })
+          const { missing } = await api('erase-client', { ...client, view: id, confirmed: true })
           const message = missing.length
             ? 'Löschung nicht bestätigt · ' +
               missing.join(', ') +
               '. Prüfe die Knoten und wiederhole den Vorgang bei Bedarf.'
             : 'Clientstatistik gelöscht. Neue Anfragen zählen wieder.'
-          if (info.isConnected) {
+          if (info?.isConnected && activeClient === client && id === scope) {
             render()
             $('#eraseStatus').hidden = false
             $('#eraseStatus').textContent = message
-          } else notify(message)
+          } else {
+            if (page === 'profiles' && id === scope) {
+              const search = $('#findClient')?.value
+              insight.close()
+              await load().catch(() => {})
+              if (search && $('#findClient')) {
+                $('#findClient').value = search
+                filterDirectory()
+                void expandDirectory()
+              }
+            }
+            notify(message)
+          }
         } catch (error) {
-          info.textContent = 'Löschung nicht bestätigt. ' + error.message
+          if (info) info.textContent = 'Löschung nicht bestätigt. ' + error.message
           throw error
         }
         break
@@ -4928,13 +5116,16 @@ document.addEventListener(
 )
 document.addEventListener('input', (e) => {
   if (e.target.id !== 'findClient') return
-  const term = e.target.value.trim().toLowerCase()
-  let found = false
-  for (const row of $('#clientDirectory').children) {
-    row.hidden = !row.textContent.toLowerCase().includes(term)
-    if (!row.hidden) found = true
+  const directory = $('#clientDirectory')
+  if (directory.additional) {
+    directory.cursor = 0
+    directory.additional = null
+    directory.innerHTML = clientRows(directory.report ?? (scope ? state.dashboard?.data : state))
+    $('[data-click="searchLoggedClients"]').textContent = 'Protokoll durchsuchen'
+    $('#logSearchNote').textContent = ''
   }
-  $('#noClients').hidden = found
+  filterDirectory()
+  void expandDirectory()
 })
 document.addEventListener(
   'invalid',

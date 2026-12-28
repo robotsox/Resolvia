@@ -2,6 +2,25 @@
 
 DNS-Forwarder und Filter mit deutscher Adminoberfläche auf Basis von [Tabler](https://tabler.io/). Resolvia fragt konfigurierbare Resolver ab. Die lokale DNSSEC-Validierung ist optional. Resolvia betreibt keine autoritativen Zonen und führt keine eigene Rekursion ab den Root-Servern durch.
 
+## Änderungen in 0.8.8
+
+Unter **Clients & Geräte → Clients & Gruppen → Clientstatistik** kannst du auch die Statistik öffentlicher DoH-Pfade und einzelner IP-Adressen löschen. Suche zum Beispiel nach `/dns-query/tablet`. Über **Protokoll durchsuchen** findest du bei aktivierter Protokollierung weitere Clients außerhalb der Rangliste. Die Suche im Protokoll umfasst alle noch gespeicherten Abfragen. Bei Bedarf kannst du weitere Seiten laden.
+
+Wähle am Hauptserver den gesamten Cluster oder einen Knoten aus. Der Papierkorb löscht nach Bestätigung die Einzelabfragen und Ranglisteneinträge des gewählten Clients für **alle Zeiträume** in dieser Auswahl. Ein gleichnamiges Gerät mit Schlüssel und ein öffentlicher DoH-Pfad bleiben getrennt. Geräteschlüssel, Gruppen und Gesamtzähler bleiben erhalten. Neue Abfragen zählen wieder.
+
+**Performance & Cache → Performance** zeigt die Anfragen pro Sekunde als Linie. Wenn du auf einen Messpunkt zeigst, siehst du den Wert für diese Sekunde.
+
+### iPhone-Widget mit Scriptable
+
+1. Öffne **Verwaltung → iPhone-Widget** über die HTTPS-Adresse eines einzelnen Knotens. Der Schlüssel gilt nur dort. Verwende eine Adresse, die immer zu diesem Knoten führt.
+2. Tippe auf **Skript kopieren**. Erstelle in [Scriptable](https://scriptable.app/) ein Skript namens „Resolvia“ und füge den Inhalt ein. Beim Kopieren trägt Resolvia die Serveradresse ein. Beim [Download](public/Resolvia.js) gibst du sie selbst ein.
+3. Erstelle im Portal einen Widget-Schlüssel für das iPhone. Kopiere ihn, starte das Skript einmal und gib den Schlüssel ein. Das Portal zeigt ihn nur einmal. Das Skript speichert ihn nach dem ersten erfolgreichen Abruf im Schlüsselbund.
+4. Füge dem Home-Bildschirm ein Scriptable-Widget hinzu und wähle unter „Widget bearbeiten“ das Skript „Resolvia“. Ohne Parameter siehst du den gesamten Cluster. Für einen einzelnen Knoten trägst du dessen Namen als Parameter ein.
+
+Das Widget zeigt die letzten 24 Stunden in Viertelstunden. Der Zähler oben gibt an, wie viele Knoten Daten geliefert haben. Ab der mittleren Größe siehst du auch die mittlere Antwortzeit und die Anteile von IPv4 und IPv6 an den Anfragen mit bekannter IP-Version. Die Cache-Trefferquote bezieht sich auf Anfragen, die der Cache beantworten konnte. Der Zeitstempel zeigt den letzten Abruf. Das Skript bittet nach 15 Minuten um neue Daten. iOS legt den tatsächlichen Zeitpunkt fest.
+
+Bis zu 16 Schlüssel pro Knoten erlauben den Zugriff auf zusammengefasste Statistiken über `GET /api/widget`. Einzelabfragen, Clientnamen und Einstellungen sind damit nicht abrufbar. Unter **Verwaltung → iPhone-Widget → Widerrufen** sperrst du einen einzelnen Schlüssel. Bereits angezeigte Werte können bis zur nächsten Aktualisierung auf dem iPhone bleiben.
+
 ## Änderungen in 0.8.7
 
 Im **Abfrageprotokoll** pausiert die Live-Ansicht, sobald du über den Anfang der Liste hinaus nach unten scrollst. So bleibt die Abfrage, die du gerade liest, an ihrem Platz. Die Liste bleibt auch bei markiertem Text, Tastaturfokus auf einem Eintrag oder offener IP-Auskunft stehen. Am Listenanfang aktualisiert sie sich wieder alle zwei Sekunden. Wenn du selbst auf „Pausieren“ getippt hast, geht es erst mit „Live starten“ weiter.

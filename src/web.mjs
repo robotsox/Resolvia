@@ -1,3 +1,4 @@
+import { widgetSummary } from './widget.mjs'
 import { relayHeader, relayVerifier } from './relay-ip.mjs'
 import { ipInfo } from './ip-info.mjs'
 import { services as serviceCatalog } from './profiles.mjs'
@@ -20,6 +21,7 @@ for (const [file, type] of Object.entries({
   'tabler.js': 'text/javascript',
   'icons-LICENSE.txt': 'text/plain',
   'tabler-LICENSE.txt': 'text/plain',
+  'Resolvia.js': 'text/javascript',
   'app.js': 'text/javascript',
   'style.css': 'text/css',
   'logo.svg': 'image/svg+xml',
@@ -68,6 +70,7 @@ export function web({
   settings,
   protocols,
   passkeys,
+  widgets,
   stats,
   dns,
   origin,
@@ -85,6 +88,7 @@ export function web({
     )
   const source = clientAddresses(clientIPMode, services?.hosted, origin)
   const verifyRelay = services?.hosted && relayVerifier(origin)
+  const canWidget = limiter(60, 60000)
   const canLookup = limiter(30, 60000)
   const canDiagnose = limiter(12, 60000)
   const { decorate } = clientNames(settings)
@@ -410,6 +414,19 @@ export function web({
           !['localhost', '127.0.0.1', '[::1]'].includes(new URL('http://' + req.headers.host).hostname))
       )
         return error(403, 'Origin oder Host prüfen')
+      if (path === '/api/widget' && secure && widgets && stats) {
+        if (req.method !== 'GET') return error(405, 'GET verwenden')
+        const valid = () => widgets.accepts(req.headers.authorization)
+        if (!valid()) return error(401, 'Widget-Schlüssel ungültig.')
+        if (!canWidget()) return error(429, 'Bitte kurz warten.')
+        const membership = cluster.identity
+        const scope = url.searchParams.get('view') ?? '*'
+        if (scope !== '*' && !/^[\w.-]{1,60}$/.test(scope)) return error(400, 'Ungültige Ansicht')
+        const result = await widgetSummary(stats, scope).catch(() => null)
+        if (!valid() || membership !== cluster.identity) return error(403, 'Kein Zugriff')
+        if (!result) return error(503, 'Kein aktueller Bericht. Knoten und Verbindung prüfen.')
+        return send(200, result)
+      }
       const sid = req.headers.cookie
         ?.split(/;\s*/)
         .find((c) => c.startsWith(cookie + '='))
@@ -460,6 +477,17 @@ export function web({
         return error(401, 'Passkey-Anmeldung fehlgeschlagen. Bitte erneut versuchen oder Passwort verwenden.')
       }
       if (!authenticated()) return error(401, 'Bitte anmelden')
+      if (path === '/api/widget-keys' && widgets && post && secure) {
+        if (!canManage()) return error(429, 'Bitte kurz warten.')
+        const input = await json()
+        if (!authenticated()) return error(401, 'Bitte anmelden')
+        try {
+          const result = widgets.manage(input)
+          return send(200, { ...result, keys: widgets.state().keys })
+        } catch {
+          return error(400, 'Schlüssel konnte nicht geändert werden. Name, Anzahl und Speicher prüfen.')
+        }
+      }
       if (path === '/api/ip-info' && post) {
         if (!canLookup()) return error(429, 'Zu viele IP-Abfragen. Bitte warte eine Minute.')
         const result = await ipInfo((await json())?.ip)
@@ -614,6 +642,7 @@ export function web({
             http3Checks: stats?.http3?.rows(),
             cluster: cluster.state(),
             passkeys: passkeys?.state(),
+            widgets: secure && widgets ? { ...widgets.state(), origin } : null,
             protocols: cluster.leader
               ? { ...protocols.state(), modes: protocols.state().inherited, inherited: null }
               : (protocols?.state() ?? null),

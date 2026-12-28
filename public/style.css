@@ -3340,7 +3340,7 @@ form#dateRange:not(#auth) {
   flex: none;
 }
 #groupEditor .choices .form-check,
-#clientDirectory button {
+#clientDirectory button[data-client] {
   width: 100%;
   border-radius: var(--tblr-border-radius);
   background: var(--panel);
@@ -3350,7 +3350,7 @@ form#dateRange:not(#auth) {
 }
 #groupEditor .choices .form-check:has(:checked),
 #groupEditor .choices .form-check:hover,
-#clientDirectory button:hover {
+#clientDirectory button[data-client]:hover {
   background: var(--tint);
   border-color: var(--blue);
 }

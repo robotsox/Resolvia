@@ -9,6 +9,7 @@ import { highAvailability, restoredSettings } from './ha.mjs'
 import { failoverAdmin } from './failover-admin.mjs'
 import { http3Checks } from './http3-check.mjs'
 import { statistics } from './statistics.mjs'
+import { widgetKeys } from './widget.mjs'
 import { passkeys } from './passkeys.mjs'
 import { web } from './web.mjs'
 
@@ -142,6 +143,7 @@ export async function createApplication(env, updates, restart) {
       protocols,
       stats,
       passkeys: passkeys(dir, origin),
+      widgets: widgetKeys(dir),
       failover: { state: () => failover?.state(), update: (input) => failover.update(input) },
       cluster,
       settings: config,
