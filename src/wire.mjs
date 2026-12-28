@@ -116,6 +116,7 @@ export function inspectReply(buf, q) {
   const count = answers + buf.readUInt16BE(8) + buf.readUInt16BE(10)
   let pos = reply.end,
     ttl = q.cacheable ? 3600 : 0,
+    answerTtlOffset,
     negativeTTL = 0,
     signed = false,
     code = reply.flags & 15
@@ -135,7 +136,12 @@ export function inspectReply(buf, q) {
     } else {
       if (type === 46) signed = true
       offsets.push(pos + 4)
-      ttl = Math.min(ttl, buf.readUInt32BE(pos + 4))
+      const seconds = buf.readUInt32BE(pos + 4)
+      ttl = Math.min(ttl, seconds)
+      // Cache lifetime also includes authority/additional records and a local cap.
+      // Keep the shortest answer's position so the log sees its final wire value.
+      if (i < answers && (answerTtlOffset === undefined || seconds < buf.readUInt32BE(answerTtlOffset)))
+        answerTtlOffset = pos + 4
     }
     // RFC 2308: only an enclosing authority SOA supplies a negative TTL.
     if (
@@ -167,7 +173,7 @@ export function inspectReply(buf, q) {
   if (code === 3 && !answers && negativeTTL) {
     return { code, ttl: Math.min(ttl, negativeTTL), negative: true, offsets, aliases, addresses }
   }
-  return { code, ...(signed && { signed }), ttl: code || !answers ? 0 : ttl, offsets, aliases, addresses }
+  return { code, ...(signed && { signed }), ttl: code || !answers ? 0 : ttl, answerTtlOffset, offsets, aliases, addresses }
 }
 
 export function localReply(buf, q, code, truncate = false) {

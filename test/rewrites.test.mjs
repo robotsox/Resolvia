@@ -58,12 +58,15 @@ test('Lokale DNS-Antworten, IDN, TTL, mehrere Ziele und getrennte Familien ohne 
   const a = await ask(dns, 'BÜCHER.home.arpa')
   assert.deepEqual(a.addresses, ['10.42.42.53', '10.42.42.54'])
   assert.equal(a.ttl, 120)
+  assert.equal(a.event.ttl, 120)
   const v6 = await ask(dns, 'bücher.home.arpa', 28)
   assert.deepEqual(v6.addresses, ['fdcc:ad94:bacf:61a3:0:0:0:2'])
   assert.equal(v6.ttl, 60)
+  assert.equal(v6.event.ttl, 60)
   const nodata = await ask(dns, 'bücher.home.arpa', 65)
   assert.equal(nodata.code, 0)
   assert.equal(nodata.offsets.length, 0)
+  assert.equal(nodata.event.ttl, undefined)
   assert.equal(calls, 0)
   const snapshot = dns.snapshot()
   assert.equal(snapshot.cacheSize, 0)
@@ -74,7 +77,8 @@ test('Lokale DNS-Antworten, IDN, TTL, mehrere Ziele und getrennte Familien ohne 
   dns.closeQueries()
   restored = resolver(settings(dir), undefined, undefined, dir)
   assert.equal(restored.snapshot().daily[0].rewritten, 3)
-  assert.equal((await restored.queryPage({ kind: 'rewritten' })).rows.length, 3)
+  const { rows } = await restored.queryPage({ kind: 'rewritten' })
+  assert.deepEqual(rows.map((row) => row.ttl), [undefined, 60, 120])
 })
 
 test('Genauester Name gewinnt, danach längstes Wildcard-Suffix. Pausen und Löschungen werden übernommen', async () => {
@@ -120,6 +124,7 @@ test('CNAME-Ketten, direkte CNAME-Abfragen und Sperrregeln für Alias und Ziel',
   assert.deepEqual(result.addresses, ['192.0.2.1'])
   assert.deepEqual(result.aliases, ['two.test', 'three.test'])
   assert.equal(result.ttl, 12)
+  assert.equal(result.event.ttl, 12)
   assert.deepEqual((await ask(dns, 'one.test', 5)).aliases, ['two.test'])
   assert.deepEqual((await ask(dns, 'one.test', 28)).addresses, [])
   await cfg.update({ action: 'rules', allow: '', deny: 'two.test' })
@@ -150,6 +155,7 @@ test('Externe CNAME-Ziele verwenden den Cache und lassen fremde Antwortdaten weg
     assert.deepEqual(result.aliases, ['target.test', 'www.target.test'])
     assert.deepEqual(result.addresses, ['1.2.3.4'])
     assert.equal(result.ttl, 30)
+    assert.equal(result.event.ttl, 30)
   }
   assert.equal(calls, 1)
   assert.equal(dns.snapshot().log.length, 2)
@@ -303,8 +309,9 @@ test('Private PTR über beide ARPA-Zonen bleiben lokal. Anzeigenamen ändern nur
   const ptr = async (name, ip) => {
     const packet = makeQuery(name, 12),
       q = parseQuery(packet)
-    const { data } = await dns.answer(packet, 'UDP', ip)
+    const { data, event } = await dns.answer(packet, 'UDP', ip)
     const { code } = inspectReply(data, q)
+    assert.equal(event.ttl, code === 3 ? undefined : 120)
     return code === 3 ? null : readName(data, q.end + 12).name
   }
   for (const addr of [v4, v6]) {

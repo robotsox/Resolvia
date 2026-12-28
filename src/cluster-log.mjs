@@ -32,6 +32,8 @@ export function logFragment({ rows, next }, node = '') {
     for (const key of labels) if (typeof row[key] === 'string') entry[key] = row[key]
     for (const key of ['publicName', 'stale', 'fallback']) if (row[key] === true) entry[key] = true
     if ([4, 6].includes(row.ipVersion)) entry.ipVersion = row.ipVersion
+    for (const key of ['ttl', 'negativeTtl'])
+      if (validSeq(row[key]) && row[key] <= 0xffffffff) entry[key] = row[key]
     if (validSeq(row.ede)) entry.ede = row.ede
     if (block) {
       check(strings(block.lists ?? []))

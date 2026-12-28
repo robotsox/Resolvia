@@ -2370,6 +2370,14 @@ function answerMarkup(event, addresses = []) {
       : [answerDetail(event, addresses)]
   const info = [...details, event.transport].filter(Boolean).join(' · ')
   if (info) tags.push('<small>' + esc(info) + '</small>')
+  const ttl = event.ttl ?? event.negativeTtl
+  if (Number.isInteger(ttl) && ttl >= 0) {
+    const negative = event.ttl == null
+    const help = negative
+      ? 'Wie lange der Client die negative Antwort speichern durfte.'
+      : 'Kürzeste TTL der Antwortdaten zum Zeitpunkt der Abfrage.'
+    tags.push(`<span class="badge bg-secondary-lt text-nowrap" title="${help}">${negative ? 'Negativ-TTL' : 'TTL'} ${num(ttl)} s</span>`)
+  }
   return `<span class="query-meta">${tags.join('')}</span>`
 }
 function answerDetail(event, addresses) {
@@ -2386,7 +2394,13 @@ function answerDetail(event, addresses) {
   return addresses.join(' · ') || event.source || event.status
 }
 function ipLink(ip) {
-  return `<button class="relation-link ip-link" type="button" data-click="ipInfo" data-id="${esc(ip)}" title="IP-Auskunft · Bei öffentlichen IPs fragt Resolvia das gekürzte Netz bei RIPEstat ab."><bdi>${esc(ip)}</bdi></button>`
+  // Keep the last two IPv6 groups visible when the prefix needs an ellipsis.
+  const cut = ip.length > 16 ? ip.lastIndexOf(':', ip.lastIndexOf(':') - 1) : -1
+  const label = cut > 0
+    ? `<span class="text-truncate">${esc(ip.slice(0, cut))}</span><span class="flex-shrink-0">${esc(ip.slice(cut))}</span>`
+    : esc(ip)
+  return `<button class="relation-link ip-link" type="button" data-click="ipInfo" data-id="${esc(ip)}"
+    aria-label="IP-Auskunft für ${esc(ip)}" title="${esc(ip)} · Bei öffentlichen IPs fragt Resolvia das gekürzte Netz bei RIPEstat ab."><bdi dir="ltr" class="font-monospace">${label}</bdi></button>`
 }
 const ipReasons = {
   disabled: 'IP-Ermittlung deaktiviert',
@@ -2426,10 +2440,23 @@ async function showIP(ip, trigger) {
   dialog.innerHTML = `<div class="d-flex align-items-center justify-content-between gap-2 mb-2">
     <h2 class="mb-0" id="ipTitle">IP-Auskunft</h2>
     <button class="btn btn-icon" autofocus aria-label="Schließen">${icon('close')}</button></div>
-    <div class="mb-3 text-break">${badge(ip.includes(':') ? 'IPv6' : 'IPv4', ip.includes(':') ? 'warning' : 'cached')} <bdi>${esc(ip)}</bdi></div>
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+      ${badge(ip.includes(':') ? 'IPv6' : 'IPv4', ip.includes(':') ? 'warning' : 'cached')}
+      <bdi class="font-monospace text-break" dir="ltr">${esc(ip)}</bdi>
+      <button type="button" class="btn btn-sm" data-copy-ip>${icon('copy')}IP kopieren</button>
+    </div>
     <div role="status">Netz wird geprüft …</div>`
   document.body.append(dialog)
   dialog.querySelector('button').onclick = () => dialog.close()
+  const copy = dialog.querySelector('[data-copy-ip]')
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(ip)
+      copy.textContent = 'Kopiert'
+    } catch {
+      copy.textContent = 'Kopieren fehlgeschlagen'
+    }
+  }
   dialog.onclose = () => {
     dialog.remove()
     const back = trigger.isConnected ? trigger : $('#logFamily')

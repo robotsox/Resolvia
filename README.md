@@ -2,6 +2,12 @@
 
 DNS-Forwarder und Filter mit deutscher Adminoberfläche auf Basis von [Tabler](https://tabler.io/). Resolvia fragt konfigurierbare Resolver ab. Die lokale DNSSEC-Validierung ist optional. Resolvia betreibt keine autoritativen Zonen und führt keine eigene Rekursion ab den Root-Servern durch.
 
+## Änderungen in 0.8.9
+
+Im **Abfrageprotokoll** stehen IPv4- und IPv6-Adressen in einer Zeile. Bei Platzmangel kürzt Resolvia lange IPv6-Adressen in der Mitte. Tippe auf die Adresse, um sie vollständig zu sehen und mit **IP kopieren** zu übernehmen. Die Suche berücksichtigt weiterhin die ganze Adresse.
+
+Bei neuen Abfragen zeigt **TTL** die kürzeste Gültigkeitsdauer der Antwortdaten in Sekunden. Bei einem Cache-Treffer siehst du die Restlaufzeit zum Zeitpunkt der Antwort. **Negativ-TTL** kennzeichnet die Gültigkeitsdauer einer negativen NXDOMAIN-Antwort mit passendem SOA-Eintrag. Fehlt ein Wert, etwa bei einer lokalen Sperre oder einem älteren Eintrag, bleibt die Angabe aus. Aktualisiere alle Clusterknoten, damit sie die TTL im gemeinsamen Protokoll übertragen.
+
 ## Änderungen in 0.8.8
 
 Unter **Clients & Geräte → Clients & Gruppen → Clientstatistik** kannst du auch die Statistik öffentlicher DoH-Pfade und einzelner IP-Adressen löschen. Suche zum Beispiel nach `/dns-query/tablet`. Über **Protokoll durchsuchen** findest du bei aktivierter Protokollierung weitere Clients außerhalb der Rangliste. Die Suche im Protokoll umfasst alle noch gespeicherten Abfragen. Bei Bedarf kannst du weitere Seiten laden.

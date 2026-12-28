@@ -160,3 +160,13 @@ test('Einzelabfragen erfordern eine Admin-Sitzung oder ein autorisiertes Cluster
   assert.equal((await post(route.replace('two', 'three'), input, auth)).status, 403)
   assert.equal((await post(route.replace('queries', 'query-result'), {})).status, 403)
 })
+
+test('Clusterprotokoll überträgt TTL und Negativ-TTL einschließlich null Sekunden', () => {
+  const row = { seq: 1, time: 1, domain: 'ttl.test', client: 'Tablet', kind: 'forward', ms: 1 }
+  const transfer = (fields) => logFragment({ rows: [{ ...row, ...fields }], next: 0 }, 'one').rows[0]
+  assert.equal(transfer({ ttl: 0 }).ttl, 0)
+  assert.equal(transfer({ ttl: 86400 }).ttl, 86400)
+  assert.equal(transfer({ negativeTtl: 30 }).negativeTtl, 30)
+  assert.equal(transfer({}).ttl, undefined)
+  for (const ttl of [-1, 0x100000000, 1.5, '99', null]) assert.equal(transfer({ ttl }).ttl, undefined)
+})

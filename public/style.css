@@ -1563,10 +1563,18 @@ form#protocolForm.manage {
   overflow-wrap: anywhere;
 }
 .queries th:nth-child(2) {
-  width: 23%;
+  width: 31%;
 }
 .queries th:nth-child(3) {
-  width: 12%;
+  width: 82px;
+}
+@container queries (min-width: 1170px) {
+  .queries th:nth-child(2) {
+    width: 362px;
+  }
+  .queries th:nth-child(3) {
+    width: 108px;
+  }
 }
 .queries th:nth-child(4) {
   width: 135px;
@@ -1594,24 +1602,39 @@ form#protocolForm.manage {
 }
 .query-address {
   display: flex;
-  flex-wrap: wrap;
+  min-width: 0;
+  width: 100%;
   gap: 4px 6px;
   align-items: center;
   max-width: 100%;
   margin-top: 3px;
   overflow-wrap: anywhere;
 }
+.query-address .badge {
+  flex: none;
+}
 .query-address .ip-link,
 #clientDashboard .ip-link {
   min-width: 0;
   color: var(--tblr-primary);
-  text-decoration: underline dotted;
-  text-underline-offset: 3px;
-  white-space: normal;
+  font-size: 0.75rem;
+  white-space: nowrap;
+  overflow-wrap: normal;
 }
-.query-address .ip-link bdi {
+.query-address .ip-link bdi,
+#clientDashboard .ip-link bdi {
+  display: inline-flex;
   max-width: 100%;
-  overflow-wrap: anywhere;
+  border-bottom: 1px dotted currentColor;
+  font-variant-numeric: tabular-nums;
+}
+.query-address .ip-link:hover bdi,
+#clientDashboard .ip-link:hover bdi {
+  border-bottom-style: solid;
+}
+.query-meta .badge {
+  letter-spacing: normal;
+  font-variant-numeric: tabular-nums;
 }
 .query-client svg {
   display: none;
@@ -2475,7 +2498,7 @@ body:has(#insight[open]) {
   vertical-align: middle;
 }
 @container queries (max-width:685px) {
-  .query-client .relation-link {
+  .query-client > .relation-link {
     max-width: calc(100% - 24px);
   }
   .query-client .relation-link bdi {

@@ -42,7 +42,10 @@ test('NXDOMAIN berücksichtigt SOA, Minimum, TTL und die Anfrage-ID. SERVFAIL bl
     () => now,
   )
   const ask = () => dns.answer(makeQuery('absent.test'), 'UDP')
-  assert.equal((await ask()).event.status, 'NXDOMAIN')
+  const first = await ask()
+  assert.equal(first.event.status, 'NXDOMAIN')
+  assert.equal(first.event.negativeTtl, 30)
+  assert.equal(first.event.ttl, undefined)
   now = 23000
   const query = makeQuery('absent.test')
   const hit = await dns.answer(query, 'UDP')
@@ -50,6 +53,7 @@ test('NXDOMAIN berücksichtigt SOA, Minimum, TTL und die Anfrage-ID. SERVFAIL bl
   assert.equal(hit.event.status, 'NXDOMAIN')
   assert.equal(hit.event.kind, 'cached')
   assert.equal(inspectReply(hit.data, parseQuery(query)).ttl, 7)
+  assert.equal(hit.event.negativeTtl, 7)
   assert.equal(calls, 1)
   assert.equal(dns.inspect({ action: 'inspect' }).negativeHits, 1)
   now = 30000
@@ -110,6 +114,7 @@ test('Abgelaufene Antworten nur bei Ausfall, zeitlich begrenzt und ohne DNSSEC',
   t = 12000
   const stale = await ask()
   assert.equal(stale.event.stale, true)
+  assert.equal(stale.event.ttl, 1)
   assert.equal(stale.data.readUInt32BE(stale.data.length - 10), 1)
   assert.equal((await ask(true)).event.status, 'SERVFAIL')
   t = 70000

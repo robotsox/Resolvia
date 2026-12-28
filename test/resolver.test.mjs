@@ -236,3 +236,37 @@ test('Alte Versionsstände und lokal fehlende Listener werden getrennt angezeigt
   assert.equal(master.state().peers.at(-1).version, null)
   assert(!JSON.stringify(master.state()).includes('<'))
 })
+
+test('Protokoll erfasst die kürzeste ausgelieferte Antwort-TTL, unabhängig von Cache und Zusatzdaten', async () => {
+  let now = 0
+  const dns = resolver(settings(null), async (_, p, q) => {
+    const header = localReply(p, q, 0)
+    const count = q.name === 'large.test' ? 40 : 2
+    header.writeUInt16BE(count, 6)
+    header.writeUInt16BE(1, 10)
+    const address = (seconds) => {
+      const row = Buffer.from('c00c00010001000000000004c0000201', 'hex')
+      row.writeUInt32BE(seconds, 6)
+      return row
+    }
+    const data = Buffer.concat([
+      header,
+      ...Array.from({ length: count - 1 }, () => address(86400)),
+      address(q.name === 'zero.test' ? 0 : 7200),
+      address(100),
+    ])
+    return { data, ...inspectReply(data, q) }
+  }, () => now)
+  const ask = (name, protocol = 'UDP') => dns.answer(makeQuery(name), protocol)
+  assert.equal((await ask('ttl.test')).event.ttl, 7200)
+  now += 3700
+  const cached = await ask('ttl.test')
+  assert.equal(cached.event.kind, 'cached')
+  assert.equal(cached.event.ttl, 7197)
+  assert.equal((await ask('zero.test')).event.ttl, 0)
+  const truncated = await ask('large.test')
+  assert.ok(truncated.data[2] & 2)
+  assert.equal(truncated.event.ttl, undefined)
+  assert.equal((await ask('large.test', 'TCP')).event.ttl, 7200)
+  assert.deepEqual((await dns.queryPage({})).rows.map((r) => r.ttl), [7200, undefined, 0, 7197, 7200])
+})

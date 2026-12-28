@@ -233,7 +233,7 @@ function record(owner, type, ttl, data) {
 
 // Re-encode only records on the target chain. DNS compression pointers in
 // the upstream packet would refer to the wrong offsets in the new answer.
-function appendTarget(records, data, name, type, visited) {
+function appendTarget(addRecord, data, name, type, visited) {
   let pos = readName(data, 12).end + 4
   const byName = new Map()
   for (let i = 0; i < data.readUInt16BE(6); i++) {
@@ -268,13 +268,13 @@ function appendTarget(records, data, name, type, visited) {
       )
         throw Error('Ungültiger DNS-Alias')
       name = target.name
-      records.push(record(owner, 5, alias.ttl, encodeName(name)))
+      addRecord(owner, 5, alias.ttl, encodeName(name))
       continue
     }
     for (const r of rows) {
       if (r.length !== (type === 1 ? 4 : 16)) continue
       const bytes = data.subarray(r.pos, r.pos + r.length)
-      records.push(record(owner, type, r.ttl, bytes))
+      addRecord(owner, type, r.ttl, bytes)
       addresses.push(
         type === 1
           ? [...bytes].join('.')
@@ -289,6 +289,11 @@ function appendTarget(records, data, name, type, visited) {
 export async function rewriteReply(packet, q, first, settings, resolveTarget, clientIP) {
   const records = [],
     visited = new Set()
+  let ttl
+  function addRecord(owner, type, seconds, bytes) {
+    ttl = Math.min(ttl ?? seconds, seconds)
+    records.push(record(owner, type, seconds, bytes))
+  }
   let group = first,
     name = q.name,
     addresses = [],
@@ -301,7 +306,7 @@ export async function rewriteReply(packet, q, first, settings, resolveTarget, cl
     if (rule.type !== 'CNAME') {
       for (const item of group) {
         if (types[item.type] !== q.type) continue
-        records.push(record(owner, q.type, item.ttl, addressBytes(item)))
+        addRecord(owner, q.type, item.ttl, addressBytes(item))
         addresses.push(item.value)
       }
       break
@@ -309,7 +314,7 @@ export async function rewriteReply(packet, q, first, settings, resolveTarget, cl
     name = rule.value
     const reason = settings.blockReason(name)
     if (reason) return { block: { ...reason, alias: name } }
-    records.push(record(owner, 5, rule.ttl, encodeName(name)))
+    addRecord(owner, 5, rule.ttl, encodeName(name))
     if (q.type !== 1 && q.type !== 28) break
     group = settings.rewrite(name, clientIP)
     if (!group) {
@@ -318,7 +323,7 @@ export async function rewriteReply(packet, q, first, settings, resolveTarget, cl
         return { block: { ...target.event.block, alias: target.event.block.alias ?? name } }
       code = target.data.readUInt16BE(2) & 15
       if (code !== 0 && code !== 3) throw Error('Aliasziel nicht erreichbar')
-      addresses = appendTarget(records, target.data, name, q.type, visited)
+      addresses = appendTarget(addRecord, target.data, name, q.type, visited)
     }
   }
   const header = localReply(packet, q, code)
@@ -327,6 +332,7 @@ export async function rewriteReply(packet, q, first, settings, resolveTarget, cl
   if (data.length > 65535) throw Error('DNS-Antwort zu groß')
   return {
     data,
+    ttl,
     addresses,
     code,
     rewrite: { name: first[0].name, target: first[0].type === 'CNAME' ? first[0].value : undefined },

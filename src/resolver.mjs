@@ -362,11 +362,13 @@ export function resolver(settings, exchange = forward, now = () => performance.n
     const reasonFor = profile?.blockReason ?? settings.blockReason
     const path = publicName && !deviceId && ['DoH', 'DoH3', 'Alias'].includes(protocol) ? client : undefined
     const lookup = (name) => profile?.lookup(name) ?? settings.rewrite(name, clientIP, false, deviceId, path)
-    let dnssec,
+    let response,
+      dnssec,
       usedTransport,
       stale = false,
       fallback = false
     const finish = (data, kind, code, source = '', addresses = [], block, rewrite, ede) => {
+      const truncated = protocol === 'UDP' && data.length > q.limit
       const event = {
         time: Date.now(),
         domain: q.name || '.',
@@ -388,6 +390,15 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         ms: Math.round((performance.now() - start) * 10) / 10,
       }
       if (!internal && !refresh) {
+        if (!truncated && response && kind !== 'errors') {
+          if (kind === 'rewritten') {
+            if (response.ttl !== undefined) event.ttl = response.ttl
+          } else {
+            const pos = response.negative ? response.offsets?.[0] : response.answerTtlOffset
+            if (pos >= 12 && pos + 4 <= data.length && (response.negative || data.readUInt16BE(6)))
+              event[response.negative ? 'negativeTtl' : 'ttl'] = data.readUInt32BE(pos)
+          }
+        }
         if (access) event.access = access
         const ip = displayIP && protocol !== 'Test' && sourceAddress(displayIP)
         if (ip) {
@@ -396,7 +407,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         } else if (ipReason) event.ipReason = ipReason
         record(event, q.cacheable && limit() > 0 && kind !== 'blocked' && kind !== 'rewritten')
       }
-      if (protocol === 'UDP' && data.length > q.limit) data = localReply(packet, q, code & 15, true)
+      if (truncated) data = localReply(packet, q, code & 15, true)
       if (!internal && !refresh) metric.add(performance.now() - start)
       return { data, event, addresses }
     }
@@ -443,6 +454,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         settings.reverse?.(q.name, clientIP, zone, deviceId, path)
       if (ptr !== undefined) {
         const rule = ptr && !reasonFor(ptr.name) ? ptr : null
+        response = rule
         return finish(
           ptrReply(packet, q, rule),
           'rewritten',
@@ -470,6 +482,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         )
         if (version !== currentRevision()) return fail()
         if (result.block) return block(result.block)
+        response = result
         return finish(result.data, 'rewritten', result.code, '', result.addresses, undefined, result.rewrite)
       } catch {
         return fail()
@@ -538,6 +551,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
             (hit.negative ? Math.min(hit.ttl, data.readUInt32BE(pos)) : data.readUInt32BE(pos)) - age,
             pos,
           )
+        response = hit
         return finish(data, 'cached', hit.code ?? 0, hit.source, hit.addresses)
       }
       if (!mayServe(hit) || age >= hit.ttl + settings.value.staleSeconds) cache.delete(key)
@@ -603,6 +617,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
         if (miss) miss.misses--
         stale = true
         stats.slot().staleHits++
+        response = hit
         return finish(data, 'cached', 0, hit.source, hit.addresses)
       }
       if (!result) return fail(22)
@@ -683,6 +698,7 @@ export function resolver(settings, exchange = forward, now = () => performance.n
       }
       const data = reuse ? Buffer.from(reply.data) : reply.data
       if (reuse) echoQuestion(data, packet, q)
+      response = reply
       return finish(
         data,
         [0, 3].includes(reply.code) ? 'forward' : 'errors',
