@@ -2,6 +2,10 @@
 
 DNS-Forwarder und Filter mit deutscher Adminoberfläche auf Basis von [Tabler](https://tabler.io/). Resolvia fragt konfigurierbare Resolver ab. Die lokale DNSSEC-Validierung ist optional. Resolvia betreibt keine autoritativen Zonen und führt keine eigene Rekursion ab den Root-Servern durch.
 
+## Änderungen in 0.8.10
+
+Unter **Dashboard → Upstream-Antwortzeiten** siehst du je Upstream eine Zeile und je Knoten eine Spalte. Wähle **Median**, **P95** oder **Zuletzt**. Je dunkler das Blau, desto länger war die Antwortzeit. Ein Klick auf einen Wert zeigt die Messdetails. Ein Klick auf den Servernamen öffnet den gemeinsamen Zeitverlauf.
+
 ## Änderungen in 0.8.9
 
 Im **Abfrageprotokoll** stehen IPv4- und IPv6-Adressen in einer Zeile. Bei Platzmangel kürzt Resolvia lange IPv6-Adressen in der Mitte. Tippe auf die Adresse, um sie vollständig zu sehen und mit **IP kopieren** zu übernehmen. Die Suche berücksichtigt weiterhin die ganze Adresse.
@@ -380,9 +384,13 @@ Die neuen Ansichten aktualisieren sich einmal pro Minute. Je nach Länge des Zei
 
 Die Kachel **Ø Antwortzeit** öffnet ein Liniendiagramm für den gewählten Knoten oder Cluster und Zeitraum. Jeder Punkt zeigt den Mittelwert des jeweiligen Intervalls einschließlich der Cache-Treffer. Intervalle ohne Anfragen bleiben leer. Der Gesamtmittelwert gewichtet jede Anfrage gleich.
 
-Im **Abfrageverlauf** sind Cache-Treffer grün dargestellt und in der blauen Gesamtzahl enthalten. Die Detailansicht zeigt die ausgewählten Intervalle. Die Cache-Trefferquote bezieht sich auf cachefähige Anfragen. **Upstream-Antwortzeiten** vergleicht pro Host und Protokoll die letzte Antwort mit dem Bereich vom Median bis zum 95. Perzentil. Einbezogen werden bis zu 50 erfolgreiche Messungen einschließlich der Serverprüfungen im gewählten Zeitraum seit dem Start. Pausierte Server werden gekennzeichnet.
+Im **Abfrageverlauf** sind Cache-Treffer grün dargestellt und in der blauen Gesamtzahl enthalten. Die Detailansicht zeigt die ausgewählten Intervalle. Die Cache-Trefferquote bezieht sich auf cachefähige Anfragen.
 
-Ab 0.5.6 gruppiert **Gesamter Cluster** die Upstream-Antwortzeiten nach Server, Port und Protokoll. Jede Zeile zeigt die Messungen eines Knotens. Die Verlaufslinien einer Gruppe teilen sich eine Zeitachse. Per Maus, Touch oder Pfeiltasten lassen sich Dauer und Zeitpunkt einer Messung ablesen. Die Millisekundenskala rechts gilt für alle Gruppen. **Details** bietet Suche und Sortierung innerhalb der Gruppen. Die Messwerte stammen aus dem Arbeitsspeicher. Nach einem Neustart füllen sich die Verläufe wieder mit neuen Messungen. Für vollständige Verläufe alle Knoten aktualisieren. Bei mehreren DoH-Profilen mit demselben Host, Port und Protokoll unterscheidet die Anzeige die Profile anhand der Konfigurationsreihenfolge. Pfade und URL-Parameter werden im Statistikbericht ausgelassen.
+**Upstream-Antwortzeiten** vergleicht bis zu 50 erfolgreiche Messungen je Knoten und Upstream im gewählten Zeitraum, einschließlich der Serverprüfungen. Der Median ist der mittlere Wert der sortierten Zeiten. Beim P95 liegen mindestens 95 % der Antwortzeiten auf oder unter diesem Wert. Ein Strich kennzeichnet fehlende Werte. Die Tabelle unter **Details** lässt sich durchsuchen und sortieren.
+
+Im Verlauf teilen sich alle Knoten die Zeitachse und die Skala in Millisekunden. Mit der Maus, per Touch oder mit den Pfeiltasten am Schieberegler wählst du den Zeitpunkt. Pro Knoten siehst du die letzte erfolgreiche Messung bis dahin mit ihrer tatsächlichen Uhrzeit. Mit **Zurück zum Vergleich** gelangst du zur Übersicht.
+
+Resolvia gruppiert die Messungen nach Server, Port und Protokoll. Bei mehreren DoH-Profilen mit demselben Host, Port und Protokoll unterscheidet die Anzeige die Profile anhand der Konfigurationsreihenfolge. Pfade und URL-Parameter werden im Statistikbericht ausgelassen.
 
 ## Statistiken speichern und löschen
 

@@ -318,7 +318,6 @@ function showTip(target, x, y) {
 }
 function pointTip(event) {
   const target = event.target.closest('[data-tip]')
-  if (target?.dataset.trace) selectTrace(target, event.clientX)
   if (target || activeTip) showTip(target, event.clientX, event.clientY)
 }
 document.addEventListener('pointermove', (e) => {
@@ -351,7 +350,6 @@ function navigatePlot(plot, step) {
   const i = targets.indexOf(activeTip)
   const target = targets[Math.min(targets.length - 1, Math.max(0, i < 0 ? targets.length - 1 : i + step))]
   if (!target) return
-  if (target.dataset.trace) return selectTrace(target, undefined, step)
   const rect = target.getBoundingClientRect()
   showTip(target, rect.left + rect.width / 2, rect.top + rect.height / 2)
 }
@@ -524,7 +522,7 @@ function timingRows(data) {
   return data.upstreamTimings.map((m) => {
     const url = new URL(m.server)
     const protocol = protocols[url.protocol.slice(0, -1)][0]
-    const node = m.node || state.cluster.name
+    const node = m.node || (scope && scope !== '*' ? scope : state.cluster.name)
     const host = url.hostname.toLowerCase()
     const defaultPort = { 'udp:': 53, 'tcp:': 53, 'tls:': 853, 'quic:': 853, 'https:': 443, 'h3:': 443 }[
       url.protocol
@@ -553,7 +551,7 @@ function timingRows(data) {
 function groupTimings(rows) {
   const groups = new Map()
   for (const row of rows) {
-    const key = row.protocol + ' ' + row.name
+    const key = timingKey(row)
     if (!groups.has(key)) groups.set(key, [])
     groups.get(key).push(row)
   }
@@ -567,39 +565,6 @@ const traceDate = new Intl.DateTimeFormat('de-AT', {
   second: '2-digit',
 })
 const traceClock = new Intl.DateTimeFormat('de-AT', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-const tracePlots = new WeakMap()
-function selectTrace(target, x, step) {
-  let points = tracePlots.get(target)
-  if (!points) {
-    points = JSON.parse(target.dataset.trace)
-    tracePlots.set(target, points)
-  }
-  const box = target.getBoundingClientRect()
-  const start = Number(target.dataset.start),
-    span = Number(target.dataset.span)
-  const position = (i) => (span ? (points[i][0] - start) / span : (i + 1) / points.length)
-  const last = points.length - 1
-  let i = last
-  if (step === undefined) {
-    const pos = (x - box.left) / box.width
-    while (i && pos < (position(i - 1) + position(i)) / 2) i--
-  } else if (activeTip === target) i = Math.max(0, Math.min(last, Number(target.dataset.index) + step))
-  if (Number(target.dataset.index) !== i) {
-    hideTip()
-    target.dataset.index = i
-    const [time, ms] = points[i]
-    target.dataset.tip = JSON.stringify([
-      target.getAttribute('aria-label'),
-      [
-        ['blue', 'Antwortzeit', num(ms) + ' ms'],
-        ['gray', 'Zeitpunkt', traceDate.format(time)],
-        ['gray', 'Messung', i + 1 + ' / ' + points.length],
-      ],
-    ])
-    target.querySelector('.trace-cursor').style.left = position(i) * 100 + '%'
-  }
-  if (step !== undefined) showTip(target, box.left + box.width * position(i), box.top + box.height / 2)
-}
 const drillStack = []
 insight.addEventListener('close', () => (drillStack.length = 0))
 async function openRelation(link) {
@@ -1724,82 +1689,202 @@ async function showCache(name = cacheName, index = cachePage) {
   }
 }
 
-function upstreamBars(data) {
-  const rows = timingRows(data)
-  if (!rows.length) return empty('Keine Server konfiguriert.')
-  const grouped = scope === '*'
-  const peak = Math.max(1, ...rows.map((m) => Math.max(m.latest ?? 0, m.p95 ?? 0)))
-  const step = Math.pow(10, Math.floor(Math.log10(peak / 4)))
-  const max = 4 * Math.ceil(peak / (step * 4)) * step
-  const pct = (n) => (100 * n) / max + '%'
-  const axis = [0, 1, 2, 3, 4].map((i) => '<small>' + num((i * max) / 4) + '</small>').join('')
-  const legend = `<div class="latency-key"><span>Letzte Antwort</span><span>Median bis P95</span><small>Bis zu 50 erfolgreiche Messungen je Knoten und Upstream · in ms</small></div>`
-  function renderGroup(group) {
-    const { name, protocol } = group[0]
-    const points = group.flatMap((m) => m.trace)
-    const from = Math.min(...points.map((p) => p[0]))
-    const to = Math.max(...points.map((p) => p[0]))
-    const span = to - from
-    const height = Math.max(1, ...points.map((p) => p[1]))
-    const fmt = new Date(from).toDateString() !== new Date(to).toDateString() ? traceDate : traceClock
-    const stamp = points.length ? fmt.format(from) + (span ? ' – ' + fmt.format(to) : '') : ''
-    const title = grouped
-      ? `<div class="upstream-heading">${icon('globe')}<b>${esc(name)}</b>${badge(protocol)}<small>${group.length} Knoten</small></div>`
-      : ''
-    function trace(m) {
-      if (!m.trace.length)
-        return `<small class="no-trace">${m.samples ? 'Verlauf nicht verfügbar' : 'Keine Messwerte'}</small>`
-      const coords = m.trace.map(([time, ms], i) => {
-        const pos = span ? (time - from) / span : (i + 1) / m.trace.length
-        return (pos * 240).toFixed(2) + ',' + (32 - (ms * 29) / height).toFixed(2)
-      })
-      const last = coords.at(-1).split(',')
-      return `<div class="upstream-trace" ${plotAttr} data-tip="" data-trace="${JSON.stringify(m.trace)}" data-start="${from}" data-span="${span}" role="img" aria-label="${esc(m.name + ' · ' + m.protocol + ' · ' + m.node)}">
-        <svg viewBox="0 0 240 36" preserveAspectRatio="none" width="100%" height="36" aria-hidden="true">
-          <path d="M0 33H240" stroke="var(--line)"/>
-          <polyline points="${coords.join(' ')}" fill="none" stroke="var(--blue)" stroke-width="1.8" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
-          <circle cx="${last[0]}" cy="${last[1]}" r="3" fill="var(--blue)"/>
-        </svg><i class="trace-cursor"></i></div>`
-    }
-    function row(m) {
-      const label = grouped
-        ? `<div class="upstream-node">${icon('cluster')}<b>${esc(m.node)}${upstreamTags([m])}</b></div>`
-        : `<div><b>${esc(m.name)}</b>${upstreamTags([m]) || '<small>' + esc(m.protocol) + '</small>'}</div>`
-      const latest =
-        m.latest != null
-          ? '<b>' + num(m.latest) + ' ms</b>'
-          : badge(m.result, m.result === 'Ausstehend' ? '' : 'errors')
-      return `<div class="latency-row" ${plotAttr} ${tipAttr(m.name + ' · ' + m.protocol + ' · ' + m.node, [
-        ...(m.transport ? [['gray', 'Transport', m.transport]] : []),
-        ['blue', 'Letzte Antwort', m.latest == null ? m.result : num(m.latest) + ' ms'],
-        ['range', 'Median', m.median == null ? '–' : num(m.median) + ' ms'],
-        ['range', 'P95', m.p95 == null ? '–' : num(m.p95) + ' ms'],
-        ['gray', 'Messungen', m.samples ?? '–'],
-        ...(m.last ? [['gray', 'Zeitpunkt', traceDate.format(m.last)]] : []),
-      ])}>
-        ${label}
-        <div class="trace-cell">${trace(m)}</div>
-        <svg class="latency-bar" height="28" width="100%" role="img" aria-label="${m.samples ? 'Median ' + num(m.median) + ' ms, P95 ' + num(m.p95) + ' ms' : 'Keine Verteilung'}">
-          <line x2="100%" y1="14" y2="14" stroke="var(--line)"/>
-          ${[0, 25, 50, 75, 100].map((x) => `<line x1="${x}%" x2="${x}%" y1="3" y2="25" stroke="var(--line)"/>`).join('')}
-          ${m.samples ? `<line x1="${pct(m.median)}" x2="${pct(m.p95)}" y1="14" y2="14" stroke="#9cb9ff" stroke-width="9" stroke-linecap="round"/>` : ''}
-          ${m.latest != null ? `<circle cx="${pct(m.latest)}" cy="14" r="6" fill="var(--blue)" stroke="var(--panel)" stroke-width="2"/>` : ''}
-        </svg>
-        <div class="latency-last">${latest}${m.last ? '<small>' + traceClock.format(m.last) + '</small>' : ''}</div>
-      </div>`
-    }
-    const scale = `<div class="latency-row scale"><span>${grouped ? 'Knoten' : 'Server / Protokoll'}</span><span class="trace-title">Verlauf${stamp ? '<small>' + stamp + '</small>' : ''}</span><div>${axis}</div><span>Zuletzt</span></div>`
-    return `<section class="upstream-group"><div class="upstream-head">${title}${scale}</div>${group.map(row).join('')}</section>`
-  }
-  const groups = grouped
-    ? groupTimings(rows).map((group) =>
-        group.sort((a, b) => a.node.localeCompare(b.node, 'de', { numeric: true })),
+const timingMetrics = { median: 'Median', p95: 'P95', latest: 'Zuletzt' }
+const timingMs = (v) => (v == null ? '–' : num(v) + ' ms')
+const timingKey = (m) => m.protocol + ' ' + m.name
+let timingMetric = 'median',
+  timingOpen,
+  timingSelection,
+  timingPosition
+
+function timingLine(trace, from, to, peak, color) {
+  const points = trace.map(([t, v]) => [
+    from === to ? 50 : (100 * (t - from)) / (to - from),
+    100 - (100 * v) / peak,
+  ])
+  if (!points.length) return ''
+  // A non-scaling round cap also makes a single measurement visible.
+  return `<polyline points="${points.join(' ')} ${points.at(-1)}" fill="none" stroke="${color}" stroke-width="2.25" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`
+}
+function timingPreview(m) {
+  const p = m.trace
+  const chart = p.length
+    ? `<div><svg width="100%" height="38" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${timingLine(p, p[0][0], p.at(-1)[0], Math.max(1, ...p.map((x) => x[1])) * 1.1, 'var(--blue)')}</svg>
+    <div class="d-flex justify-content-between text-secondary small"><span>${traceClock.format(p[0][0])}</span><span>${p.length > 1 ? traceClock.format(p.at(-1)[0]) : ''}</span></div></div>`
+    : '<small>Kein Verlauf verfügbar</small>'
+  return `<div><strong>${esc(m.name)}</strong><div class="text-secondary small">${esc(m.node)} · ${esc(m.protocol)}</div>${upstreamTags([m])}</div>${chart}
+    <div class="d-flex flex-wrap justify-content-between gap-2">${Object.entries(timingMetrics)
+      .map(
+        ([key, label]) =>
+          `<div><small class="text-secondary d-block">${label}</small><strong>${timingMs(m[key])}</strong></div>`,
       )
-    : [rows.sort((a, b) => (a.latest ?? Infinity) - (b.latest ?? Infinity))]
-  return (
-    legend +
-    `<div class="latency-range${grouped ? ' grouped' : ''}">${groups.map(renderGroup).join('')}</div>`
+      .join('')}</div>`
+}
+function timingMatrix(box, groups, rows) {
+  const nodes = [...new Set(rows.map((m) => m.node))]
+  if (scope === '*') for (const n of state.dashboard.missing) if (!nodes.includes(n)) nodes.push(n)
+  const max = Math.max(1, Math.ceil(Math.max(...rows.map((m) => m[timingMetric] ?? 0))))
+  const options = Object.entries(timingMetrics)
+    .map(
+      ([key, label]) => `<option value="${key}" ${key === timingMetric ? 'selected' : ''}>${label}</option>`,
+    )
+    .join('')
+  const entries = new Map(rows.map((m, i) => [m, i]))
+  function cell(m) {
+    if (!m) return '<td class="text-secondary" title="Kein Bericht für diesen Upstream">–</td>'
+    const v = m[timingMetric]
+    const warning = m.latest == null && m.result !== 'Ausstehend'
+    const hint = [
+      ['blue', 'Median', timingMs(m.median)],
+      ['range', 'P95', timingMs(m.p95)],
+      ['gray', 'Zuletzt', m.latest == null ? m.result : timingMs(m.latest)],
+      ['gray', 'Messungen', m.samples ?? 0],
+      ...(m.last ? [['gray', 'Zeitpunkt', traceDate.format(m.last)]] : []),
+      ...(m.transport ? [['gray', 'Transport', m.transport]] : []),
+    ]
+    const label = m.name + ' · ' + m.node
+    return `<td><button type="button" class="timing-value" data-sample="${entries.get(m)}" aria-pressed="false" data-heat="${v == null ? 0 : 1 + Math.round((7 * v) / max)}" ${tipAttr(label, hint)} aria-label="${esc(label + ' · ' + timingMetrics[timingMetric] + ' ' + timingMs(v) + ' · ' + m.result)}">${timingMs(v)}${warning ? `<small class="text-warning d-block">${esc(m.result)}</small>` : ''}</button></td>`
+  }
+  box.innerHTML = `<div class="timing-tools"><small>Wähle einen Upstream für den Verlauf oder einen Wert für die Messdetails.</small><select class="form-select w-auto" aria-label="Kennzahl für die Antwortzeiten">${options}</select></div>
+    <div class="table-responsive latency-range"><table class="table table-vcenter mb-0" aria-label="Upstream-Antwortzeiten in Millisekunden">
+    <thead><tr><th scope="col">Upstream</th>${nodes.map((n) => `<th scope="col">${esc(n)}</th>`).join('')}</tr></thead>
+    <tbody>${groups
+      .map((group, i) => {
+        const m = group[0],
+          byNode = new Map(group.map((row) => [row.node, row]))
+        return `<tr><th scope="row"><button class="timing-link" type="button" data-history="${i}" aria-label="Verlauf für ${esc(m.name + ' · ' + m.protocol)}">${esc(m.name)} ${icon('arrow')}</button><small class="d-block text-secondary fw-normal">${esc(m.protocol)}</small></th>${nodes.map((n) => cell(byNode.get(n))).join('')}</tr>`
+      })
+      .join('')}</tbody></table></div>
+    <div class="timing-tools mt-2"><small>Bis zu 50 erfolgreiche Messungen je Knoten und Upstream</small><small class="timing-key">${timingMetrics[timingMetric]} · 0 ms <i></i> ${timingMs(max)}</small></div>
+    <div class="timing-preview" aria-live="polite"></div>`
+  if (nodes.length > 3) box.querySelector('table').style.minWidth = 150 + 90 * nodes.length + 'px'
+  const key = (m) => JSON.stringify([timingKey(m), m.node])
+  function preview(m) {
+    timingSelection = key(m)
+    box.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed', 'false')
+    box.querySelector('[data-sample="' + entries.get(m) + '"]').setAttribute('aria-pressed', 'true')
+    box.querySelector('.timing-preview').innerHTML = timingPreview(m)
+  }
+  preview(rows.find((m) => key(m) === timingSelection) ?? rows.find((m) => m.samples) ?? rows[0])
+  box.querySelector('select').onchange = (e) => {
+    timingMetric = e.target.value
+    timingMatrix(box, groups, rows)
+    box.querySelector('select').focus({ preventScroll: true })
+  }
+  box
+    .querySelectorAll('[data-sample]')
+    .forEach((btn) => (btn.onclick = () => preview(rows[btn.dataset.sample])))
+  box.querySelectorAll('[data-history]').forEach(
+    (btn) =>
+      (btn.onclick = () => {
+        timingPosition = undefined
+        timingHistory(box, groups, rows, Number(btn.dataset.history))
+        box.querySelector('button').focus({ preventScroll: true })
+      }),
   )
+}
+function timingHistory(box, groups, rows, index) {
+  const group = groups[index]
+  timingOpen = timingKey(group[0])
+  const points = group.flatMap((m) => m.trace)
+  const times = [...new Set(points.map((p) => p[0]))].sort((a, b) => a - b)
+  const from = times[0],
+    to = times.at(-1)
+  const peak = Math.max(1, ...points.map((p) => p[1]))
+  const step = 10 ** Math.floor(Math.log10(peak / 4))
+  const max = 4 * Math.ceil(peak / (step * 4)) * step
+  const color = (i) =>
+    ['var(--tblr-blue)', 'var(--tblr-teal)', 'var(--tblr-purple)', 'var(--tblr-orange)'][i] ??
+    'hsl(' + Math.round((i * 137.5) % 360) + ' 68% 50%)'
+  const options = groups
+    .map(
+      ([m], i) =>
+        `<option value="${i}" ${i === index ? 'selected' : ''}>${esc(m.name + ' · ' + m.protocol)}</option>`,
+    )
+    .join('')
+  const ticks = Array.from({ length: 5 }, (_, i) => `<span>${num(((4 - i) * max) / 4)}</span>`).join('')
+  const lines = group.map((m, i) => timingLine(m.trace, from, to, max, color(i))).join('')
+  const clockLabel = (t) =>
+    new Date(from).toDateString() === new Date(to).toDateString() ? traceClock.format(t) : traceDate.format(t)
+  box.innerHTML = `<div class="timing-tools"><button type="button" class="btn btn-sm">Zurück zum Vergleich</button><select class="form-select w-auto" aria-label="Upstream für den Verlauf">${options}</select></div>
+    ${
+      times.length
+        ? `<div class="text-secondary small mt-3">Antwortzeit in ms</div><div class="timing-graph">
+      <div class="timing-y">${ticks}</div>
+      <div class="timing-plot"><svg viewBox="0 0 100 100" preserveAspectRatio="none" width="100%" height="100%" role="img" aria-label="Verlauf für ${esc(timingOpen)}">
+        <path d="M0 0H100 M0 25H100 M0 50H100 M0 75H100 M0 100H100" stroke="var(--line)" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>${lines}</svg><i></i></div>
+      <div class="timing-x"><span>${clockLabel(from)}</span><span>${to === from ? '' : clockLabel(to)}</span></div></div>
+      <div class="timing-tools"><input type="range" class="form-range" aria-label="Messzeitpunkt" min="0" max="${times.length - 1}" ${times.length === 1 ? 'disabled' : ''}><strong></strong></div>
+      <small class="text-secondary">Je Knoten siehst du die letzte Messung bis zum gewählten Zeitpunkt.</small>`
+        : empty('Für diesen Zeitraum liegt kein Verlauf vor.')
+    }
+    <div class="timing-readout">${group.map((m, i) => `<div><div class="fw-semibold"><svg width="12" height="12" aria-hidden="true"><circle cx="6" cy="6" r="5" fill="${color(i)}"/></svg> ${esc(m.node)}</div><strong class="d-block fs-3"></strong><small class="text-secondary d-block"></small>${upstreamTags([m])}${m.latest == null ? '<small class="d-block">' + esc(m.result) + '</small>' : ''}</div>`).join('')}</div>`
+  box.querySelector('button').onclick = () => {
+    timingOpen = timingPosition = undefined
+    timingMatrix(box, groups, rows)
+    box.querySelector('[data-history="' + index + '"]').focus({ preventScroll: true })
+  }
+  box.querySelector('select').onchange = (e) => {
+    timingPosition = undefined
+    timingHistory(box, groups, rows, Number(e.target.value))
+    box.querySelector('select').focus({ preventScroll: true })
+  }
+  if (!times.length) return
+  const plot = box.querySelector('.timing-plot')
+  const slider = box.querySelector('input')
+  const readout = box.querySelector('.timing-readout')
+  const dots = group.map((_, i) => {
+    const dot = document.createElement('span')
+    dot.style.backgroundColor = color(i)
+    plot.append(dot)
+    return dot
+  })
+  let current
+  function show(i) {
+    if (i === current) return
+    current = i
+    const t = times[i]
+    timingPosition = t === to ? undefined : t
+    slider.value = i
+    slider.setAttribute('aria-valuetext', traceDate.format(t))
+    slider.nextElementSibling.textContent = traceDate.format(t)
+    plot.querySelector('i').style.left = (to === from ? 50 : (100 * (t - from)) / (to - from)) + '%'
+    group.forEach((m, j) => {
+      const point = m.trace.findLast((p) => p[0] <= t)
+      dots[j].hidden = !point
+      if (point) {
+        dots[j].style.left = (to === from ? 50 : (100 * (point[0] - from)) / (to - from)) + '%'
+        dots[j].style.top = 100 - (100 * point[1]) / max + '%'
+      }
+      const row = readout.children[j]
+      row.querySelector('strong').textContent = timingMs(point?.[1])
+      row.querySelector('small').textContent = point ? traceDate.format(point[0]) : 'Keine Messung'
+    })
+  }
+  function nearest(t) {
+    return times.reduce((a, v, i) => (Math.abs(v - t) < Math.abs(times[a] - t) ? i : a), 0)
+  }
+  plot.onpointermove = plot.onpointerdown = (e) => {
+    const rect = plot.getBoundingClientRect()
+    show(nearest(from + ((to - from) * (e.clientX - rect.left)) / rect.width))
+  }
+  slider.oninput = () => show(Number(slider.value))
+  show(nearest(timingPosition ?? to))
+}
+function mountTimings(data) {
+  const box = $('#timingComparison')
+  if (!box) return
+  const rows = timingRows(data)
+  if (!rows.length) {
+    box.innerHTML = empty('Keine Server konfiguriert.')
+    return
+  }
+  const groups = groupTimings(rows)
+  const index = groups.findIndex(([m]) => timingKey(m) === timingOpen)
+  if (index < 0) {
+    timingOpen = undefined
+    timingMatrix(box, groups, rows)
+  } else timingHistory(box, groups, rows, index)
 }
 function performanceCharts(series, state) {
   const eligible = series.reduce((a, p) => a + p.eligible, 0)
@@ -1821,7 +1906,7 @@ function performanceCharts(series, state) {
     : ''
   return `<div class="manage-grid">${card('Cache-Trefferquote', timeLine(series, 'ratio') + `<p>${num(state.cacheSize)} von ${num(state.effectiveLimit ?? state.config.cacheLimit)} Einträgen · ${num(state.shared)} Anfragen im Zeitraum gebündelt</p>`, '<div class="chart-tools">' + badge(eligible ? num((100 * hits) / eligible) + ' %' : 'Keine Daten', 'forward') + inspectButton('series') + '</div>')}
   ${card('Antwortzeit im Verlauf', timeLine(series, 'latency') + '<p>Durchschnitt ' + intervalText() + ', einschließlich Cache-Treffern.</p>', '<div class="chart-tools">' + badge(count ? num(sum / count) + ' ms' : 'Keine Daten', 'cached') + inspectButton('latency') + '</div>')}</div>
-  ${card('Upstream-Antwortzeiten', upstreamBars(state), '<div class="chart-tools">' + inspectButton('timings') + (scope ? '' : '<a class="button btn" href="#upstreams">Server prüfen</a>') + '</div>')}${health}`
+  ${card('Upstream-Antwortzeiten', '<div id="timingComparison"></div>', '<div class="chart-tools">' + inspectButton('timings') + (scope ? '' : '<a class="button btn" href="#upstreams">Server prüfen</a>') + '</div>')}${health}`
 }
 
 const h3Labels = {
@@ -4180,7 +4265,9 @@ async function submitManagement(form, data) {
 function render() {
   if (!state) return
   closeClientPicker()
-  const latencyScroll = page === 'dashboard' ? $('.latency-range')?.scrollTop : 0
+  const timingScroll = $('.latency-range')
+  const timingFocus = $('#timingComparison :focus')
+  const historyFocus = !!$('.timing-readout')
   hideTip()
   const hash = location.hash.slice(1)
   const enteringUpdates = hash === 'updates' && page !== 'updates'
@@ -4210,7 +4297,19 @@ function render() {
   ${locked ? '<p class="notice">Dieses Replikat übernimmt seine Einstellungen vom Hauptserver.</p>' : ''}
   ${{ dashboard, client: clientPage, performance: performancePage, profiles, log: logs, retention, filters, rewrites, zones, upstreams, clients, cache, cluster, failover, updates, passkeys, widget: widgetPage }[page]()}`
   updateNotice()
-  if (latencyScroll && $('.latency-range')) $('.latency-range').scrollTop = latencyScroll
+  if (page === 'dashboard') {
+    mountTimings(scope ? state.dashboard?.data : state)
+    if (timingScroll && $('.latency-range'))
+      $('.latency-range').scrollTo(timingScroll.scrollLeft, timingScroll.scrollTop)
+    if (timingFocus && historyFocus === !!$('.timing-readout')) {
+      const selector = timingFocus.matches('[data-sample]')
+        ? '[aria-pressed=true]'
+        : timingFocus.matches('[data-history]')
+          ? '[data-history="' + timingFocus.dataset.history + '"]'
+          : timingFocus.tagName
+      $('#timingComparison ' + selector)?.focus({ preventScroll: true })
+    }
+  } else timingOpen = timingPosition = undefined
   if (page === 'widget') void prepareWidget()
   if (page === 'profiles') $('#findClient')?.addEventListener('focus', expandDirectory)
   if (page === 'client') void showClient()
@@ -4368,7 +4467,13 @@ async function load(auto = false) {
       invite.replaceChildren()
   } else if (
     !auto ||
-    (page === 'dashboard' && !$('#scope[open]') && !insight.open && !activeTip && !$('#period:focus'))
+    (page === 'dashboard' &&
+      !$('#scope[open]') &&
+      !insight.open &&
+      !activeTip &&
+      !$('#timingComparison select:focus, #timingComparison input:active') &&
+      !$('#timingComparison .timing-plot:hover') &&
+      !$('#period:focus'))
   )
     render()
 }
