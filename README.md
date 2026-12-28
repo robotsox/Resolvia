@@ -2,6 +2,10 @@
 
 DNS-Forwarder und Filter mit deutscher Adminoberfläche auf Basis von [Tabler](https://tabler.io/). Resolvia fragt konfigurierbare Resolver ab. Die lokale DNSSEC-Validierung ist optional. Resolvia betreibt keine autoritativen Zonen und führt keine eigene Rekursion ab den Root-Servern durch.
 
+## Änderungen in 0.8.7
+
+Im **Abfrageprotokoll** pausiert die Live-Ansicht, sobald du über den Anfang der Liste hinaus nach unten scrollst. So bleibt die Abfrage, die du gerade liest, an ihrem Platz. Die Liste bleibt auch bei markiertem Text, Tastaturfokus auf einem Eintrag oder offener IP-Auskunft stehen. Am Listenanfang aktualisiert sie sich wieder alle zwei Sekunden. Wenn du selbst auf „Pausieren“ getippt hast, geht es erst mit „Live starten“ weiter.
+
 ## Änderungen in 0.8.6
 
 Unter **Abfragen → Abfrageprotokoll** kannst du bei „Knoten“ den gesamten Cluster oder einen einzelnen Server auswählen. Die erste Seite zeigt standardmäßig die neuesten Abfragen aller Knoten und aktualisiert sich alle zwei Sekunden. Unter der Uhrzeit steht der Name des Knotens, der die Anfrage beantwortet hat. Die Filter bleiben beim Wechsel erhalten. Öffnest du „Live-Abfragen“ aus einer Clientstatistik, übernimmt das Protokoll den Client und die Knotenauswahl.

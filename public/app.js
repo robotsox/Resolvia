@@ -2300,8 +2300,8 @@ async function showIP(ip, trigger) {
   dialog.querySelector('button').onclick = () => dialog.close()
   dialog.onclose = () => {
     dialog.remove()
-    if (trigger.isConnected) trigger.focus()
-    else $('#logFamily')?.focus()
+    const back = trigger.isConnected ? trigger : $('#logFamily')
+    back?.focus({ preventScroll: true })
   }
   dialog.showModal()
   const status = dialog.querySelector('[role=status]')
@@ -2392,9 +2392,19 @@ async function loadLogClients() {
     if (node.isConnected && view === logScope) notify('Die Clientliste ist unvollständig.')
   }
 }
+// Check again after the network round trip. A reader may have scrolled,
+// selected text or opened a dialog while the cluster was responding.
+function canRefreshLog(target) {
+  if (!target || document.hidden || $('dialog[open]') || searchDelay) return false
+  if (target.querySelector(':focus-visible')) return false
+  const selection = window.getSelection()
+  if (selection && !selection.isCollapsed && selection.containsNode(target, true)) return false
+  return target.getBoundingClientRect().top >= (window.visualViewport?.offsetTop ?? 0)
+}
 function liveStatus() {
   const status = $('#logStatus')
   if (!status) return
+  delete status.dataset.retry
   status.textContent = !state.config.logging
     ? 'Protokollierung aus'
     : logCursors.length > 1
@@ -2415,7 +2425,7 @@ async function records(reset = false, poll = false) {
     logBusy = false
     return
   }
-  liveStatus()
+  if (!poll) liveStatus()
   logBusy = true
   if (!poll) {
     logNext = 0
@@ -2434,7 +2444,10 @@ async function records(reset = false, poll = false) {
   try {
     const { rows, next, clientNames, watch, unchanged, missing = [] } = await api('queries', params)
     if (seq !== logSeq || !target.isConnected) return
+    // Keep the cursor and watch token paired with the rows actually on screen.
+    if (poll && (!logLive || !canRefreshLog(target))) return
     logWatch = watch
+    if (poll && $('#logStatus').dataset.retry) liveStatus()
     if (unchanged) return
     logNext = next
     Object.assign(state.clientNames, clientNames)
@@ -2461,9 +2474,14 @@ async function records(reset = false, poll = false) {
       ${logCursors.length > 1 ? button('logNew', 'Neueste') + button('logPrev', 'Zurück') : ''}
       ${next ? button('logNext', 'Weiter') : ''}</div>`
   } catch (e) {
-    if (seq === logSeq) {
+    if (seq === logSeq && target.isConnected) {
       logWatch = null
-      target.textContent = e.message
+      if (poll) {
+        if (!canRefreshLog(target)) return
+        const status = $('#logStatus')
+        status.dataset.retry = 'true'
+        status.textContent = 'Verbindung unterbrochen'
+      } else target.textContent = e.message
     }
   } finally {
     if (seq === logSeq) logBusy = false
@@ -2473,13 +2491,10 @@ setInterval(() => {
   if (
     page === 'log' &&
     state?.config.logging &&
-    !document.hidden &&
     logLive &&
     logCursors.length === 1 &&
     !logBusy &&
-    !insight.open &&
-    $('#records') &&
-    !searchDelay
+    canRefreshLog($('#records'))
   )
     void records(false, true)
 }, 2000)
@@ -2708,6 +2723,7 @@ function logs() {
       )
         .map(([key, label]) => `<option value="${key}" ${filter === key ? 'selected' : ''}>${label}</option>`)
         .join('')}</select></div></div>
+      <p class="text-secondary small">Die Live-Ansicht pausiert, sobald du an der ersten Abfrage vorbeiscrollst. Oben läuft sie weiter.</p>
       <p class="text-secondary small">IPv4 und IPv6 beziehen sich auf die Verbindung des Clients. Ein Klick auf eine öffentliche IP fragt das gekürzte Netz bei RIPEstat ab.</p>
       <div id="records" aria-live="polite">Abfragen werden geladen …</div>`,
       readonly() && logScope === local ? button('clearLog', 'Lokales Protokoll leeren', 'trash', 'btn-sm') : '',
@@ -4069,6 +4085,14 @@ async function load(auto = false) {
     'state' + (onDashboard ? '?' + periodQuery() + '&view=' + encodeURIComponent(scope) : ''),
   )
   if (seq !== generation) return
+  // The ten-second state refresh can also rebuild the entire log on replicas.
+  // Defer incidental configuration changes while reading, never a change of identity.
+  if (
+    auto && page === 'log' && state?.config.logging && data.config.logging &&
+    state.cluster.instance === data.cluster.instance && state.cluster.role === data.cluster.role &&
+    JSON.stringify(state.hosts) === JSON.stringify(data.hosts) &&
+    !canRefreshLog($('#records'))
+  ) return
   const stamps = $('#stampDialog')
   if (stamps && state) {
     const sources = (s) =>
